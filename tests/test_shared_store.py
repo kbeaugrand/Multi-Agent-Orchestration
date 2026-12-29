@@ -268,3 +268,72 @@ class IamAdminTests(unittest.TestCase):
         from orchestra.shared_store import Credential
 
         self.assertNotIn("SECRET-VALUE", repr(Credential("unit-a", "AK", "SECRET-VALUE")))
+
+
+class UnitEnvironmentTests(unittest.TestCase):
+    def test_the_credential_travels_apart_from_the_plain_environment(self):
+        from orchestra.shared_store import Credential, unit_env
+
+        config = S3Config(endpoint="http://seaweedfs:8333", access_key="admin", secret_key=SECRET, bucket=BUCKET)
+        credential = Credential("unit-a", "MINTEDKEY", "MINTEDSECRET")
+        plain, secret = unit_env("run-1", "a", credential, config)
+        self.assertEqual(plain["ORCH_SHARED_PREFIX"], "runs/run-1/shared/")
+        self.assertEqual(plain["ORCH_SHARED_WRITE_PREFIX"], "runs/run-1/units/a/")
+        self.assertNotIn("MINTEDSECRET", str(plain))
+        self.assertEqual(secret["ORCH_S3_SECRET_KEY"], "MINTEDSECRET")
+
+
+class LauncherCredentialTests(unittest.TestCase):
+    """A store credential must not be readable from the host's process list."""
+
+    def request(self):
+        from orchestra.launcher import ContainerRequest
+
+        return ContainerRequest(
+            unit_id="a", image="python:3.12-slim", argv=["python", "-c", "print(1)"],
+            env={"ORCH_SHARED_PREFIX": "runs/run-1/shared/"},
+            secret_env={"ORCH_S3_SECRET_KEY": "MINTEDSECRET"},
+        )
+
+    def test_the_value_never_appears_in_the_docker_arguments(self):
+        from pathlib import Path
+
+        from orchestra.launcher import docker_args
+
+        args = docker_args(self.request(), workspace=Path("/w"), unit_dir=Path("/w/runs/exec/a"), name="n")
+        joined = " ".join(args)
+        self.assertNotIn("MINTEDSECRET", joined)
+        self.assertIn("ORCH_S3_SECRET_KEY", args)
+        self.assertIn("ORCH_SHARED_PREFIX=runs/run-1/shared/", args)
+
+    def test_the_value_reaches_the_docker_client_environment(self):
+        import tempfile
+        from pathlib import Path
+
+        from orchestra.launcher import execute
+
+        seen: dict[str, object] = {}
+
+        class Result:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+
+        def runner(args, **kwargs):
+            seen.update(kwargs)
+            return Result()
+
+        with tempfile.TemporaryDirectory() as folder:
+            execute(self.request(), workspace=Path(folder), store=Path(folder) / "store", runner=runner)
+        self.assertEqual(seen["env"]["ORCH_S3_SECRET_KEY"], "MINTEDSECRET")
+
+    def test_a_name_set_twice_is_refused(self):
+        from pathlib import Path
+
+        from orchestra.launcher import LaunchRefused, validate
+
+        request = self.request()
+        request.env["ORCH_S3_SECRET_KEY"] = SECRET
+        with self.assertRaises(LaunchRefused) as caught:
+            validate(request, workspace=Path("/w"), store=Path("/w/store"))
+        self.assertIn("ORCH_S3_SECRET_KEY", str(caught.exception))
