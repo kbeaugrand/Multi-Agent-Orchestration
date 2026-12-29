@@ -744,6 +744,16 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     from .console_link import discover
 
     config = Config.from_env()
+    # A killed run leaves its row `running` in the catalog; close those before listing,
+    # so the list and the catalog agree on what is actually still going.
+    from .catalog import open_catalog
+    from .reconcile import reconcile_runs
+
+    catalog = open_catalog(config.workspace)
+    try:
+        reconciled = reconcile_runs(catalog, config.workspace / "runs")
+    finally:
+        catalog.close()
     # No probe here: a probe takes the console's one seat, and the attach that follows
     # would then be told "someone is already attached". The connection is the check.
     sessions = discover(config.workspace, probe_liveness=False)
@@ -753,6 +763,8 @@ def _cmd_chat(args: argparse.Namespace) -> int:
             print(f"no console socket under {config.workspace / 'runs'}")
             print("start a run with ORCH_CONSOLE=1 and it will appear here")
             return 0
+        for run_id in reconciled:
+            print(f"{run_id}\treconciled\tclosed: the process that owned it is gone")
         now = _time.time()
         for item in sessions:
             print(f"{item.run_id}\tpresent\t{int(now - item.modified)}s\t{item.path}")
