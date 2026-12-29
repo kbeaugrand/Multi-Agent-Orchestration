@@ -698,17 +698,51 @@ def _start_and_attach(args: argparse.Namespace) -> int:
     """
     if args.local:
         return _cmd_session(argparse.Namespace(run=args.run, command="", wait=args.wait))
-    started = _compose(["up", "-d", "trigger", "scheduler", "console"])
+    profile = _start_profile(args)
+    service = "orchestra-llm" if profile else "orchestra"
+    # A stale image is the quiet failure here: the container would run the previous
+    # code and the person would report a bug that was already fixed.
+    if not getattr(args, "no_build", False) and _compose(["build"]) != 0:
+        print("chat: docker compose could not build the image", file=sys.stderr)
+        return 1
+    started = _compose([*profile, "up", "-d", "trigger", "scheduler", "console"])
     if started != 0:
         print("chat: docker compose could not start the stack", file=sys.stderr)
         return started
-    command = ["docker", "compose", "run", "--rm", "-it", "orchestra", "session"]
+    command = ["docker", "compose", *profile, "run", "--rm", "-it", service, "session"]
     if args.run:
         command += ["--run", args.run]
     print("+ " + " ".join(command), file=sys.stderr, flush=True)
     import subprocess
 
     return subprocess.call(command)
+
+
+def _start_profile(args: argparse.Namespace) -> list[str]:
+    """`--profile llm` when the run should use a real model, nothing for the mock.
+
+    Explicit flags win; otherwise `.env` decides, because that is where the provider
+    and the model id live for `make docker-llm`. A person who has configured LM Studio
+    should not silently get the mock model because they typed `chat --start`.
+    """
+    if getattr(args, "mock", False):
+        return []
+    if getattr(args, "llm", False):
+        return ["--profile", "llm"]
+    env_file = Path(".env")
+    if not env_file.exists():
+        return []
+    try:
+        lines = env_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        name, _, value = line.partition("=")
+        if name.strip() != "ORCH_PROVIDER":
+            continue
+        if value.strip().strip("'\"") in {"lmstudio", "openai"}:
+            return ["--profile", "llm"]
+    return []
 
 
 def _talk(client: Any, run_id: str) -> int:
@@ -1127,6 +1161,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat_parser.add_argument("--list", action="store_true", help="show the sessions found, then exit")
     chat_parser.add_argument("--start", action="store_true", help="start the stack and a run if nothing listens")
     chat_parser.add_argument("--local", action="store_true", help="with --start: run on the host, no Docker")
+    chat_parser.add_argument("--llm", action="store_true", help="with --start: use the llm profile")
+    chat_parser.add_argument("--mock", action="store_true", help="with --start: force the mock model")
+    chat_parser.add_argument("--no-build", action="store_true", help="with --start: skip docker compose build")
     chat_parser.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the console")
     chat_parser.set_defaults(func=_cmd_chat)
 
