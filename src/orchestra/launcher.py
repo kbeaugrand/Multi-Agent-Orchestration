@@ -64,6 +64,7 @@ class ContainerRequest:
     unit_id: str
     image: str
     argv: list[str]
+    unit_path: str = ""  # relative to the workspace; defaults to runs/exec/<unit_id>
     timeout_s: int = 30
     network: str = "none"
     secrets: tuple[str, ...] = ()
@@ -74,6 +75,10 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
     """Refuse anything that would give the container a way out."""
     if not UNIT.match(request.unit_id):
         raise LaunchRefused(f"invalid unit id: {request.unit_id!r}")
+    if request.unit_path:
+        candidate = Path(request.unit_path)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            raise LaunchRefused(f"invalid unit path: {request.unit_path!r}")
     if request.image not in IMAGE_ALLOWLIST:
         raise LaunchRefused(f"image not in the allowlist: {request.image!r}")
     if not request.argv:
@@ -112,7 +117,7 @@ def docker_args(
     # that same directory must be passed in, or the sibling gets an empty mount.
     bind_source = unit_dir
     if host_workspace is not None:
-        bind_source = Path(host_workspace) / "runs" / "exec" / request.unit_id
+        bind_source = Path(host_workspace) / unit_dir.relative_to(workspace)
     args = [
         "docker",
         "run",
@@ -179,7 +184,8 @@ def execute(
         # vault. Refusing is better than silently dropping them and pretending.
         raise LaunchRefused("secret references are not wired into the launcher yet")
 
-    unit_dir = workspace / "runs" / "exec" / request.unit_id
+    relative = request.unit_path or f"runs/exec/{request.unit_id}"
+    unit_dir = workspace / relative
     unit_dir.mkdir(parents=True, exist_ok=True)
     name = f"orchestra-unit-{request.unit_id}-{_secrets.token_hex(4)}"
     host_workspace = os.environ.get("ORCH_HOST_WORKSPACE", "").strip()
