@@ -175,3 +175,64 @@ class TalkEndingsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoppedRunTest(unittest.TestCase):
+    """A run that is asked to stop still ends in the books.
+
+    A killed process writes nothing: the catalog keeps the session `running`, the claimed
+    tasks stay `running`, and the console socket is left behind. The lead turns the signal
+    into a normal unwind, so the epilogue's promises hold for a stop too.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.workspace = Path(self._tmp.name) / "workspace"
+        self.workspace.mkdir()
+        self._env = dict(os.environ)
+        os.environ.update(
+            {
+                "ORCH_WORKSPACE": str(self.workspace),
+                "ORCH_INPUTS": str(REPO_ROOT / "data"),
+                "ORCH_PROVIDER": "mock",
+                "ORCH_RUN_ID": "run-stop-0001",
+                "ORCH_MAX_WORKERS": "2",
+                "ORCH_LOG_LEVEL": "error",
+                "ORCH_CONSOLE": "1",
+            }
+        )
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._env)
+        self._tmp.cleanup()
+
+    def test_a_stopped_run_ends_with_a_terminal_status_and_no_socket(self) -> None:
+        from orchestra.agents.lead import Lead, RunStopped
+
+        def stop(*_args: object, **_kwargs: object) -> dict:
+            raise RunStopped("stopped by signal 15")
+
+        with mock.patch.object(Lead, "_spawn", side_effect=stop):
+            code = main(["demo"])
+        self.assertEqual(code, 3)
+
+        run_dir = self.workspace / "runs" / "run-stop-0001"
+        self.assertFalse((run_dir / "console.sock").exists(), "the console socket was left behind")
+        registry = Registry(run_dir / "registry.sqlite", "run-stop-0001")
+        try:
+            statuses = {task.status for task in registry.all_tasks()}
+        finally:
+            registry.close()
+        self.assertFalse(statuses & {"running", "pending"}, statuses)
+
+        catalog = __import__("sqlite3").connect(run_dir.parent.parent / "catalog.sqlite")
+        try:
+            row = catalog.execute(
+                "select data from exchanges where session_id=? and kind='session_finished'", ("run-stop-0001",)
+            ).fetchone()
+        finally:
+            catalog.close()
+        self.assertIsNotNone(row, "no session_finished was written")
+        self.assertIn("failed", row[0])
+        self.assertTrue((run_dir / "report.md").is_file())

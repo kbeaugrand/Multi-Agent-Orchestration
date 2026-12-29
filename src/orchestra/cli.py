@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .agents.lead import RunStopped
 from .config import Config, ConfigError
 from .contracts import ContractError
 from .demo import audit
@@ -724,11 +725,15 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
         return 0
     finally:
         if child.poll() is None:
+            # Polite first: the run needs a moment to record its terminal state. Only a
+            # child that ignores the signal is forced, and the log says which happened.
             child.terminate()
             try:
                 child.wait(timeout=10)
             except subprocess.TimeoutExpired:  # pragma: no cover - a stuck child
+                print("session: the run ignored the stop signal; forcing it", file=sys.stderr)
                 child.kill()
+                child.wait(timeout=10)
 
 
 def _cmd_chat(args: argparse.Namespace) -> int:
@@ -1392,6 +1397,11 @@ def main(argv: list[str] | None = None) -> int:
     except ContractError as exc:
         print(f"run refused: {exc}", file=sys.stderr)
         return 2
+    except RunStopped as exc:
+        # The lead has already recorded the failure, released the tasks and closed the
+        # console; the process only has to say so and leave a non-zero status.
+        print(f"run stopped: {exc}", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":  # pragma: no cover
