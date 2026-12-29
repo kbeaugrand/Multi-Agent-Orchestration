@@ -36,6 +36,7 @@ import secrets
 import socket
 import struct
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,7 +46,7 @@ MODE = 0o600
 TOKEN_BYTES = 32
 HELLO = "hello"
 PERSON_TYPES = {"message", "answer", "approve", "deny"}
-ORCHESTRATOR_TYPES = {"say", "ask", "progress", "validate", "done"}
+ORCHESTRATOR_TYPES = {"say", "ask", "progress", "validate", "done", "history"}
 
 
 class ConsoleLinkError(RuntimeError):
@@ -85,16 +86,56 @@ def peer_uid(connection: socket.socket) -> int | None:
     return None
 
 
+class Transcript:
+    """The conversation, on disk, so a person who attaches later still sees it.
+
+    One JSON object per line, both directions, next to the socket (``console.log`` in the
+    run directory). Append-only and never required: a transcript that cannot be written
+    or read must not stop a run or a conversation, so every failure here is swallowed and
+    the console keeps working without it.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def append(self, direction: str, message: dict[str, Any]) -> None:
+        record = {"at": time.time(), "from": direction, "message": message}
+        try:
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            return
+
+    def entries(self) -> list[dict[str, Any]]:
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        found: list[dict[str, Any]] = []
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # a half-written last line from a killed run is not an error
+            if isinstance(record, dict) and isinstance(record.get("message"), dict):
+                found.append(record)
+        return found
+
+
 @dataclass
 class Session:
     """What the orchestrator side sees: who is attached, and how to talk back."""
 
     connection: socket.socket
     _lock: threading.Lock
+    #: Where the conversation is written, when the server has a transcript.
+    transcript: Transcript | None = None
 
     def send(self, message: dict[str, Any]) -> None:
         if message.get("type") not in ORCHESTRATOR_TYPES:
             raise ConsoleLinkError(f"the orchestrator cannot send {message.get('type')!r}")
+        if self.transcript is not None and message.get("type") != "history":
+            self.transcript.append("orchestrator", message)
         with self._lock:
             try:
                 self.connection.sendall(encode(message))
@@ -201,6 +242,8 @@ class ConsoleServer:
         self.transport = transport or ("unix" if has_unix_sockets() else "tcp")
         self.token: str | None = None
         self.handler = handler
+        #: The conversation on disk, replayed to whoever attaches next.
+        self.transcript = Transcript(self.path.parent / "console.log")
         # Windows has no os.getuid: there is no uid to expect, and the token is
         # what stands in for it.
         self.expect_uid = (os.getuid() if hasattr(os, "getuid") else None) if expect_uid is None else expect_uid
@@ -286,8 +329,15 @@ class ConsoleServer:
                 connection.close()
                 return False
             self._attached = True
-        session = Session(connection, threading.Lock())
+        session = Session(connection, threading.Lock(), self.transcript)
         self.session = session
+        # Replay first, as one message: a person who detaches and comes back should see
+        # what was said while they were away, and a replayed question must not look like
+        # a live one waiting for an answer.
+        history = self.transcript.entries()
+        if history:
+            with contextlib.suppress(ConsoleLinkError):
+                session.send({"type": "history", "entries": history})
         # Read in a thread: the accept loop has to stay free, or a second person would
         # hang on a queued connection instead of being told to wait. The thread owns the
         # connection from here and closes it when the person detaches.
@@ -314,7 +364,9 @@ class ConsoleServer:
                     continue
                 first = False
                 try:
-                    self.handler(decode(line, PERSON_TYPES), session)
+                    message = decode(line, PERSON_TYPES)
+                    self.transcript.append("person", message)
+                    self.handler(message, session)
                 except ConsoleLinkError as exc:
                     session.say(f"ignored: {exc}")
         finally:
@@ -351,6 +403,25 @@ def _lines(connection: socket.socket) -> Iterator[bytes]:
 def render(message: dict[str, Any]) -> str:
     """One line a person can read, whatever the orchestrator sent."""
     kind = message.get("type")
+    if kind == "history":
+        # What was said before this attach, oldest first. A replayed question is shown as
+        # history, never as a question waiting for an answer.
+        lines: list[str] = []
+        for entry in message.get("entries") or []:
+            inner = entry.get("message") if isinstance(entry, dict) else None
+            if not isinstance(inner, dict):
+                continue
+            if entry.get("from") == "person":
+                text = str(inner.get("text") or "").strip()
+                if text:
+                    lines.append(f"you: {text}")
+            else:
+                rendered = render(inner)
+                if rendered:
+                    lines.append(rendered)
+        if not lines:
+            return ""
+        return "--- earlier in this session ---\n" + "\n".join(lines)
     if kind == "say":
         return str(message.get("text", ""))
     if kind == "progress":
