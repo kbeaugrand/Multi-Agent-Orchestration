@@ -69,9 +69,13 @@ jobs:
           docker compose --profile web ps
       - name: a page on the allowlisted host loads and is captured
         run: |
-          set -o pipefail
+          # The runner's shell is `bash -e`: a failing command substitution aborts the
+          # step before it can print why. Capture first, then judge.
+          set +e
           out=$(docker compose --profile web run --rm --no-TTY orchestra-web web open http://pages:8080/ 2>&1)
+          status=$?
           echo "$out"
+          test $status -eq 0 || { echo "the CLI failed"; exit 1; }
           echo "$out" | grep -q 'orchestra web fixture' || { echo "the page did not load"; exit 1; }
           ls -l workspace/runs/*/web/*.png
           test -s $(ls workspace/runs/*/web/*.png | head -1) || { echo "the screenshot is empty"; exit 1; }
