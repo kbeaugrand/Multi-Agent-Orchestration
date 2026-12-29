@@ -4,6 +4,35 @@ The request was blunt: the system must be totally isolated and run in Docker wit
 restricted filesystem only. This document says exactly what that means here, what is
 enforced where, and what is deliberately out of scope.
 
+## The one exception, stated up front
+
+Everything below describes the default profile, which has no network at all. The
+optional `web` profile gives the stack a browser, and a browser without the internet
+is a screenshot of an error page. So that profile weakens the headline guarantee on
+purpose, and only for one container:
+
+| Container | Network | Reaches |
+| --- | --- | --- |
+| `orchestra` (default) | `network_mode: none` | nothing |
+| `orchestra-web` | `weblan` (`internal: true`) | the browser and the proxy |
+| `browser` | `weblan` (`internal: true`) | the proxy only - no route off the host |
+| `webproxy` | `weblan` + `webnet` (normal bridge) | the internet, host by host |
+
+Three things make that defensible rather than decorative:
+
+1. the browser's only network is `internal: true`, so its one reachable host is the
+   proxy container. It cannot resolve or dial anything else, proxy or not;
+2. the proxy decides per host from `ORCH_WEB_ALLOWED_HOSTS` before opening any
+   connection, and an empty list refuses everything (fails closed);
+3. the orchestrator's client refuses a sidecar that does not report itself behind
+   that proxy, so a browser started without it cannot be used at all.
+
+What this does not buy: the proxy sees plain HTTP in full and TLS only as a
+`CONNECT` tunnel, so the allowlist is per host, not per path. And if someone runs the
+browser container with `--network bridge` by hand, the guarantee is gone - the
+enforcement lives in `compose.yaml`, and the isolation check only proves the default
+profile.
+
 ## Six layers, all enforced at run time
 
 | Layer | Enforced by | What it stops |

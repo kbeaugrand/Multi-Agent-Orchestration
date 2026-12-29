@@ -1,0 +1,131 @@
+"""The orchestrator's only way to the web: a client for the browser sidecar.
+
+The browser runs in its own container, on an internal network, and can only reach
+the allowlist proxy. This client is the orchestrator's side of that: it decides
+locally first (defence in depth, and it gives a recorded reason), then asks the
+sidecar to navigate or to take a screenshot.
+
+It refuses to talk to a sidecar that does not report itself behind the proxy. A
+browser without the proxy is a browser outside the guarantee, and using it would
+make the allowlist a decoration.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from .webproxy import Rule, decide, parse_allowlist
+
+URL = re.compile(r"^https?://[^/\s]+", re.IGNORECASE)
+
+
+class WebRefused(RuntimeError):
+    """Raised when the web cannot be used as asked: refused host, no proxy, no sidecar."""
+
+
+class WebBrowser:
+    def __init__(
+        self,
+        endpoint: str,
+        *,
+        rules: list[Rule],
+        proxy: str,
+        run_dir: Path,
+        record: Callable[[dict[str, Any]], None] | None = None,
+        timeout_s: float = 120.0,
+    ) -> None:
+        self.endpoint = endpoint.rstrip("/")
+        self.rules = rules
+        self.proxy = proxy
+        self.run_dir = run_dir
+        self.record = record or (lambda _step: None)
+        self.timeout_s = timeout_s
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        endpoint: str,
+        proxy: str,
+        allowed_hosts: str,
+        run_dir: Path,
+        record: Callable[[dict[str, Any]], None] | None = None,
+    ) -> WebBrowser:
+        return cls(
+            endpoint,
+            rules=parse_allowlist(allowed_hosts),
+            proxy=proxy,
+            run_dir=run_dir,
+            record=record,
+        )
+
+    # -- the two things a caller may do ------------------------------------
+    def navigate(self, url: str) -> dict[str, Any]:
+        host, port = self._decide(url, "GET")
+        answer = self._post("/navigate", {"url": url})
+        self._require_proxy(answer)
+        return {"url": str(answer.get("url", url)), "title": str(answer.get("title", "")), "host": host,
+                "port": port}
+
+    def screenshot(self, url: str, name: str = "page") -> Path:
+        self._decide(url, "GET")
+        answer = self._post("/screenshot", {"url": url})
+        self._require_proxy(answer)
+        encoded = answer.get("png")
+        if not isinstance(encoded, str) or not encoded:
+            raise WebRefused("the sidecar returned no image")
+        directory = self.run_dir / "web"
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / f"{re.sub(r'[^a-z0-9-]+', '-', name.lower()).strip('-') or 'page'}.png"
+        target.write_bytes(base64.b64decode(encoded))
+        self.record(
+            {"host": urlsplit(url).hostname or "", "port": 0, "method": "SCREENSHOT",
+             "allowed": True, "reason": f"stored {target.name}"}
+        )
+        return target
+
+    # -- the guarantees this client adds on top of the proxy ---------------
+    def _decide(self, url: str, method: str) -> tuple[str, int]:
+        if not URL.match(url):
+            raise WebRefused(f"only http and https are allowed: {url!r}")
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        allowed, reason = decide(self.rules, host, port)
+        self.record({"host": host, "port": port, "method": method, "allowed": allowed, "reason": reason})
+        if not allowed:
+            raise WebRefused(f"{host}:{port} refused: {reason}")
+        return host, port
+
+    def _require_proxy(self, answer: dict[str, Any]) -> None:
+        reported = str(answer.get("proxy", "")).strip()
+        if not reported:
+            raise WebRefused("the sidecar is not behind the proxy: refusing to use it")
+        if self.proxy and reported != self.proxy:
+            raise WebRefused(f"the sidecar reports proxy {reported!r}, expected {self.proxy!r}")
+
+    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self.endpoint:
+            raise WebRefused("no browser endpoint configured (ORCH_WEB_ENDPOINT)")
+        body = json.dumps(payload).encode("utf-8")
+        # The URL is built from the configured endpoint and a fixed path, never from
+        # caller input: this is the orchestrator talking to its own sidecar.
+        request = urllib.request.Request(  # noqa: S310
+            f"{self.endpoint}{path}", data=body, headers={"Content-Type": "application/json"}, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:  # noqa: S310
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+            raise WebRefused(f"the sidecar refused {path}: {exc.code} {detail}") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise WebRefused(f"the sidecar is unreachable at {self.endpoint}: {exc}") from exc

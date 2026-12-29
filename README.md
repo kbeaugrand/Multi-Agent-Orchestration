@@ -192,6 +192,36 @@ The default service has no network at all. The optional `llm` profile opens exac
 one route, to a model server on your machine, and nothing else - see
 [Using your own model](#using-your-own-model-lm-studio).
 
+### The one profile that weakens the guarantee
+
+The `web` profile gives the stack a browser, and a browser needs the internet. Said
+plainly: **with the `web` profile the headline guarantee is no longer "no network".
+It becomes "no network, except the hosts you declare".**
+
+What stays true, and how:
+
+| Container | Network | What it can reach |
+| --- | --- | --- |
+| `orchestra` (default) | `network_mode: none` | nothing, unchanged |
+| `orchestra-web` | `weblan`, `internal: true` | the browser and the proxy, on that network only |
+| `browser` | `weblan`, `internal: true` | the proxy, and nothing else: no route off the host |
+| `webproxy` | `weblan` + `webnet` | the internet, per host, from `ORCH_WEB_ALLOWED_HOSTS` |
+
+The browser has no route out except the proxy container, because the only network it
+joins is `internal: true`. The proxy is the only container on `webnet`, the only one
+with a route to the internet, and it refuses every host that is not in the list
+before it opens a connection. An empty `ORCH_WEB_ALLOWED_HOSTS` refuses everything,
+so a forgotten setting closes the door instead of opening it. The default profile
+keeps the zero-egress assertion, and `docker/check-isolation.sh` still proves it.
+
+```sh
+ORCH_WEB_ALLOWED_HOSTS=example.com,docs.example.com \
+  docker compose --profile web run --rm orchestra-web run
+```
+
+Every navigation and refusal is recorded as a `web_step` row: host, port, method,
+allowed, reason.
+
 Inside that container, `sandbox.py` refuses absolute paths, `..`, NUL bytes, symlink
 escapes and writes over `ORCH_WRITE_QUOTA_MB`, and a worker can only call the tools
 its contract granted. Details, including what is deliberately out of scope:
