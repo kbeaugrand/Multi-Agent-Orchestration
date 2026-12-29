@@ -43,7 +43,10 @@ class WebBrowser:
         record: Callable[[dict[str, Any]], None] | None = None,
         timeout_s: float = 120.0,
     ) -> None:
-        self.endpoint = endpoint.rstrip("/")
+        # A compose service name comes as `browser:8000`, with no scheme: urllib
+        # needs one, and the sidecar only speaks HTTP.
+        bare = endpoint.rstrip("/")
+        self.endpoint = bare if bare.startswith(("http://", "https://")) else f"http://{bare}"
         self.rules = rules
         self.proxy = proxy
         self.run_dir = run_dir
