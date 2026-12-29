@@ -466,6 +466,54 @@ def _cmd_web(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_memory(args: argparse.Namespace) -> int:
+    """List, add, trace or verify the long-term memory."""
+    from .memory import LongTerm, MemoryError_
+    from .vault import Vault, VaultError
+
+    config = Config.from_env()
+    store_dir = Path(args.dir) if args.dir else Path(config.memory_dir or config.workspace / "memory")
+    try:
+        vault = Vault(Path(config.vault_file)) if config.vault_file else None
+    except VaultError as exc:
+        print(f"vault error: {exc}", file=sys.stderr)
+        return 2
+    store = LongTerm(store_dir, vault)
+
+    if args.action == "list":
+        entries = store.current(args.scope or None)
+        if not entries:
+            print("no memory entry")
+            return 0
+        for entry in entries:
+            print(f"{entry.id}\t{entry.scope}\t{entry.ts}\t{entry.source}\t{entry.text}")
+        return 0
+
+    if args.action == "history":
+        if not args.id:
+            print("history needs --id", file=sys.stderr)
+            return 2
+        for entry in store.history(args.id):
+            replaced = f" (supersedes {entry.supersedes})" if entry.supersedes else ""
+            print(f"{entry.id}\t{entry.ts}\t{entry.text}{replaced}")
+        return 0
+
+    if args.action == "verify":
+        ok = store.verify()
+        print("intact" if ok else "TAMPERED")
+        return 0 if ok else 1
+
+    try:
+        entry = store.write(
+            args.scope or "task", args.text, args.source, supersedes=args.supersedes
+        )
+    except MemoryError_ as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    print(f"{entry.id}\t{entry.sha256[:12]}")
+    return 0
+
+
 def _cmd_assistant(args: argparse.Namespace) -> int:
     """Talk to a running orchestrator: type, read, answer its questions."""
     from .console_link import ConsoleClient, ConsoleLinkError, render, reply_for
@@ -869,6 +917,16 @@ def build_parser() -> argparse.ArgumentParser:
     scheduler_parser.add_argument("--fired", default="/fired")
     scheduler_parser.add_argument("--queue", default="/queue")
     scheduler_parser.set_defaults(func=_cmd_scheduler)
+
+    memory_parser = sub.add_parser("memory", help="list, add, trace or verify long-term memory")
+    memory_parser.add_argument("action", choices=["list", "add", "history", "verify"])
+    memory_parser.add_argument("--scope", default="")
+    memory_parser.add_argument("--text", default="")
+    memory_parser.add_argument("--source", default="")
+    memory_parser.add_argument("--supersedes", default="")
+    memory_parser.add_argument("--id", default="")
+    memory_parser.add_argument("--dir", default="")
+    memory_parser.set_defaults(func=_cmd_memory)
 
     assistant_parser = sub.add_parser("assistant", help="talk to a running orchestrator")
     assistant_parser.add_argument("--run", default="", help="run id to attach to")
