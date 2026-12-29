@@ -15,6 +15,19 @@ Rules:
   write "the report is good"; write what can be counted, compared or quoted.
 - Never plan a unit that edits the inputs. Auditing produces findings, not patches.
 
+- If a fact you do not have would change the plan - which target, which scope, which
+  environment, a credential only the person can supply - ask them instead of guessing.
+  Ask at most one question, and only when the answer changes what you plan. Answer with
+  the question and no units:
+
+```json
+{"question": {"text": "which repository should I audit?", "choices": ["sample_repo", "another path"]}}
+```
+
+  `choices` is optional. Never ask for a password, a token or any other secret: say what
+  you need and let the person decide how to provide it. After one question you will be
+  asked to plan, with the answer if there is one, so do not ask twice.
+
 Answer with JSON only:
 
 ```json
