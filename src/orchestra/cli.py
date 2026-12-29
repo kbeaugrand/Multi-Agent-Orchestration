@@ -257,6 +257,84 @@ def _assert_the_store_resists_agent_code(config: Config) -> bool:
     return ok
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    """Search, install and call MCP servers. Calls are recorded in the registry."""
+    from . import mcp
+    from .registry import Registry
+
+    config = Config.from_env()
+    install_dir = Path(args.dir)
+    queue_dir = Path(args.queue)
+    index = Path(args.index)
+
+    if args.action == "search":
+        for manifest in mcp.search(index, args.query):
+            print(f"{manifest.name}\t{manifest.version}\t{manifest.description}")
+        return 0
+
+    if args.action == "list":
+        rows = mcp.installed(install_dir)
+        if not rows:
+            print("no MCP server installed")
+            return 0
+        for row in rows:
+            print(f"{row['name']}\t{row.get('version', '')}\tsha256={row.get('manifest_sha256', '')[:12]}")
+        return 0
+
+    if args.action == "install":
+        found: Any = next((m for m in mcp.search(index, args.name) if m.name == args.name), None)
+        if found is None:
+            print(f"no such server in the index: {args.name}", file=sys.stderr)
+            return 1
+        manifest = found
+        required = mcp.approval_required()
+        approved = False
+        if required:
+            print(f"install {manifest.name} {manifest.version}?")
+            print(f"  transport: {manifest.transport}")
+            print(f"  command:   {manifest.command} {' '.join(manifest.args)}")
+            print(f"  secrets:   {', '.join(manifest.secrets) or 'none'}")
+            answer = input("approve? [y/N] ").strip().lower()
+            approved = answer in {"y", "yes"}
+        try:
+            path = mcp.install(manifest, install_dir=install_dir, approved=approved, approver="user")
+        except mcp.McpError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        print(f"installed {manifest.name} -> {path}")
+        return 0
+
+    if args.action == "uninstall":
+        print("removed" if mcp.uninstall(install_dir, args.name) else "not installed")
+        return 0
+
+    # call
+    registry = Registry(config.workspace / "runs" / config.run_id / "registry.sqlite", config.run_id)
+    try:
+        outcome = mcp.spawn(
+            args.name,
+            install_dir=install_dir,
+            queue_dir=queue_dir,
+            unit_id=args.unit,
+            timeout_s=args.timeout,
+            image=config.launcher_image,
+        )
+        registry.record_mcp_call(
+            server=args.name,
+            unit_id=args.unit,
+            exit_code=int(outcome["exit_code"]),
+            duration_ms=int(float(outcome["duration_s"]) * 1000),
+            manifest_sha256=str(outcome.get("manifest_sha256", "")),
+        )
+    except mcp.McpError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        registry.close()
+    print(json.dumps(outcome, indent=2)[:4000])
+    return 0 if int(outcome["exit_code"]) == 0 else 1
+
+
 def _cmd_schedule(args: argparse.Namespace) -> int:
     """Create, list, remove schedules - and reconcile what the scheduler fired."""
     from . import scheduler as sched
@@ -606,6 +684,17 @@ def build_parser() -> argparse.ArgumentParser:
     exec_parser.add_argument("--unit", default="manual", help="unit id this execution belongs to")
     exec_parser.add_argument("--timeout", type=int, default=None, help="seconds before the run is killed")
     exec_parser.set_defaults(func=_cmd_exec)
+
+    mcp_parser = sub.add_parser("mcp", help="search, install and call MCP servers")
+    mcp_parser.add_argument("action", choices=["search", "list", "install", "uninstall", "call"])
+    mcp_parser.add_argument("--name", default="")
+    mcp_parser.add_argument("--query", default="")
+    mcp_parser.add_argument("--unit", default="mcp")
+    mcp_parser.add_argument("--timeout", type=int, default=60)
+    mcp_parser.add_argument("--dir", default="/workspace/mcp")
+    mcp_parser.add_argument("--queue", default="/queue")
+    mcp_parser.add_argument("--index", default="data/mcp/index.json")
+    mcp_parser.set_defaults(func=_cmd_mcp)
 
     schedule_parser = sub.add_parser("schedule", help="manage scheduled requests")
     schedule_parser.add_argument("action", choices=["add", "list", "remove", "sync"])

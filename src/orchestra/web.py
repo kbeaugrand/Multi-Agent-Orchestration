@@ -149,12 +149,19 @@ DASH = '<span class="muted">-</span>'
 class Console:
     """Renders the catalog as HTML. Read-only by construction."""
 
-    def __init__(self, workspace: Path, schedule_dir: Path | None = None, fired_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        workspace: Path,
+        schedule_dir: Path | None = None,
+        fired_dir: Path | None = None,
+        mcp_dir: Path | None = None,
+    ) -> None:
         self.workspace = Path(workspace)
         self.catalog_path = self.workspace / "catalog.sqlite"
         # The console reads the schedule directories; it never writes them.
         self.schedule_dir = schedule_dir
         self.fired_dir = fired_dir
+        self.mcp_dir = mcp_dir
 
     # -- data ---------------------------------------------------------------
     def _catalog(self) -> Catalog:
@@ -197,6 +204,7 @@ class Console:
             ("/agents", "Agents", "agents"),
             ("/skills", "Skills", "skills"),
             ("/schedules", "Schedules", "schedules"),
+            ("/mcp", "MCP", "mcp"),
             ("/chain", "Chain", "chain"),
         ]
         links = "".join(
@@ -672,6 +680,54 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
 <tbody>{rows or '<tr><td colspan="6" class="muted">no schedules</td></tr>'}</tbody></table>"""
         return Page("Schedules", body, "schedules")
 
+    def _mcp_calls(self, limit: int = 50) -> list[dict[str, Any]]:
+        """MCP calls are registry events, one per run directory."""
+        rows: list[dict[str, Any]] = []
+        for registry_path in sorted((self.workspace / "runs").glob("*/registry.sqlite")):
+            try:
+                connection = sqlite3.connect(f"file:{registry_path}?mode=ro", uri=True)
+                connection.row_factory = sqlite3.Row
+                found = connection.execute(
+                    "SELECT ts, payload FROM events WHERE kind='mcp_call' ORDER BY seq DESC LIMIT ?", (limit,)
+                ).fetchall()
+                rows.extend({"ts": row["ts"], "payload": row["payload"]} for row in found)
+                connection.close()
+            except sqlite3.DatabaseError:
+                continue
+        rows.sort(key=lambda row: str(row["ts"]), reverse=True)
+        return rows[:limit]
+
+    def page_mcp(self) -> Page:
+        """Installed MCP servers, and what they were asked to do."""
+        from . import mcp as mcpmod
+
+        servers = mcpmod.installed(Path(self.mcp_dir)) if self.mcp_dir else []
+        server_rows = "".join(
+            f"<tr><td>{esc(str(row.get('name', '')))}</td><td>{esc(str(row.get('version', '')))}</td>"
+            f"<td>{esc(str(row.get('transport', '')))}</td>"
+            f"<td>{esc(str(row.get('manifest_sha256', ''))[:12])}</td>"
+            f"<td>{esc(str(row.get('approved_by', '')))}</td></tr>"
+            for row in servers
+        )
+        calls = self._mcp_calls()
+        call_rows = ""
+        for row in calls:
+            payload = json.loads(str(row["payload"]))
+            call_rows += (
+                f"<tr><td>{esc(str(row['ts']))}</td><td>{esc(str(payload.get('server', '')))}</td>"
+                f"<td>{esc(str(payload.get('unit', '')))}</td><td>{payload.get('exit_code', '')}</td>"
+                f"<td>{payload.get('duration_ms', '')} ms</td></tr>"
+            )
+        body = f"""<h1>MCP servers</h1>
+<p class="muted">Installed with a decision, hashed at install time, and run in a sibling
+container through the same queue a unit uses. {len(servers)} server(s).</p>
+<table><thead><tr><th>name</th><th>version</th><th>transport</th><th>sha256</th><th>approved by</th></tr></thead>
+<tbody>{server_rows or '<tr><td colspan="5" class="muted">none installed</td></tr>'}</tbody></table>
+<h2>Recent calls</h2>
+<table><thead><tr><th>when</th><th>server</th><th>unit</th><th>exit</th><th>duration</th></tr></thead>
+<tbody>{call_rows or '<tr><td colspan="5" class="muted">no calls yet</td></tr>'}</tbody></table>"""
+        return Page("MCP", body, "mcp")
+
     # -- routing ------------------------------------------------------------
     def render(self, path: str) -> tuple[int, str]:
         route = unquote(urlparse(path).path).rstrip("/") or "/"
@@ -683,6 +739,8 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
             return 200, self._shell(self.page_agents())
         if route == "/skills":
             return 200, self._shell(self.page_skills())
+        if route == "/mcp":
+            return 200, self._shell(self.page_mcp())
         if route == "/schedules":
             return 200, self._shell(self.page_schedules())
         if route == "/chain":
@@ -793,10 +851,12 @@ def serve(workspace: Path, host: str = "127.0.0.1", port: int = 8080) -> Threadi
 
     schedule_dir = _os.environ.get("ORCH_SCHEDULE_DIR", "").strip()
     fired_dir = _os.environ.get("ORCH_SCHEDULE_FIRED_DIR", "").strip()
+    mcp_dir = _os.environ.get("ORCH_MCP_DIR", "").strip()
     console = Console(
         workspace,
         schedule_dir=Path(schedule_dir) if schedule_dir else None,
         fired_dir=Path(fired_dir) if fired_dir else None,
+        mcp_dir=Path(mcp_dir) if mcp_dir else None,
     )
     if not console.catalog_path.is_file():
         raise FileNotFoundError(f"no catalog at {console.catalog_path}: run the demo first, then open the console")
