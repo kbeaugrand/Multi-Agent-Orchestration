@@ -207,6 +207,29 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertIn('"up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"', cli)
 
 
+class QuickstartTests(unittest.TestCase):
+    """The README is the first thing a person follows: it must ask for what compose requires."""
+
+    def test_the_quickstart_names_every_variable_compose_requires(self):
+        import re
+
+        compose = Path("compose.yaml").read_text(encoding="utf-8")
+        readme = Path("README.md").read_text(encoding="utf-8")
+        quickstart = readme[readme.index("## Quickstart"):]
+        quickstart = quickstart[: quickstart.index("## Isolation")]
+        required = sorted(set(re.findall(r"\$\{(ORCH_[A-Z0-9_]+):\?", compose)))
+        missing = [name for name in required if name not in quickstart]
+        self.assertEqual(missing, [], f"the quickstart never mentions: {missing}")
+
+    def test_the_readme_does_not_describe_a_dev_mode_or_a_root_token_in_env(self):
+        readme = Path("README.md").read_text(encoding="utf-8")
+        self.assertNotIn("In dev mode it is the", readme)
+        quickstart = readme[readme.index("## Quickstart"):]
+        quickstart = quickstart[: quickstart.index("## Isolation")]
+        # "it is not a root token" is the sentence that corrects the old advice; what must
+        # not come back is telling someone to put one in .env.
+        self.assertNotIn("it is the\n#                       root token", quickstart)
+        self.assertNotIn("In dev mode", quickstart)
 #: The variables a person must fill themselves. Named one by one: a rule on the name would
 #: catch ORCH_LLM_MAX_TOKENS, which is a number, and miss a secret named something else.
 SECRET_NAMES = {
