@@ -125,12 +125,21 @@ class Config:
     launcher_image: str
     agent_gid: int
     run_id: str
+    #: The chat session this run belongs to, when it was started from `orchestra chat`.
+    chat_session: str
     inject_fault: bool
     log_level: str
 
     @property
     def run_dir(self) -> Path:
         return self.workspace / "runs" / self.run_id
+
+    @property
+    def chat_history_path(self) -> Path | None:
+        """Where the chat session's earlier requests are recorded, if there is one."""
+        if not self.chat_session:
+            return None
+        return self.workspace / "chats" / f"{self.chat_session}.jsonl"
 
     @property
     def offline(self) -> bool:
@@ -228,6 +237,7 @@ class Config:
             agent_uid=_int("ORCH_AGENT_UID", 10001, minimum=1),
             agent_gid=_int("ORCH_AGENT_GID", 10001, minimum=1),
             run_id=run_id,
+            chat_session=_str("ORCH_CHAT_SESSION", "").strip(),
             inject_fault=_str("ORCH_DEMO_INJECT_FAULT", "1") not in {"0", "false", "no"},
             log_level=_str("ORCH_LOG_LEVEL", "info").lower(),
         )

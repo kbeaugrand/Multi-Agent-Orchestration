@@ -35,6 +35,7 @@ from ..observability import EventLog, render_report
 from ..providers import build_provider
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
 from ..sandbox import Sandbox
+from ..session_history import SessionHistory
 from ..skills.store import SkillStore
 from . import definitions, skill_writer
 
@@ -110,13 +111,26 @@ class Lead:
         self.responder: Any = None
 
     # -- planning -----------------------------------------------------------
+    def _session_context(self) -> str:
+        """What this chat session already asked, so a follow-up builds on it.
+
+        Empty for a run that was not started from a chat, which keeps every other entry
+        point planning exactly as before.
+        """
+        path = getattr(self.config, "chat_history_path", None)
+        if path is None:
+            return ""
+        return SessionHistory(path).context()
+
     def _modules(self) -> list[str]:
         return [name for name in self.sandbox.listdir("sample_repo", where="inputs") if name.endswith(".py")]
 
     def plan(self) -> list[TaskContract]:
         modules = self._modules()
+        earlier = self._session_context()
         user = (
-            f"Task: {self.task}\n\n"
+            (earlier + "\n\n" if earlier else "")
+            + f"Task: {self.task}\n\n"
             f"Inputs available (read-only): {', '.join(modules)}\n"
             f"Run prefix for deliverables: {self.run_dir}\n"
             f"Maximum units: {self.config.max_units}\n"

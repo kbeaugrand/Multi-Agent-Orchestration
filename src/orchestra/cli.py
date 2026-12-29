@@ -27,6 +27,24 @@ DEMO_TASK = (
 )
 
 
+def _record_chat_request(config: Config, task: str, result: dict) -> None:
+    """Add this request to its chat session, so the next one can build on it."""
+    path = config.chat_history_path
+    if path is None:
+        return
+    from .session_history import Entry, SessionHistory
+
+    SessionHistory(path).append(
+        Entry(
+            at=time.time(),
+            run_id=str(result.get("run_id") or config.run_id),
+            task=task,
+            status=str(result.get("status") or "unknown"),
+            report=str(result.get("report") or ""),
+        )
+    )
+
+
 def _task_from_stdin() -> str:
     """The task on stdin when there is one: `echo "..." | orchestra run`."""
     try:
@@ -50,6 +68,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     config = Config.from_env()
     lead = Lead(config, task)
     result = lead.execute()
+    _record_chat_request(config, task, result)
     _hand_back_artifacts(config)
     print(json.dumps(result, indent=2))
     return 0 if result["status"] == "accepted" else 1
@@ -601,8 +620,9 @@ def _cmd_session(args: argparse.Namespace) -> int:
     the container and the socket never crosses the mount.
     """
     task = str(getattr(args, "task", "") or "").strip()
+    session = str(getattr(args, "session", "") or "").strip() or f"chat-{time.strftime('%Y%m%d-%H%M%S')}"
     if task:
-        return _session_run(args, task)
+        return _session_run(args, task, session=session)
     print(
         "What should the orchestrator do? An empty line or Ctrl-D quits.",
         file=sys.stderr,
@@ -618,13 +638,17 @@ def _cmd_session(args: argparse.Namespace) -> int:
         if not request:
             return 0
         index += 1
-        code = _session_run(args, request, index=index)
+        code = _session_run(args, request, index=index, session=session)
         if code:
             print(f"that run exited {code}; ask again, or Ctrl-D to stop", file=sys.stderr, flush=True)
 
 
-def _session_run(args: argparse.Namespace, task: str, index: int = 1) -> int:
-    """One request: start its run, attach, and return when the console closes."""
+def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: str = "") -> int:
+    """One request: start its run, attach, and return when the console closes.
+
+    Every request of one conversation carries the same `ORCH_CHAT_SESSION`, which is how
+    the second one can read what the first asked and produced.
+    """
     import collections
     import subprocess
     import threading
@@ -632,12 +656,13 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1) -> int:
     from .console_link import ConsoleClient, ConsoleLinkError, probe
 
     config = Config.from_env()
+    session = session or str(getattr(args, "session", "") or "").strip() or f"chat-{time.strftime('%Y%m%d-%H%M%S')}"
     suffix = f"-{index}" if index > 1 else ""
-    run_id = args.run or f"chat-{time.strftime('%Y%m%d-%H%M%S')}{suffix}"
+    run_id = args.run or f"{session}{suffix}"
     socket_path = config.workspace / "runs" / run_id / "console.sock"
     command = args.command or f"{sys.executable} -m orchestra run --task {shlex.quote(task)}"
     env = dict(os.environ)
-    env.update({"ORCH_CONSOLE": "1", "ORCH_RUN_ID": run_id})
+    env.update({"ORCH_CONSOLE": "1", "ORCH_RUN_ID": run_id, "ORCH_CHAT_SESSION": session})
 
     child = subprocess.Popen(  # noqa: S603 - the command is the operator's, by design
         shlex.split(command),
@@ -1232,6 +1257,11 @@ def build_parser() -> argparse.ArgumentParser:
     session_parser.add_argument("--run", default="", help="run id (default: chat-<timestamp>)")
     session_parser.add_argument("--command", default="", help="the run command (default: this interpreter)")
     session_parser.add_argument("--task", default="", help="one request to run, then exit (default: ask)")
+    session_parser.add_argument(
+        "--session",
+        default="",
+        help="chat session id (default: chat-<timestamp>); its earlier requests are shown to the lead",
+    )
     session_parser.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the console")
     session_parser.set_defaults(func=_cmd_session)
 
