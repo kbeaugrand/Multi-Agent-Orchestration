@@ -368,10 +368,14 @@ jobs:
         run: pip install -e .
       - name: start seaweedfs
         run: |
+          # The image entrypoint runs `weed mini`, which takes its credentials and the
+          # bucket from these variables. Naming the subcommand ourselves lost them and
+          # the gateway answered 403.
           docker run -d --name seaweedfs -p 8333:8333 \
             -e AWS_ACCESS_KEY_ID=ci-pages-access \
             -e AWS_SECRET_ACCESS_KEY=ci-pages-secret \
-            chrislusf/seaweedfs:4.59 server -dir=/data -s3 -s3.port=8333
+            -e S3_BUCKET=pages \
+            chrislusf/seaweedfs:4.59
           for attempt in $(seq 1 30); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
             if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi

@@ -386,10 +386,14 @@ services:
   seaweedfs:
     image: chrislusf/seaweedfs:4.59
     restart: "no"
-    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-master.volumeSizeLimitMB=1024"]
+    # The image's own entrypoint runs `weed mini`, which is the supported single-node
+    # shape: master, volume server, filer and the S3 gateway in one process, with the
+    # credentials and the bucket taken from the environment. Naming the subcommand
+    # ourselves lost the credentials and the gateway answered 403.
     environment:
       AWS_ACCESS_KEY_ID: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
       AWS_SECRET_ACCESS_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+      S3_BUCKET: pages
     volumes:
       - seaweedfs:/data
     networks: [storage]
