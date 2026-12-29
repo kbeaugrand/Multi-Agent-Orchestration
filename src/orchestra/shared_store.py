@@ -95,10 +95,11 @@ def unit_grant(run_id: str, unit_id: str, inputs: list[str]) -> Grant:
     the shared area and writing only the unit's own prefix, and the job answered 403 on the
     first artefact a unit tried to publish for its siblings.
 
-    ``inputs`` are unit ids the contract declared as its inputs, so a unit reads the artefacts
-    of exactly those units - not the whole run, and not a path someone typed into a payload.
+    A unit reads back what it wrote - the store answered 403 on a unit's own artefact when the
+    grant left its own prefix out of the read set - and it reads the artefacts of exactly the
+    units its contract declared as inputs, not the whole run and not a path from a payload.
     """
-    reads = [shared_prefix(run_id)]
+    reads = [shared_prefix(run_id), unit_prefix(run_id, unit_id)]
     for other in inputs:
         prefix = unit_prefix(run_id, other)
         if prefix not in reads and prefix != unit_prefix(run_id, unit_id):

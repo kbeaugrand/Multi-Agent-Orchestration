@@ -87,6 +87,7 @@ class GrantTests(unittest.TestCase):
             grant.read,
             (
                 "runs/run-1/shared/",
+                "runs/run-1/units/summary/",
                 "runs/run-1/units/audit-mod_01/",
                 "runs/run-1/units/audit-mod_02/",
             ),
@@ -96,9 +97,9 @@ class GrantTests(unittest.TestCase):
         grant = unit_grant("run-1", "summary", ["audit-mod_01"])
         self.assertNotIn("runs/run-1/units/audit-mod_02/", grant.read)
 
-    def test_a_unit_that_names_itself_does_not_get_two_prefixes(self):
+    def test_a_unit_that_names_itself_does_not_get_its_prefix_twice(self):
         grant = unit_grant("run-1", "summary", ["summary"])
-        self.assertEqual(grant.read.count("runs/run-1/units/summary/"), 0)
+        self.assertEqual(grant.read.count("runs/run-1/units/summary/"), 1)
 
     def test_the_lead_reaches_the_whole_run_and_the_console_only_reads(self):
         lead = lead_grant("run-1")
