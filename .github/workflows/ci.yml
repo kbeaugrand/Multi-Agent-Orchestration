@@ -110,10 +110,12 @@ jobs:
           import glob
           import json
           import sqlite3
+          from pathlib import Path
 
           rows = []
           for path in glob.glob("workspace/runs/*/registry.sqlite"):
-              db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+              # sqlite needs an absolute path in a URI, or it opens nothing.
+              db = sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True)
               rows += [json.loads(row[0]) for row in db.execute(
                   "SELECT payload FROM events WHERE kind='web_step'")]
           refused = [row for row in rows if not row["allowed"]]
