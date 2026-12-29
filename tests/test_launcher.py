@@ -235,12 +235,29 @@ class LauncherSocketTest(unittest.TestCase):
             daemon=True,
         )
         self.thread.start()
-        for _ in range(100):
-            if self.socket_path.exists():
-                break
-            import time as _time
+        self._wait_until_listening()
 
-            _time.sleep(0.01)
+    def _wait_until_listening(self) -> None:
+        """Wait for the socket to accept, not for the file to exist.
+
+        `bind()` creates the socket file before `listen()` is called, so a test that
+        waits for the file can connect into the gap and get ECONNREFUSED - which is
+        exactly what failed on a loaded CI runner.
+        """
+        import socket
+        import time
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                probe.connect(str(self.socket_path))
+                return
+            except OSError:
+                time.sleep(0.01)
+            finally:
+                probe.close()
+        self.fail("the launcher socket never started listening")
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
