@@ -52,6 +52,18 @@ CREATE TABLE IF NOT EXISTS verdicts (
     ts         TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS exec_calls (
+    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts              TEXT NOT NULL,
+    run_id          TEXT NOT NULL,
+    unit_id         TEXT NOT NULL,
+    command         TEXT NOT NULL,
+    exit_code       INTEGER NOT NULL,
+    duration_ms     INTEGER NOT NULL,
+    stdout_sha256   TEXT NOT NULL,
+    stdout_truncated INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS events (
     seq     INTEGER PRIMARY KEY AUTOINCREMENT,
     ts      TEXT NOT NULL,
@@ -169,6 +181,32 @@ class Registry:
         )
         self.log("verdict_recorded", task_id, {"attempt": attempt, "verdict": verdict})
 
+    def record_exec(
+        self,
+        *,
+        run_id: str,
+        unit_id: str,
+        command: str,
+        exit_code: int,
+        duration_ms: int,
+        stdout_sha256: str,
+        stdout_truncated: bool,
+    ) -> None:
+        """Record one code execution. The output itself stays in the run directory."""
+        self._conn.execute(
+            "INSERT INTO exec_calls (ts, run_id, unit_id, command, exit_code, duration_ms,"
+            " stdout_sha256, stdout_truncated) VALUES (?,?,?,?,?,?,?,?)",
+            (_now(), run_id, unit_id, command, exit_code, duration_ms, stdout_sha256, int(stdout_truncated)),
+        )
+        self.log("exec_recorded", None, {"unit_id": unit_id, "exit_code": exit_code})
+
+    def exec_calls(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT ts, run_id, unit_id, command, exit_code, duration_ms, stdout_sha256,"
+            " stdout_truncated FROM exec_calls ORDER BY seq"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def log(self, kind: str, task_id: str | None, payload: Mapping[str, Any]) -> None:
         self._conn.execute(
             "INSERT INTO events (ts, task_id, kind, payload) VALUES (?,?,?,?)",
@@ -243,6 +281,7 @@ class Registry:
                 for t in self.all_tasks()
             ],
             "verdicts": self.verdicts(),
+            "exec_calls": self.exec_calls(),
         }
         destination.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
 

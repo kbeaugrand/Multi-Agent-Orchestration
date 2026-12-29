@@ -40,12 +40,14 @@ class Toolbox:
         provider: Any,
         skill_scan: Callable[[str, str], list[dict[str, Any]]] | None = None,
         unit_id: str = "",
+        config: Config | None = None,
     ) -> None:
         self.allowed = frozenset(allowed)
         self.sandbox = sandbox
         self.provider = provider
         self.skill_scan = skill_scan
         self.unit_id = unit_id
+        self.config = config
         self.calls: list[str] = []
         self.tokens_in = 0
         self.tokens_out = 0
@@ -57,6 +59,7 @@ class Toolbox:
             "workspace.write": self._workspace_write,
             "audit.scan": self._audit_scan,
             "audit.classify": self._audit_classify,
+            "code.run": self._code_run,
         }
         unknown = self.allowed - KNOWN_TOOLS
         if unknown:
@@ -80,6 +83,21 @@ class Toolbox:
 
     def _workspace_read(self, relative: str) -> str:
         return self.sandbox.read_text(relative, where="workspace")
+
+    def _code_run(self, script: str, timeout_s: int | None = None) -> dict[str, Any]:
+        """Run a script in the unit's own directory and return what happened."""
+        if self.config is None:  # pragma: no cover - every real worker has a config
+            raise ToolDenied("code.run needs a configured runtime")
+        from ..execution import run_python
+        from ..registry import Registry
+
+        registry = Registry(
+            self.config.workspace / "runs" / self.config.run_id / "registry.sqlite", self.config.run_id
+        )
+        result = run_python(
+            self.config, self.sandbox, registry, self.unit_id, script, timeout_s=timeout_s
+        )
+        return result.as_dict()
 
     def _workspace_write(self, relative: str, text: str) -> str:
         self.sandbox.write_text(relative, text)
@@ -280,7 +298,9 @@ def main(argv: list[str] | None = None) -> int:
             skill_scan = load_skill_scan(sandbox, skill_path)
         except Exception:  # a broken skill must not fail the unit
             skill_scan = None
-    toolbox = Toolbox(contract.allowed_tools, sandbox, provider, skill_scan=skill_scan, unit_id=contract.id)
+    toolbox = Toolbox(
+        contract.allowed_tools, sandbox, provider, skill_scan=skill_scan, unit_id=contract.id, config=config
+    )
 
     started = time.monotonic()
     result: dict[str, Any] = {"contract": contract.id, "status": "ok"}

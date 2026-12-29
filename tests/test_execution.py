@@ -1,0 +1,93 @@
+"""Code execution: bounded, recorded, and confined to its own directory."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from orchestra.config import Config
+from orchestra.execution import ExecutionError, run_python
+from orchestra.registry import Registry
+from orchestra.sandbox import Sandbox
+
+
+class ExecutionTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        (root / "workspace" / "runs").mkdir(parents=True)
+        (root / "data").mkdir()
+        env = {
+            "ORCH_WORKSPACE": str(root / "workspace"),
+            "ORCH_INPUTS": str(root / "data"),
+            "ORCH_RUN_ID": "run-test",
+            "ORCH_PROVIDER": "mock",
+        }
+        patcher = mock.patch.dict(os.environ, env, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config = Config.from_env()
+        self.sandbox = Sandbox(self.config.workspace, self.config.inputs, 8 * 1024 * 1024)
+        self.registry = Registry(self.config.workspace / "runs" / "run-test" / "registry.sqlite", "run-test")
+
+    def tearDown(self) -> None:
+        self.registry.close()
+        self._tmp.cleanup()
+
+    def test_runs_a_script_and_keeps_its_output(self) -> None:
+        result = run_python(self.config, self.sandbox, self.registry, "u1", "print(6 * 7)")
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.stdout.strip(), "42")
+        self.assertFalse(result.timed_out)
+        self.assertEqual(result.cwd, "runs/run-test/exec/u1")
+        self.assertTrue((self.config.workspace / result.cwd / "main.py").is_file())
+        self.assertTrue((self.config.workspace / result.cwd / "result.json").is_file())
+
+    def test_non_zero_exit_is_reported_not_raised(self) -> None:
+        result = run_python(self.config, self.sandbox, self.registry, "u2", "raise SystemExit(3)")
+        self.assertEqual(result.exit_code, 3)
+
+    def test_timeout_kills_the_script(self) -> None:
+        result = run_python(
+            self.config, self.sandbox, self.registry, "u3", "import time; time.sleep(30)", timeout_s=1
+        )
+        self.assertTrue(result.timed_out)
+        self.assertEqual(result.exit_code, 124)
+
+    def test_environment_is_minimal(self) -> None:
+        script = "import os; print(sorted(os.environ))"
+        result = run_python(self.config, self.sandbox, self.registry, "u4", script)
+        keys = set(result.stdout.strip().strip("[]").replace("'", "").split(", "))
+        self.assertNotIn("ORCH_API_KEY", keys)
+        self.assertNotIn("ORCH_VAULT_FILE", keys)
+        self.assertIn("HOME", keys)
+
+    def test_a_crafted_unit_id_is_refused(self) -> None:
+        # The unit id becomes a path segment. "../../escape" used to resolve to
+        # workspace/runs/escape - still inside the workspace, but outside the run.
+        for bad in ("../../escape", "a/b", ".", "", "x" * 65, "u id"):
+            with self.assertRaises(ExecutionError):
+                run_python(self.config, self.sandbox, self.registry, bad, "print(1)")
+
+    def test_the_script_runs_inside_its_own_directory(self) -> None:
+        result = run_python(self.config, self.sandbox, self.registry, "u-ok.1", "import os; print(os.getcwd())")
+        self.assertEqual(result.exit_code, 0)
+        self.assertIn("runs/run-test/exec/u-ok.1", result.stdout.replace(os.sep, "/"))
+
+    def test_every_execution_leaves_a_registry_row(self) -> None:
+        run_python(self.config, self.sandbox, self.registry, "u5", "print('a')")
+        run_python(self.config, self.sandbox, self.registry, "u6", "print('b')")
+        rows = self.registry.exec_calls()
+        self.assertEqual([r["unit_id"] for r in rows], ["u5", "u6"])
+        self.assertTrue(all(r["stdout_sha256"] for r in rows))
+
+    def test_empty_script_is_refused(self) -> None:
+        with self.assertRaises(ExecutionError):
+            run_python(self.config, self.sandbox, self.registry, "u7", "   ")
+
+
+if __name__ == "__main__":
+    unittest.main()
