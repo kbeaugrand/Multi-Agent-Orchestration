@@ -31,6 +31,10 @@ KNOWN_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+#: An installed MCP server is granted as ``mcp:<name>``. It is not in KNOWN_TOOLS
+#: because the list is only known at run time: the caller passes what is installed.
+MCP_PREFIX = "mcp:"
+
 MANDATORY_FIELDS = ("id", "objective", "deliverable", "acceptance", "allowed_tools", "out_of_scope")
 
 
@@ -51,7 +55,7 @@ class TaskContract:
     payload: Mapping[str, Any] = field(default_factory=dict)
 
     # -- validation ---------------------------------------------------------
-    def validate(self) -> None:
+    def validate(self, *, installed_mcp: Iterable[str] = ()) -> None:
         problems: list[str] = []
 
         if not ID_RE.match(self.id or ""):
@@ -78,7 +82,8 @@ class TaskContract:
                 problems.append(f"acceptance criterion too vague: {criterion!r}")
         if not self.allowed_tools:
             problems.append("allowed_tools must list the tools the worker may use")
-        unknown = sorted(set(self.allowed_tools) - KNOWN_TOOLS)
+        granted_mcp = {f"{MCP_PREFIX}{name}" for name in installed_mcp}
+        unknown = sorted(set(self.allowed_tools) - KNOWN_TOOLS - granted_mcp)
         if unknown:
             problems.append(f"unknown tools: {', '.join(unknown)}")
         if not self.out_of_scope:
@@ -93,7 +98,7 @@ class TaskContract:
 
     # -- (de)serialisation --------------------------------------------------
     @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> TaskContract:
+    def from_dict(cls, raw: Mapping[str, Any], *, installed_mcp: Iterable[str] = ()) -> TaskContract:
         missing = [name for name in MANDATORY_FIELDS if name not in raw]
         if missing:
             raise ContractError(f"missing mandatory field(s): {', '.join(missing)}")
@@ -111,7 +116,7 @@ class TaskContract:
             )
         except TypeError as exc:
             raise ContractError(f"malformed contract: {exc}") from exc
-        contract.validate()
+        contract.validate(installed_mcp=installed_mcp)
         return contract
 
     def to_dict(self) -> dict[str, Any]:

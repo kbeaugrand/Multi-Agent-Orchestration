@@ -61,7 +61,14 @@ class Toolbox:
             "audit.classify": self._audit_classify,
             "code.run": self._code_run,
         }
-        unknown = self.allowed - KNOWN_TOOLS
+        # An installed MCP server becomes a tool only when the contract grants it.
+        if config is not None and config.mcp_dir:
+            from .. import mcp as mcpmod
+
+            for tool in mcpmod.tool_names(Path(config.mcp_dir)):
+                if tool in self.allowed:
+                    self._registry[tool] = self._mcp_call(tool.split(":", 1)[1])
+        unknown = self.allowed - KNOWN_TOOLS - set(self._registry)
         if unknown:
             raise ToolDenied(f"contract grants unknown tools: {sorted(unknown)}")
 
@@ -94,6 +101,27 @@ class Toolbox:
         # from the result.json files, so the store has a single writer.
         result = run_python(self.config, self.sandbox, None, self.unit_id, script, timeout_s=timeout_s)
         return result.as_dict()
+
+    def _mcp_call(self, server: str) -> Callable[..., Any]:
+        """A granted MCP server runs in a sibling container, never in this process."""
+
+        def call(**kwargs: Any) -> dict[str, Any]:
+            from .. import mcp as mcpmod
+
+            if self.config is None or not self.config.mcp_dir:  # pragma: no cover - guarded above
+                raise ToolDenied(f"mcp:{server} needs a configured MCP directory")
+            if not self.config.queue_dir:
+                raise ToolDenied(f"mcp:{server} needs the queue: a server runs in a sibling container")
+            return mcpmod.spawn(
+                server,
+                install_dir=Path(self.config.mcp_dir),
+                queue_dir=Path(self.config.queue_dir),
+                unit_id=self.unit_id,
+                agent=f"worker:{self.unit_id}",
+                timeout_s=kwargs.get("timeout_s") or self.config.exec_timeout_s,
+            )
+
+        return call
 
     def _workspace_write(self, relative: str, text: str) -> str:
         self.sandbox.write_text(relative, text)

@@ -172,6 +172,11 @@ def installed(install_dir: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def tool_names(install_dir: Path) -> list[str]:
+    """The tools an installed server makes available, as ``mcp:<name>``."""
+    return [f"mcp:{row['name']}" for row in installed(install_dir) if row.get("name")]
+
+
 def uninstall(install_dir: Path, name: str) -> bool:
     path = install_dir / f"{name}.json"
     if path.is_file():
@@ -186,6 +191,7 @@ def spawn(
     install_dir: Path,
     queue_dir: Path,
     unit_id: str,
+    agent: str = "",
     timeout_s: int = 60,
     image: str = "orchestra-demo:local",
 ) -> dict[str, Any]:
@@ -230,4 +236,9 @@ def spawn(
     answer = await_result(queue_dir, request_id, timeout=timeout_s + 60)
     if not answer.get("ok"):
         raise McpError(f"the trigger refused {name}: {answer.get('refused') or answer.get('error')}")
-    return {"server": name, "manifest_sha256": record.get("manifest_sha256", ""), **answer["outcome"]}
+    return {
+        "agent": agent,
+        "server": name,
+        "manifest_sha256": record.get("manifest_sha256", ""),
+        **answer["outcome"],
+    }

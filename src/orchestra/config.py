@@ -94,6 +94,7 @@ class Config:
     agent_uid: int
     launcher_socket: str
     queue_dir: str
+    mcp_dir: str
     launcher_image: str
     agent_gid: int
     run_id: str
@@ -176,6 +177,7 @@ class Config:
             # Agent-run code must not share our uid, or it can write the store.
             launcher_socket=_str("ORCH_LAUNCHER_SOCKET", "").strip(),
             queue_dir=_str("ORCH_QUEUE_DIR", "").strip(),
+            mcp_dir=_str("ORCH_MCP_DIR", "").strip(),
             launcher_image=_str("ORCH_LAUNCHER_IMAGE", "orchestra-demo:local").strip(),
             agent_uid=_int("ORCH_AGENT_UID", 10001, minimum=1),
             agent_gid=_int("ORCH_AGENT_GID", 10001, minimum=1),

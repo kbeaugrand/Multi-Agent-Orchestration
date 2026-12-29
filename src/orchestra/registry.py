@@ -211,13 +211,20 @@ class Registry:
         return [dict(row) for row in rows]
 
     def record_mcp_call(
-        self, server: str, unit_id: str, exit_code: int, duration_ms: int, manifest_sha256: str
+        self,
+        server: str,
+        unit_id: str,
+        exit_code: int,
+        duration_ms: int,
+        manifest_sha256: str,
+        agent: str = "",
     ) -> None:
-        """One row per MCP call. The manifest hash ties the call to what was approved."""
+        """One row per MCP call: which agent, which server, which approved manifest."""
         self.log(
             "mcp_call",
             None,
             {
+                "agent": agent,
                 "server": server,
                 "unit": unit_id,
                 "exit_code": exit_code,

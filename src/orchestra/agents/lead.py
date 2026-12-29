@@ -233,6 +233,35 @@ class Lead:
             for contract in plan
         ]
 
+    def _attach_mcp(self, plan: list[TaskContract]) -> list[TaskContract]:
+        """Give the units that audit data the MCP servers already installed.
+
+        Installing stays a deliberate act with a decision (`orchestra mcp install`),
+        because it is someone else's code. What the lead does here is recruit with
+        what is available: the grant goes into the contract, so the worker refuses
+        any server the contract does not name.
+        """
+        if not self.config.mcp_dir:
+            return plan
+        from .. import mcp as mcpmod
+
+        tools = mcpmod.tool_names(Path(self.config.mcp_dir))
+        if not tools:
+            return plan
+        self.catalog.append(
+            session_id=self.config.run_id,
+            actor="orchestrator",
+            kind="mcp_granted",
+            data={"tools": tools, "dir": self.config.mcp_dir},
+        )
+        self.log.emit("session", f"granting {', '.join(tools)} to the audit units")
+        return [
+            replace(contract, allowed_tools=tuple(dict.fromkeys((*contract.allowed_tools, *tools))))
+            if contract.kind == "audit"
+            else contract
+            for contract in plan
+        ]
+
     def _record_exchanges(self, exchanges: list[dict[str, Any]]) -> None:
         for exchange in exchanges:
             self.catalog.append(
@@ -250,6 +279,7 @@ class Lead:
         self._open_session()
         plan = self.plan()
         plan = self._attach_skill(plan)
+        plan = self._attach_mcp(plan)
         plan_markdown = "# Plan\n\n" + "\n\n".join(contract.to_markdown() for contract in plan)
         self.artifacts.put(f"{self.run_dir}/plan.md", plan_markdown, producer="lead")
         for contract in plan:

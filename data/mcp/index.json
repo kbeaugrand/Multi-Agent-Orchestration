@@ -1,11 +1,27 @@
 [
   {
+    "name": "echo-local",
+    "version": "0.1.0",
+    "description": "A local stdio MCP server that echoes text. Ships with the image, used to prove the sibling-container path end to end.",
+    "transport": "stdio",
+    "command": "python",
+    "args": [
+      "/app/docker/mcp/echo_server.py",
+      "--self-test"
+    ],
+    "secrets": []
+  },
+  {
     "name": "filesystem-readonly",
     "version": "0.1.0",
     "description": "Read files from a directory tree and return their contents. Stdio only, no network.",
     "transport": "stdio",
     "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"],
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-filesystem",
+      "/data"
+    ],
     "secrets": []
   },
   {
@@ -14,7 +30,11 @@
     "description": "Run read-only SQL against a SQLite file. Useful for a unit that has to check a claim against data.",
     "transport": "stdio",
     "command": "python",
-    "args": ["-m", "mcp_sqlite", "--read-only"],
+    "args": [
+      "-m",
+      "mcp_sqlite",
+      "--read-only"
+    ],
     "secrets": []
   },
   {
@@ -23,7 +43,12 @@
     "description": "Read issues and pull requests. Needs a token, referenced by name only.",
     "transport": "stdio",
     "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-github"],
-    "secrets": ["GITHUB_TOKEN"]
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-github"
+    ],
+    "secrets": [
+      "GITHUB_TOKEN"
+    ]
   }
 ]

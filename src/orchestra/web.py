@@ -714,7 +714,8 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
         for row in calls:
             payload = json.loads(str(row["payload"]))
             call_rows += (
-                f"<tr><td>{esc(str(row['ts']))}</td><td>{esc(str(payload.get('server', '')))}</td>"
+                f"<tr><td>{esc(str(row['ts']))}</td><td>{esc(str(payload.get('agent', '') or '-'))}</td>"
+                f"<td>{esc(str(payload.get('server', '')))}</td>"
                 f"<td>{esc(str(payload.get('unit', '')))}</td><td>{payload.get('exit_code', '')}</td>"
                 f"<td>{payload.get('duration_ms', '')} ms</td></tr>"
             )
@@ -724,8 +725,8 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
 <table><thead><tr><th>name</th><th>version</th><th>transport</th><th>sha256</th><th>approved by</th></tr></thead>
 <tbody>{server_rows or '<tr><td colspan="5" class="muted">none installed</td></tr>'}</tbody></table>
 <h2>Recent calls</h2>
-<table><thead><tr><th>when</th><th>server</th><th>unit</th><th>exit</th><th>duration</th></tr></thead>
-<tbody>{call_rows or '<tr><td colspan="5" class="muted">no calls yet</td></tr>'}</tbody></table>"""
+<table><thead><tr><th>when</th><th>agent</th><th>server</th><th>unit</th><th>exit</th><th>duration</th></tr></thead>
+<tbody>{call_rows or '<tr><td colspan="6" class="muted">no calls yet</td></tr>'}</tbody></table>"""
         return Page("MCP", body, "mcp")
 
     # -- routing ------------------------------------------------------------
