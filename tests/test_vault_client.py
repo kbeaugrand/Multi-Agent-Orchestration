@@ -152,6 +152,71 @@ class FallbackTests(unittest.TestCase):
             self.assertIsNone(open_vault({}, None))
 
 
+class UnreachableVaultTests(unittest.TestCase):
+    def test_an_unreachable_vault_falls_back_to_the_environment_and_says_so(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from orchestra.neo4j_store import client_from_env
+
+        err = io.StringIO()
+        env = {
+            "ORCH_NEO4J_URL": "http://neo4j:7474",
+            "ORCH_NEO4J_PASSWORD": "from-the-environment",
+            # A name that cannot resolve, the same failure the offline container has.
+            "ORCH_VAULT_URL": "http://openbao.invalid:8200",
+            "ORCH_VAULT_TOKEN": TOKEN,
+        }
+        with redirect_stderr(err):
+            client = client_from_env(env)
+        assert client is not None
+        self.assertEqual(client.config.password, "from-the-environment")
+        self.assertIn("vault: could not read ORCH_NEO4J_PASSWORD", err.getvalue())
+        self.assertNotIn(TOKEN, err.getvalue())
+
+    def test_a_vault_that_answers_with_the_name_is_the_one_used(self):
+        import io
+        import json
+        import threading
+        from contextlib import redirect_stderr
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        from orchestra.neo4j_store import client_from_env
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - the base class names it
+                body = json.dumps({"data": {"data": {"value": "from-the-vault"}}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return None
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            err = io.StringIO()
+            with redirect_stderr(err):
+                client = client_from_env(
+                    {
+                        "ORCH_NEO4J_URL": "http://neo4j:7474",
+                        "ORCH_NEO4J_PASSWORD": "from-the-environment",
+                        "ORCH_VAULT_URL": f"http://127.0.0.1:{server.server_port}",
+                        "ORCH_VAULT_TOKEN": TOKEN,
+                    }
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        assert client is not None
+        self.assertEqual(client.config.password, "from-the-vault")
+        self.assertEqual(err.getvalue(), "")
+
+
 class RedactionTests(unittest.TestCase):
     def test_a_value_the_vault_handed_out_is_redacted_in_any_sink(self):
         opener = StubOpener('{"data": {"data": {"value": "s3cr3t-value"}}}')

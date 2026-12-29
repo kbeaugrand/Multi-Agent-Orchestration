@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -115,19 +116,25 @@ def _password(env: dict[str, str]) -> str:
     """The password: from the vault service when one is configured, else from the env.
 
     The value is read when the client is built and handed to the socket; it is never
-    returned in a response, logged or written to the registry. A vault that does not
-    answer is named here, so the caller records which secret it could not get.
+    returned in a response, logged or written to the registry.
+
+    A vault that does not answer must not fail a run. The container that has no vault on
+    its network is the normal case for the offline demo, so the environment value is
+    used and the failure is named on stderr: the operation that needed the vault says so
+    and everything else carries on, the same posture as memory.
     """
     from .vault_client import VaultError_, open_vault
 
     configured = str(env.get("ORCH_VAULT_URL", "")).strip()
+    fallback = str(env.get("ORCH_NEO4J_PASSWORD", "")).strip()
     if not configured:
-        return str(env.get("ORCH_NEO4J_PASSWORD", "")).strip()
-    vault = open_vault(dict(env))
+        return fallback
     try:
+        vault = open_vault(dict(env))
         return str(vault.get("ORCH_NEO4J_PASSWORD"))
     except VaultError_ as exc:
-        raise VaultError_(f"the vault could not give ORCH_NEO4J_PASSWORD: {exc}") from None
+        print(f"vault: could not read ORCH_NEO4J_PASSWORD: {exc}", file=sys.stderr, flush=True)
+        return fallback
 
 
 def client_from_env(env: dict[str, str]) -> Neo4jClient | None:
