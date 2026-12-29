@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .vault import Vault, VaultError
 from .webproxy import Rule, decide, parse_allowlist
 
 URL = re.compile(r"^https?://[^/\s]+", re.IGNORECASE)
@@ -74,6 +75,32 @@ class WebBrowser:
         self._require_proxy(answer)
         return {"url": str(answer.get("url", url)), "title": str(answer.get("title", "")), "host": host,
                 "port": port}
+
+    def fill(self, selector: str, reference: str, *, vault: Vault, host: str = "") -> dict[str, Any]:
+        """Type a vault secret into a field, and record its name, never its value.
+
+        The value exists in this process for the length of the call. It is sent to
+        the sidecar over the internal network, typed, and dropped. What is recorded
+        is the reference: `filled secret://NAME into #selector`.
+        """
+        if not reference.startswith("secret://"):
+            raise WebRefused(f"fill takes a secret:// reference, not a value: {reference!r}")
+        name = reference[len("secret://") :]
+        try:
+            value = vault.resolve(reference)
+        except VaultError as exc:
+            raise WebRefused(str(exc)) from exc
+        if not selector:
+            raise WebRefused("fill needs a selector")
+        answer = self._post("/fill", {"selector": selector, "value": value})
+        self._require_proxy(answer)
+        if not answer.get("filled"):
+            raise WebRefused(f"the sidecar did not fill {selector}")
+        self.record(
+            {"host": host, "port": 0, "method": "FILL", "allowed": True,
+             "reason": f"filled secret://{name} into {selector}"}
+        )
+        return {"selector": selector, "secret": name}
 
     def screenshot(self, url: str, name: str = "page") -> Path:
         self._decide(url, "GET")

@@ -36,8 +36,10 @@ class Sidecar:
 
     def handle(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         """The protocol, without a browser in the way: testable on its own."""
-        if path not in {"/navigate", "/screenshot"}:
+        if path not in {"/navigate", "/screenshot", "/fill"}:
             raise ValueError(f"unknown endpoint {path}")
+        if path == "/fill":
+            return self._fill(payload)
         url = str(payload.get("url", ""))
         if not url.startswith(("http://", "https://")):
             raise ValueError("only http and https are accepted")
@@ -56,6 +58,24 @@ class Sidecar:
             if path == "/screenshot":
                 answer["png"] = base64.b64encode(page.screenshot(full_page=True)).decode("ascii")
             return answer
+        finally:
+            page.close()
+
+
+    def _fill(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Type a value into one field. The answer never echoes it back."""
+        selector = str(payload.get("selector", ""))
+        value = payload.get("value")
+        if not selector:
+            raise ValueError("fill needs a selector")
+        if not isinstance(value, str) or not value:
+            raise ValueError("fill needs a value")
+        if not self.proxy:
+            raise ValueError("the sidecar was started without a proxy")
+        page = self._ensure().new_page()
+        try:
+            page.fill(selector, value)
+            return {"filled": True, "selector": selector, "proxy": self.proxy}
         finally:
             page.close()
 
