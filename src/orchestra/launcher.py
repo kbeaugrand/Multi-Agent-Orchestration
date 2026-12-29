@@ -272,8 +272,16 @@ def serve(socket_path: Path, *, workspace: Path, store: Path, runner: Any = subp
     class Handler(socketserver.StreamRequestHandler):
         def handle(self) -> None:  # pragma: no cover - exercised through call() in tests
             line = self.rfile.readline(64 * 1024).decode("utf-8", "replace")
+            if not line.strip():
+                # A caller that connected and left - a readiness probe, or a client
+                # killed before it spoke - asks nothing and gets nothing. Answering it
+                # would write to a closed socket and print a traceback nobody can act on.
+                return
             response = handle(line, workspace=workspace, store=store, runner=runner)
-            self.wfile.write((response + "\n").encode("utf-8"))
+            try:
+                self.wfile.write((response + "\n").encode("utf-8"))
+            except OSError:  # the caller went away while the container was running
+                return
 
     socket_path.parent.mkdir(parents=True, exist_ok=True)
     if socket_path.exists():

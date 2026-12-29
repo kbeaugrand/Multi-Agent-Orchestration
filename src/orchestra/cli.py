@@ -1116,9 +1116,83 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     return 0
 
 
+def _vault_service() -> Any:
+    """The vault service the environment configures, or None when none is."""
+    from .vault_client import config_from_env
+
+    return config_from_env(dict(os.environ))
+
+
+def _cmd_vault_put(args: argparse.Namespace) -> int:
+    """Put one secret in the vault, reading the value from stdin and never from argv.
+
+    A value on the command line lands in the shell history and in `ps` for anyone on the
+    machine to read, which is the one thing a vault exists to prevent.
+    """
+    from .vault_client import OpenBaoClient, VaultError_
+
+    if not args.name:
+        print("vault: put needs a name", file=sys.stderr)
+        return 2
+    if args.value is not None:
+        # Refused here, by name, and never echoed: argparse would print the value back
+        # in its own error message, which is the leak this command exists to avoid.
+        print("vault: pass the value on stdin, never as an argument", file=sys.stderr)
+        return 2
+    try:
+        config = _vault_service()
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 2
+    if config is None:
+        print("vault: no vault configured: set ORCH_VAULT_URL and ORCH_VAULT_TOKEN", file=sys.stderr)
+        return 2
+    if sys.stdin.isatty():
+        print(f"value for {args.name} (read from stdin, not echoed):", file=sys.stderr, flush=True)
+    value = sys.stdin.readline().rstrip("\n")
+    if not value.strip():
+        print("vault: refusing to store an empty value", file=sys.stderr)
+        return 2
+    try:
+        OpenBaoClient(config).put(args.name, value)
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 1
+    # The name only: the value never comes back out of this command.
+    print(f"stored {args.name}")
+    return 0
+
+
+def _cmd_vault_ls() -> int:
+    """List the names the vault holds. Never the values."""
+    from .vault_client import OpenBaoClient, VaultError_
+
+    try:
+        config = _vault_service()
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 2
+    if config is None:
+        print("vault: no vault configured: set ORCH_VAULT_URL and ORCH_VAULT_TOKEN", file=sys.stderr)
+        return 2
+    try:
+        names = OpenBaoClient(config).names()
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 1
+    for name in names:
+        print(name)
+    return 0
+
+
 def _cmd_vault(args: argparse.Namespace) -> int:
     """List secret names, or prove that no value leaked into the workspace."""
     from .vault import Vault, VaultError
+
+    if args.action == "put":
+        return _cmd_vault_put(args)
+    if args.action == "ls":
+        return _cmd_vault_ls()
 
     try:
         vault = Vault(Path(args.vault) if args.vault else None)
@@ -1468,7 +1542,11 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser.set_defaults(func=_cmd_publish)
 
     vault_parser = sub.add_parser("vault", help="list secret names, or check for leaks")
-    vault_parser.add_argument("action", choices=["list", "check"])
+    vault_parser.add_argument("action", choices=["list", "check", "put", "ls"])
+    vault_parser.add_argument("name", nargs="?", default="", help="with put: the secret name")
+    # Accepted only so it can be refused without echoing: a value in argv is in the shell
+    # history and in `ps`, and argparse's own error message would print it.
+    vault_parser.add_argument("--value", default=None, help=argparse.SUPPRESS)
     vault_parser.add_argument("--vault", default=None, help="vault file (default: ORCH_VAULT_FILE)")
     vault_parser.add_argument("--path", default="workspace", help="tree to scan for leaked values")
     vault_parser.set_defaults(func=_cmd_vault)
