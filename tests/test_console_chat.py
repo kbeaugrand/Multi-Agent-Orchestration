@@ -345,11 +345,13 @@ class DemoAndRequestTest(unittest.TestCase):
         # `os.geteuid` does not exist on Windows, and neither does the ownership this
         # fixes up. A run there must not die in the epilogue.
         config = mock.Mock()
-        with mock.patch.object(cli.os, "geteuid", create=True) as geteuid, mock.patch.dict(
-            os.environ, {"ORCH_UID": ""}
-        ):
+        # An `os` without geteuid is what Windows gives: the guard has to return before
+        # anything touches the workspace.
+        windows_os = mock.Mock(spec=["environ", "getuid"])
+        windows_os.environ = {"ORCH_UID": "1000"}
+        with mock.patch.object(cli, "os", windows_os):
             _hand_back_artifacts(config)
-        geteuid.assert_not_called()
+        self.assertEqual(config.mock_calls, [])
 
     def test_demo_is_its_own_command(self) -> None:
         with mock.patch("orchestra.cli._cmd_run", return_value=0) as run:
