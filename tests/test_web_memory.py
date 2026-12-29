@@ -4,6 +4,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from orchestra.neo4j_store import client_from_env
 from orchestra.web import Console
@@ -20,11 +21,16 @@ class ReadOnlyTest(unittest.TestCase):
 
 class NoDatabaseTest(unittest.TestCase):
     def test_without_a_database_the_page_says_so(self):
-        with TemporaryDirectory() as folder:
-            console = Console(Path(folder))
-            page = console.page_memory()
-            self.assertIn("No memory database is configured", page.body)
-            self.assertEqual(page.active, "memory")
+        # The CI memory job configures a database, so this case removes the two
+        # variables rather than relying on them being absent.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in ("ORCH_NEO4J_URL", "ORCH_NEO4J_PASSWORD"):
+                os.environ.pop(key, None)
+            with TemporaryDirectory() as folder:
+                console = Console(Path(folder))
+                page = console.page_memory()
+                self.assertIn("No memory database is configured", page.body)
+                self.assertEqual(page.active, "memory")
 
     def test_an_unreachable_database_says_so_instead_of_showing_nothing(self):
         previous = {key: os.environ.get(key) for key in ("ORCH_NEO4J_URL", "ORCH_NEO4J_PASSWORD")}
