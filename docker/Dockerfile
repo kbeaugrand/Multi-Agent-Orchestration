@@ -35,3 +35,21 @@ WORKDIR /app
 
 ENTRYPOINT ["python", "-m", "orchestra"]
 CMD ["run"]
+
+# The trigger is the only process that talks to the Docker daemon, and it needs the
+# client to do it. A separate stage keeps the CLI out of the image the agents run:
+# a container that can start containers has no business being the one running agent
+# code. The binary is fetched at build time and pinned.
+FROM runtime AS trigger
+
+ARG DOCKER_CLI_VERSION=27.3.1
+
+RUN python -c "import urllib.request; urllib.request.urlretrieve( \
+        'https://download.docker.com/linux/static/stable/x86_64/docker-' \
+        '${DOCKER_CLI_VERSION}.tgz', '/tmp/docker.tgz')" \
+ && tar -xzf /tmp/docker.tgz -C /tmp \
+ && mv /tmp/docker/docker /usr/local/bin/docker \
+ && rm -rf /tmp/docker /tmp/docker.tgz \
+ && docker --version
+
+CMD ["trigger", "--queue", "/queue"]

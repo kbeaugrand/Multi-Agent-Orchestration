@@ -63,6 +63,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      target: trigger
     image: orchestra-demo:local
     command: ["trigger", "--queue", "/queue"]
     environment:
