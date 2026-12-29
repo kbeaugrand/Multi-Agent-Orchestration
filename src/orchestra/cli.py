@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import socket
 import sys
 import tempfile
@@ -550,6 +551,87 @@ def _cmd_assistant(args: argparse.Namespace) -> int:
     return _talk(client, run_id)
 
 
+def _compose(arguments: list[str]) -> int:
+    """Run one `docker compose` command, with the environment the stack expects."""
+    import subprocess
+
+    command = ["docker", "compose", *arguments]
+    print("+ " + " ".join(command), file=sys.stderr, flush=True)
+    return subprocess.call(command)
+
+
+def _cmd_session(args: argparse.Namespace) -> int:
+    """Start a run and talk to it, in this process.
+
+    The console socket lives in the workspace, so this works inside a container as
+    well as on the host. That is the point of the command: on Docker Desktop a Unix
+    socket inside a bind mount is not reliable, so `chat --start` runs this *inside*
+    the container and the socket never crosses the mount.
+    """
+    import collections
+    import subprocess
+    import threading
+
+    from .console_link import ConsoleClient, ConsoleLinkError, probe
+
+    config = Config.from_env()
+    run_id = args.run or f"chat-{time.strftime('%Y%m%d-%H%M%S')}"
+    socket_path = config.workspace / "runs" / run_id / "console.sock"
+    command = args.command or f"{sys.executable} -m orchestra run"
+    env = dict(os.environ)
+    env.update({"ORCH_CONSOLE": "1", "ORCH_RUN_ID": run_id})
+
+    child = subprocess.Popen(  # noqa: S603 - the command is the operator's, by design
+        shlex.split(command),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    tail: collections.deque[str] = collections.deque(maxlen=20)
+
+    def drain() -> None:
+        assert child.stdout is not None
+        for line in child.stdout:
+            tail.append(line.rstrip("\n"))
+
+    threading.Thread(target=drain, daemon=True).start()
+    try:
+        deadline = time.time() + args.wait
+        attached = False
+        while time.time() < deadline:
+            if probe(socket_path):
+                attached = True
+                break
+            code = child.poll()
+            if code is not None:
+                print(f"session: the run exited ({code}) before its console appeared", file=sys.stderr)
+                for line in list(tail)[-10:]:
+                    print(f"  {line}", file=sys.stderr)
+                return 1
+            time.sleep(0.2)
+        if not attached:
+            print(f"session: no console after {args.wait}s", file=sys.stderr)
+            for line in list(tail)[-10:]:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        try:
+            client = ConsoleClient(socket_path).connect()
+        except ConsoleLinkError as exc:
+            print(f"session: {exc}", file=sys.stderr)
+            return 1
+        print(f"attached to {run_id}. Ctrl-D to detach; the run keeps going.", flush=True)
+        return _talk(client, run_id)
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:  # pragma: no cover - a stuck child
+                child.kill()
+
+
 def _cmd_chat(args: argparse.Namespace) -> int:
     """Attach to the session that is actually running, or say what to start.
 
@@ -580,6 +662,8 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         return _cmd_assistant(argparse.Namespace(run=args.run, socket=args.socket))
 
     live = [item for item in sessions if item.live]
+    if not live and args.start:
+        return _start_and_attach(args)
     if not live:
         print("no orchestrator is listening.", file=sys.stderr)
         if sessions:
@@ -601,6 +685,30 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         return _talk(client, candidate.run_id)
     print("no orchestrator is listening.", file=sys.stderr)
     return 1
+
+
+def _start_and_attach(args: argparse.Namespace) -> int:
+    """Bring up what is missing, then talk to it.
+
+    Docker by default, because that is the orchestrator this repo ships: the stack
+    comes up first (`trigger`, `scheduler`, `console`), then the run and the
+    conversation happen in one container (`orchestra session`), where the console
+    socket is a local file and does not have to cross a bind mount. `--local` runs
+    `session` on the host instead, for someone without Docker.
+    """
+    if args.local:
+        return _cmd_session(argparse.Namespace(run=args.run, command="", wait=args.wait))
+    started = _compose(["up", "-d", "trigger", "scheduler", "console"])
+    if started != 0:
+        print("chat: docker compose could not start the stack", file=sys.stderr)
+        return started
+    command = ["docker", "compose", "run", "--rm", "-it", "orchestra", "session"]
+    if args.run:
+        command += ["--run", args.run]
+    print("+ " + " ".join(command), file=sys.stderr, flush=True)
+    import subprocess
+
+    return subprocess.call(command)
 
 
 def _talk(client: Any, run_id: str) -> int:
@@ -1017,7 +1125,16 @@ def build_parser() -> argparse.ArgumentParser:
     chat_parser.add_argument("--run", default="", help="run id to attach to (default: the live one)")
     chat_parser.add_argument("--socket", default="", help="explicit console socket path")
     chat_parser.add_argument("--list", action="store_true", help="show the sessions found, then exit")
+    chat_parser.add_argument("--start", action="store_true", help="start the stack and a run if nothing listens")
+    chat_parser.add_argument("--local", action="store_true", help="with --start: run on the host, no Docker")
+    chat_parser.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the console")
     chat_parser.set_defaults(func=_cmd_chat)
+
+    session_parser = sub.add_parser("session", help="start a run and talk to it, in this process")
+    session_parser.add_argument("--run", default="", help="run id (default: chat-<timestamp>)")
+    session_parser.add_argument("--command", default="", help="the run command (default: this interpreter)")
+    session_parser.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the console")
+    session_parser.set_defaults(func=_cmd_session)
 
     web_parser = sub.add_parser("web", help="open a page in the browser sidecar")
     web_parser.add_argument("action", choices=["open"])
