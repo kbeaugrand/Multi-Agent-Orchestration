@@ -133,6 +133,20 @@ make serve      # read-only console on http://127.0.0.1:8080
 make export     # the same pages as static HTML, for the isolated container
 ```
 
+### Talking to a running orchestrator
+
+```sh
+orchestra chat              # attach to the live session, no run id to remember
+orchestra chat --list       # what it can see: run id, live or stale, age
+orchestra chat --run <id>   # the explicit form, same as `orchestra assistant --run <id>`
+```
+
+A run has to have been started with `ORCH_CONSOLE=1` for its console socket to exist.
+`chat` looks under `workspace/runs/<id>/console.sock`, newest first, and connects
+before believing a socket file: a dead run leaves the file behind, so presence proves
+nothing. Nothing is started for you yet - `make docker-up` for the stack, or
+`ORCH_CONSOLE=1 python -m orchestra run` for a run - and that is the next slice.
+
 Re-consumption is real, not decorative: a session looks for a skill whose gate
 passed, records `skill_reused`, passes its path into every audit contract, and the
 worker loads that skill's `scripts/scan.py` instead of the built-in engine. A run
