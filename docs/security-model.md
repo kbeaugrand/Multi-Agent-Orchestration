@@ -115,6 +115,14 @@ be refused) and exits non-zero if the answer contradicts this page. If your setu
 lets an external endpoint through, the output says so and you can decide: restrict
 the host firewall, or accept that the model route also carries general egress.
 
+The same check runs in CI, so the profile is proven on Linux Docker Engine and not
+only on the machine where it was first made to work: the `llm profile` job starts the
+relay with a stub upstream behind it (`compose.llm-ci.yaml`, a file the runtime never
+loads), runs `netcheck` inside `orchestra-llm`, sends a real request through the relay
+to the stub, and asserts that the orchestrator cannot reach the stub directly. The
+stub exists because a real provider would make the build depend on someone else's
+uptime and on a credential.
+
 The sandbox (`sandbox.py`) is unchanged in both services, and so is everything a
 worker is allowed to do.
 

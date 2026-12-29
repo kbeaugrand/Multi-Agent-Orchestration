@@ -1,0 +1,52 @@
+# CI only. The relay needs an upstream that answers, and it must not be a real model
+# provider, so this file adds a stub and points the profile at it:
+#
+#   docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm \
+#     up -d modelstub modelrelay
+#
+# The stub joins `modelegress` only - the bridge the relay leaves the internal network
+# by - so `orchestra-llm`, which is on `model` alone, cannot reach it directly. That is
+# what the CI job asserts: the relay is the only path, and it is a path.
+services:
+  modelstub:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    profiles: ["llm"]
+    # The image's entrypoint is `python -m orchestra`, so a `command` here would be
+    # appended to it and the container would run the orchestra CLI instead of the
+    # stub. The entrypoint is replaced, not extended.
+    entrypoint: ["python", "/stub/modelstub.py"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,mode=1777
+    networks:
+      - modelegress
+    volumes:
+      # Mounted, not baked into the image: this file exists for the CI proof and has
+      # no business shipping in the runtime.
+      - ./docker/modelstub.py:/stub/modelstub.py:ro
+    environment:
+      ORCH_STUB_PORT: "9000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 64m
+    restart: "no"
+
+  modelrelay:
+    environment:
+      # The destination the relay dials: the stub, on the bridge it can reach.
+      ORCH_BASE_URL: http://modelstub:9000/v1
+
+  orchestra-llm:
+    environment:
+      ORCH_PROVIDER: lmstudio
+      # Through the relay, under the alias the internal network gives it.
+      ORCH_BASE_URL: http://host.docker.internal:9000/v1
+      ORCH_MODEL_LEAD: stub-model
+      ORCH_MODEL_WORKER: stub-model

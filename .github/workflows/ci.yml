@@ -50,6 +50,110 @@ jobs:
           export PYTHONPATH=src ORCH_WORKSPACE=$PWD/workspace ORCH_INPUTS=$PWD/data
           python -m orchestra isolation-check
 
+  llm:
+    name: llm profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: run as the runner's uid so the bind mount is writable
+        run: |
+          echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
+      - name: build the image the relay and the stub run
+        run: docker compose build
+      - name: start the relay, and a stub upstream it can reach
+        run: |
+          # The upstream is a stub on purpose: a real provider would make this job
+          # depend on someone else's uptime and on a credential. See compose.llm-ci.yaml.
+          docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm up -d modelstub modelrelay
+          docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm ps
+          # A stub that is not running turns every later step into a confusing
+          # "RemoteDisconnected" from the relay. Say it here instead.
+          running=$(docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm ps --status running --services | grep -cx modelstub || true)
+          if [ "$running" != "1" ]; then
+            echo "the stub is not running"
+            docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm logs --no-color modelstub
+            exit 1
+          fi
+          docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm logs --no-color modelstub
+
+      - name: the orchestrator reaches the model through the relay, and nothing else
+        run: |
+          set +e
+          out=$(docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm \
+            run --rm --no-TTY --no-deps orchestra-llm netcheck 2>&1)
+          status=$?
+          echo "$out"
+          test $status -eq 0 || { echo "netcheck contradicted the security model"; exit 1; }
+          echo "$out" | grep -qE 'PASS +model endpoint host\.docker\.internal:9000 reachable' \
+            || { echo "the relay was not reachable as the model endpoint"; exit 1; }
+          echo "$out" | grep -qE 'PASS +no egress to 1\.1\.1\.1:443' \
+            || { echo "the egress line is missing"; exit 1; }
+
+      - name: a request goes through the relay and comes back from the stub
+        run: |
+          # netcheck only opens a TCP connection. This proves bytes make the round trip
+          # and that the answer is the stub's, not a refusal dressed as a response.
+          docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm \
+            run --rm --no-TTY --no-deps --entrypoint python orchestra-llm -c '
+          import json
+          import urllib.request
+
+          base = "http://host.docker.internal:9000/v1"
+          models = json.load(urllib.request.urlopen(base + "/models", timeout=15))
+          print("models:", models)
+          assert models["data"][0]["id"] == "stub-model", models
+
+          body = json.dumps({"model": "stub-model", "messages": [{"role": "user", "content": "ping"}]}).encode()
+          request = urllib.request.Request(base + "/chat/completions", data=body, headers={"Content-Type": "application/json"})
+          answer = json.load(urllib.request.urlopen(request, timeout=15))
+          print("completion:", answer)
+          assert answer["choices"][0]["message"]["content"] == "stub", answer
+          '
+
+      - name: the stub is not reachable except through the relay
+        run: |
+          # orchestra-llm is on `model` alone and the stub on `modelegress` alone, so the
+          # name does not even resolve. If this ever succeeds, the relay stopped being
+          # the only path and the security model is wrong.
+          set +e
+          docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm \
+            run --rm --no-TTY --no-deps --entrypoint python orchestra-llm -c '
+          import socket
+          import sys
+
+          probe = socket.socket()
+          probe.settimeout(5)
+          try:
+              code = probe.connect_ex(("modelstub", 9000))
+          except OSError as exc:
+              print("direct connect to modelstub:9000 failed:", exc)
+              code = -1
+          print("direct connect to modelstub:9000 ->", code)
+          sys.exit(0 if code != 0 else 1)
+          '
+          status=$?
+          test $status -eq 0 || { echo "the stub was reachable directly"; exit 1; }
+
+      - name: the relay refuses a base URL it cannot read
+        run: |
+          set +e
+          out=$(docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm \
+            run --rm --no-TTY --no-deps -e ORCH_BASE_URL=not-a-url modelrelay 2>&1)
+          status=$?
+          echo "$out"
+          test $status -ne 0 || { echo "a base URL without a host was accepted"; exit 1; }
+          echo "$out" | grep -q 'has no host' || { echo "no refusal reason"; exit 1; }
+
+      - name: the stub only ever saw traffic that came through the relay
+        if: always()
+        run: docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm logs --no-color modelstub | tail -20
+
+      - name: stop the profile
+        if: always()
+        run: docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm down -v
+
   web:
     name: web profile
     runs-on: ubuntu-latest
