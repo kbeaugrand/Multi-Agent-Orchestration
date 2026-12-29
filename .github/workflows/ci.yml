@@ -451,6 +451,70 @@ jobs:
           grep -qE "^(OK|FAILED)" /tmp/publish.log || { echo "the test run produced no verdict"; exit 1; }
           ! grep -q "^FAILED" /tmp/publish.log
 
+  shared:
+    name: shared (seaweedfs)
+    runs-on: ubuntu-latest
+    # The isolation rule for the shared area is now the store's policy, so a real store is the
+    # only thing that can prove it: a stub would show the document we write, not what it stops.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install
+        run: pip install -e .
+      - name: write the identities file from the module the stack uses
+        run: |
+          # Generated, not hand-written: the test would otherwise pass against a document that
+          # no longer matches the one the application produces.
+          PYTHONPATH=src python - <<'PY'
+          import json
+          from orchestra.shared_store import Grant, Identity, identities_document, unit_grant
+          run = "ci-shared"
+          identities = [
+              Identity("admin", "ci-shared-admin", "ci-shared-admin-secret", Grant()),
+              Identity("unit-a", "ci-shared-a", "ci-shared-a-secret", unit_grant(run, "a", [])),
+              Identity("unit-b", "ci-shared-b", "ci-shared-b-secret", unit_grant(run, "b", [])),
+          ]
+          document = identities_document(identities, "pages")
+          # The admin makes the bucket and nothing else: an identity with Admin on the bucket.
+          document["identities"][0]["actions"] = ["Admin:pages"]
+          with open("/tmp/s3-identities.json", "w", encoding="utf-8") as handle:
+              json.dump(document, handle)
+          print(json.dumps(document, indent=1)[:400])
+          PY
+      - name: start seaweedfs with per-identity credentials
+        run: |
+          # `-s3.config` is the identities file; with it the gateway authorises each credential
+          # against its own prefixes instead of the single pair in the environment.
+          docker run -d --name seaweedfs -p 8333:8333 --entrypoint weed \
+            -v /tmp/s3-identities.json:/etc/seaweedfs/s3.json:ro \
+            chrislusf/seaweedfs:4.59 \
+            mini -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
+            if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "seaweedfs never answered"; docker logs seaweedfs; exit 1
+      - name: a unit reaches its own prefix and nothing else
+        env:
+          PYTHONPATH: src
+          ORCH_S3_URL: http://localhost:8333
+          ORCH_S3_BUCKET: pages
+          ORCH_S3_ADMIN_ACCESS_KEY: ci-shared-admin
+          ORCH_S3_ADMIN_SECRET_KEY: ci-shared-admin-secret
+          ORCH_S3_UNIT_ACCESS_KEY: ci-shared-a
+          ORCH_S3_UNIT_SECRET_KEY: ci-shared-a-secret
+          ORCH_S3_OTHER_ACCESS_KEY: ci-shared-b
+          ORCH_S3_OTHER_SECRET_KEY: ci-shared-b-secret
+        run: |
+          set -o pipefail
+          python -m unittest tests.test_shared_store_real -v 2>&1 | tee /tmp/shared.log
+          grep -qE "^(OK|FAILED)" /tmp/shared.log || { echo "the test run produced no verdict"; exit 1; }
+          ! grep -q "skipped=6" /tmp/shared.log || { echo "every test skipped: the credentials never arrived"; exit 1; }
+
   container:
     name: container isolation
     runs-on: ubuntu-latest
