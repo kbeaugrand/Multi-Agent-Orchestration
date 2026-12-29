@@ -162,6 +162,7 @@ make docker-llm           # the demo against the model in .env (LM Studio)
 # the make targets export ORCH_UID/ORCH_GID so the container can write to the
 # bind-mounted ./workspace; with plain docker compose, do the same:
 ORCH_UID=$(id -u) ORCH_GID=$(id -g) docker compose run --rm orchestra run
+# (on Windows they are skipped: Docker Desktop mounts ignore Unix ownership)
 ```
 
 Local, no Docker:
@@ -252,8 +253,10 @@ optional key, sampling, timeout, and the host allowlist:
 | `ORCH_ALLOWED_HOSTS` | `host.docker.internal` | The only host the client may call |
 
 What changes, said plainly: `orchestra-llm` is not `network_mode: none`. It joins
-one Docker network declared `internal: true` (no route off the host) and resolves
-`host.docker.internal` through `extra_hosts`, so it can reach your model server.
+one Docker network declared `internal: true` (no route off the host), on which
+`host.docker.internal` is a small relay container that forwards to the one host and
+port in `ORCH_BASE_URL` - that is how it reaches your model server, Docker Desktop
+included.
 What it can reach beyond that depends on your Docker version and firewall, not on a
 promise in this file - which is exactly why `orchestra netcheck` exists: it probes
 the model endpoint (expected reachable) and three external endpoints (expected

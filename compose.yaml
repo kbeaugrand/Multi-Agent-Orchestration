@@ -141,13 +141,49 @@ services:
       ORCH_UID: "${ORCH_UID:-1000}"
       ORCH_GID: "${ORCH_GID:-1000}"
 
+  # The model relay. orchestra-llm's network is internal: true, so it has no gateway,
+  # and on Docker Desktop host-gateway is an address off that network ("Network is
+  # unreachable"). The relay answers on the internal network as host.docker.internal
+  # and dials the one host:port in ORCH_BASE_URL - the only destination it knows.
+  modelrelay:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    profiles: ["llm"]
+    command: ["model-relay"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,mode=1777
+    networks:
+      model:
+        aliases:
+          - host.docker.internal
+      modelegress: {}
+    # /etc/hosts wins over the network alias, so the relay reaches the real host
+    # instead of itself.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      ORCH_BASE_URL: ${ORCH_BASE_URL:-http://host.docker.internal:1234/v1}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    restart: "no"
+
   orchestra-llm:
     <<: *orchestra
     profiles: ["llm"]
+    # No extra_hosts here: host.docker.internal must resolve to the relay on the
+    # internal network, not to a host address this container has no route to.
     networks:
       - model
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    depends_on:
+      - modelrelay
     environment:
       # Model connection: everything comes from .env (see .env.example).
       ORCH_PROVIDER: ${ORCH_PROVIDER:-lmstudio}
@@ -258,12 +294,15 @@ volumes:
   fired:
 
 networks:
-  # internal: no route off the Docker host network. The host gateway entry above
-  # is the only thing the container is meant to reach; `orchestra netcheck`
-  # proves what is actually reachable on your machine.
+  # internal: no route off the Docker host network. The only other member is the
+  # model relay; `orchestra netcheck` proves what is actually reachable on your
+  # machine.
   model:
     driver: bridge
     internal: true
+  # The relay's way out, and only the relay joins it.
+  modelegress:
+    driver: bridge
   # The browser and the proxy. internal: true, so the only way off this network is
   # the proxy container, which decides per host.
   weblan:

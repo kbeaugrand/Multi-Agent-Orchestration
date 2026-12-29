@@ -459,6 +459,33 @@ def _cmd_webproxy(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_model_relay(args: argparse.Namespace) -> int:
+    """Relay the internal model network to the one host and port in ORCH_BASE_URL."""
+    import json as _json
+
+    from .modelrelay import Relay, target_from_base_url
+
+    base_url = os.environ.get("ORCH_BASE_URL", "")
+    try:
+        target = target_from_base_url(base_url)
+    except ValueError as exc:
+        print(f"model-relay: {exc}", file=sys.stderr)
+        return 2
+    relay = Relay(
+        target,
+        lambda step: print(_json.dumps(step, sort_keys=True), flush=True),
+        # Reachable from the internal model network only; the port is not published.
+        listen=("0.0.0.0", target[1]),  # noqa: S104
+    )
+    print(f"model-relay listening on {relay.address[0]}:{relay.address[1]} -> {relay.target_text}", flush=True)
+    relay.start()
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        relay.stop()
+    return 0
+
+
 def _cmd_trigger(args: argparse.Namespace) -> int:
     """Run the trigger: the only process that holds the Docker socket."""
     from .queue import serve
@@ -771,6 +798,9 @@ def build_parser() -> argparse.ArgumentParser:
     webproxy_parser = sub.add_parser("webproxy", help="run the allowlist proxy")
     webproxy_parser.add_argument("--listen", default="0.0.0.0:3128")
     webproxy_parser.set_defaults(func=_cmd_webproxy)
+
+    relay_parser = sub.add_parser("model-relay", help="relay the internal model network to ORCH_BASE_URL")
+    relay_parser.set_defaults(func=_cmd_model_relay)
 
     trigger_parser = sub.add_parser("trigger", help="run the container trigger")
     trigger_parser.add_argument("--queue", default="/queue")
