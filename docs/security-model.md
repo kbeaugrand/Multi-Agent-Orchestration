@@ -100,8 +100,10 @@ Out of scope, and stated plainly:
   runtime is compromised, so is everything above it.
 - **Multi-tenant isolation.** One run, one workspace. Two runs on the same volume
   share it by design.
-- **A root orchestrator.** The orchestrator runs as root, holding only `CAP_SETUID`
-  and `CAP_SETGID`, because dropping agent-run code to another uid requires it. The
+- **A root orchestrator.** The orchestrator runs as root, holding only `CAP_SETUID`,
+  `CAP_SETGID` and `CAP_DAC_OVERRIDE`, because dropping agent-run code to another uid
+  requires it, and because root without `DAC_OVERRIDE` cannot write into a workspace
+  owned by another user. The
   guarantee that buys is the one that matters: a script an agent wrote cannot write,
   replace or delete `catalog.sqlite` or `registry.sqlite`. The guarantee it costs is
   "nothing runs as root": that is no longer true, and the isolation gate asserts the

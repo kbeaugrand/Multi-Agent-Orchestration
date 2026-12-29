@@ -142,9 +142,9 @@ def _cmd_isolation(args: argparse.Namespace) -> int:
             if line.startswith("CapEff:"):
                 effective = int(line.split()[1], 16)
                 break
-        allowed = (1 << 6) | (1 << 7)  # CAP_SETGID, CAP_SETUID
+        allowed = (1 << 1) | (1 << 6) | (1 << 7)  # CAP_DAC_OVERRIDE, CAP_SETGID, CAP_SETUID
         ok = _check(
-            "root keeps only SETUID and SETGID",
+            "root keeps only DAC_OVERRIDE, SETUID and SETGID",
             effective & ~allowed == 0 and effective != 0,
             f"CapEff={effective:#x}, allowed={allowed:#x}",
         ) and ok

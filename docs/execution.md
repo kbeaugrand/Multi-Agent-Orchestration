@@ -36,7 +36,7 @@ store files are `0600` and owned by the orchestrator, so agent-run code cannot o
 them for writing, cannot replace them, and cannot delete them.
 
 That costs one guarantee to buy another: the orchestrator must be root to be allowed
-to drop privileges, so it runs as root with only `CAP_SETUID` and `CAP_SETGID`, and
+to drop privileges, so it runs as root with only `CAP_SETUID`, `CAP_SETGID` and `CAP_DAC_OVERRIDE`, and
 the isolation gate asserts the capability set rather than a non-root uid. It is a
 trade, and `docs/security-model.md` says so.
 

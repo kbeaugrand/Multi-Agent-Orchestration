@@ -37,6 +37,9 @@ x-orchestra: &orchestra
   cap_add:
     - SETUID
     - SETGID
+    # Without DAC_OVERRIDE a root process cannot write into the bind-mounted
+    # workspace, which the runner owns: root does not bypass permissions for free.
+    - DAC_OVERRIDE
   security_opt:
     - no-new-privileges:true
   pids_limit: 256
