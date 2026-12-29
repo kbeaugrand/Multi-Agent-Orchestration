@@ -36,7 +36,7 @@ def _server(directory: Path, transport: str) -> tuple[ConsoleServer, Path]:
 
 class TcpTransportTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.dir = Path(self._tmp.name)
         self.server, self.path = _server(self.dir, "tcp")
 
@@ -101,7 +101,7 @@ class UnixTransportTest(unittest.TestCase):
         if not has_unix_sockets():
             self.skipTest("no Unix domain sockets on this platform")
         self.addCleanup(lambda: None)
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.dir = Path(self._tmp.name)
         self.server, self.path = _server(self.dir, "unix")
 
@@ -128,12 +128,12 @@ class UnixTransportTest(unittest.TestCase):
 
 class TransportChoiceTest(unittest.TestCase):
     def test_the_default_follows_the_platform(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             server = ConsoleServer(Path(tmp) / "console.sock", lambda m, s: None)
             self.assertEqual(server.transport, "unix" if has_unix_sockets() else "tcp")
 
     def test_a_transport_can_be_forced(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             server = ConsoleServer(Path(tmp) / "console.sock", lambda m, s: None, transport="tcp")
             self.assertEqual(server.transport, "tcp")
 
