@@ -45,6 +45,7 @@ class ContractTests(unittest.TestCase):
             "runs/run-1/./report.md",
             "runs/run-1//plan.md",
             "runs/run-1/contracts./a.json",
+            "runs/run-1/CONTRA~1/a.json",
             "runs/run-1\\contracts\\a.json",
         ):
             with self.subTest(path=path), self.assertRaises(ContractError):
