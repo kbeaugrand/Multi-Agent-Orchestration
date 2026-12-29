@@ -178,3 +178,56 @@ def uninstall(install_dir: Path, name: str) -> bool:
         path.unlink()
         return True
     return False
+
+
+def spawn(
+    name: str,
+    *,
+    install_dir: Path,
+    queue_dir: Path,
+    unit_id: str,
+    timeout_s: int = 60,
+    image: str = "orchestra-demo:local",
+) -> dict[str, Any]:
+    """Run an installed server in a sibling container, through the same queue.
+
+    An MCP server is code someone else wrote. It gets no privileged path: the
+    request goes through the queue like a unit, the trigger validates it, and the
+    container has one mount, no socket and no network unless the manifest says
+    otherwise (which v1 does not allow).
+    """
+    from .launcher import ContainerRequest
+    from .queue import await_result, submit
+
+    record_path = install_dir / f"{name}.json"
+    if not record_path.is_file():
+        raise McpError(f"{name} is not installed")
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    manifest = Manifest(
+        name=str(record["name"]),
+        version=str(record.get("version", "0")),
+        description=str(record.get("description", "")),
+        transport=str(record.get("transport", "stdio")),
+        command=str(record["command"]),
+        args=[str(a) for a in record.get("args", [])],
+        secrets=[str(a) for a in record.get("secrets", [])],
+    )
+    manifest.validate()
+    if manifest.secrets:
+        raise McpError(f"{name} needs {', '.join(manifest.secrets)}; the launcher has no vault yet")
+
+    request_id = submit(
+        queue_dir,
+        ContainerRequest(
+            unit_id=unit_id,
+            image=image,
+            argv=[manifest.command, *manifest.args],
+            timeout_s=timeout_s,
+            network="none",
+            unit_path=f"runs/{unit_id}/exec/{name}",
+        ),
+    )
+    answer = await_result(queue_dir, request_id, timeout=timeout_s + 60)
+    if not answer.get("ok"):
+        raise McpError(f"the trigger refused {name}: {answer.get('refused') or answer.get('error')}")
+    return {"server": name, "manifest_sha256": record.get("manifest_sha256", ""), **answer["outcome"]}

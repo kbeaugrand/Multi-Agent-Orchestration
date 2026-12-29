@@ -20,6 +20,25 @@ from orchestra.mcp import (
 )
 
 
+class FakeDocker:
+    """A runner that answers like docker run, without a daemon."""
+
+    def __init__(self, stdout: str) -> None:
+        self.stdout = stdout
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], **kwargs: object) -> object:
+        self.calls.append(list(args))
+
+        class Completed:
+            returncode = 0
+            stderr = ""
+
+        completed = Completed()
+        completed.stdout = self.stdout  # type: ignore[attr-defined]
+        return completed
+
+
 class McpTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -149,6 +168,63 @@ class McpTest(unittest.TestCase):
         )
         manifest = load_manifest(Path(path))
         self.assertEqual(manifest.name, "filesystem-readonly")
+
+    def test_spawning_an_uninstalled_server_is_refused(self) -> None:
+        from orchestra.mcp import spawn
+
+        with self.assertRaises(McpError):
+            spawn("nope", install_dir=self.install_dir, queue_dir=self._tmp.name + "/queue", unit_id="u1")
+
+    def test_spawning_a_server_that_needs_a_secret_is_refused_for_now(self) -> None:
+        from orchestra.mcp import spawn
+
+        install(
+            Manifest(
+                name="github-issues",
+                version="1",
+                description="",
+                transport="stdio",
+                command="npx",
+                args=["-y", "server-github"],
+                secrets=["GITHUB_TOKEN"],
+            ),
+            install_dir=self.install_dir,
+            approved=True,
+            approver="user",
+        )
+        with self.assertRaises(McpError):
+            spawn("github-issues", install_dir=self.install_dir, queue_dir=self._tmp.name + "/queue", unit_id="u1")
+
+    def test_a_spawn_goes_through_the_queue(self) -> None:
+        import threading
+        import time as _time
+
+        from orchestra.mcp import spawn
+        from orchestra.queue import serve
+
+        install(self.manifest, install_dir=self.install_dir, approved=True, approver="user")
+        # A directory of its own: the trigger thread keeps writing while this test
+        # ends, and tearing down a tree under a live writer is a flaky test, not a
+        # finding. mkdtemp leaks one empty directory into /tmp, which is the cheaper
+        # problem.
+        scratch = Path(tempfile.mkdtemp())
+        queue_dir = scratch / "queue"
+        workspace = scratch / "workspace"
+        workspace.mkdir(exist_ok=True)
+        thread = threading.Thread(
+            target=serve,
+            args=(queue_dir,),
+            kwargs={"workspace": workspace, "store": workspace / "catalog.sqlite", "runner": FakeDocker("hello")},
+            daemon=True,
+        )
+        thread.start()
+        for _ in range(100):
+            if (queue_dir / "requests").is_dir():
+                break
+            _time.sleep(0.01)
+        outcome = spawn("filesystem-readonly", install_dir=self.install_dir, queue_dir=queue_dir, unit_id="u1")
+        self.assertEqual(outcome["stdout"], "hello")
+        self.assertEqual(outcome["server"], "filesystem-readonly")
 
     def test_uninstall_removes_the_record(self) -> None:
         install(self.manifest, install_dir=self.install_dir, approved=True, approver="user")
