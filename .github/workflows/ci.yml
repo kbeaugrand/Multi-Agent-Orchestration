@@ -289,6 +289,22 @@ jobs:
           # It must also serve a run: the point is supervision, not a static title.
           curl -fsS http://127.0.0.1:8080/ | grep -qi "run" || { echo "no runs listed"; exit 1; }
           docker compose stop console
+      - name: the in-container conversation path works
+        run: |
+          # `orchestra chat --start` talks to the run from inside a container, because a
+          # Unix socket in a bind mount is not reliable on Docker Desktop. No CI job had
+          # ever started `session`, so the path that matters for Windows was unproven.
+          # `-it` cannot be used here (no TTY on a runner): the non-interactive form
+          # proves everything except the terminal attachment itself.
+          set +e
+          docker compose run --rm --no-TTY orchestra session --wait 120 > /tmp/session.log 2>&1
+          status=$?
+          cat /tmp/session.log
+          test $status -eq 0 || { echo "session exited $status"; exit 1; }
+          grep -q "attached to chat-" /tmp/session.log || { echo "the console never appeared"; exit 1; }
+          # At least one line from the orchestrator, not just the attach banner.
+          test "$(grep -cv 'attached to chat-' /tmp/session.log)" -ge 1 || { echo "no orchestrator line"; exit 1; }
+
       - name: prove it from inside a sibling container
         run: |
           export ORCH_HOST_WORKSPACE="$PWD/workspace"
