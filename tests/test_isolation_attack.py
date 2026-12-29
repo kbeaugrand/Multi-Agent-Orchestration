@@ -8,6 +8,8 @@ another uid, the same code must pass.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -58,6 +60,18 @@ class IsolationAttackTest(unittest.TestCase):
         for path, contents in original.items():
             self.assertEqual(path.read_bytes(), contents, path.name)
         self.assertFalse((self.config.run_dir / "registry.sqlite").exists())
+
+    def test_a_private_workspace_is_skipped_not_passed(self) -> None:
+        """A 0700 mount leaves the agent uid no way in, so the check proves nothing."""
+        self.config.workspace.chmod(0o700)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            ok = _assert_the_store_resists_agent_code(self.config)
+
+        printed = output.getvalue()
+        self.assertTrue(ok, printed)
+        self.assertIn("SKIP  agent code cannot reach the store", printed)
+        self.assertNotIn("PASS  agent code cannot delete the catalog", printed)
 
     def test_handing_artifacts_back_is_a_no_op_without_root(self) -> None:
         _hand_back_artifacts(self.config)  # must not raise when we are not root

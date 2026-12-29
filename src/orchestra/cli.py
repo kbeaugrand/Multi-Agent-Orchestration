@@ -211,7 +211,18 @@ def _assert_the_store_resists_agent_code(config: Config) -> bool:
     with tempfile.TemporaryDirectory(dir=config.workspace, prefix=".isolation-") as tmp:
         workspace = Path(tmp)
         # The default 0700 would hide a writable bind mount from the check.
-        workspace.chmod(config.workspace.stat().st_mode & 0o1777)
+        mode = config.workspace.stat().st_mode & 0o1777
+        workspace.chmod(mode)
+        if not mode & 0o001:
+            # The directory belongs to the orchestrator's uid and group, so the agent
+            # uid reaches it through the "other" bits alone. Without them the attack
+            # cannot even enter, and every line below would pass for the wrong reason:
+            # say it is untested instead of claiming a protection that was not tested.
+            print(
+                f"SKIP  agent code cannot reach the store: the workspace is mode {mode:04o}, "
+                "so the agent uid cannot enter the check's directory"
+            )
+            return True
         return _check_disposable_store(replace(config, workspace=workspace))
 
 
