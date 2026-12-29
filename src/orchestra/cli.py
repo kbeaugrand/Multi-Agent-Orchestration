@@ -393,6 +393,7 @@ report = {
     "queue_visible": pathlib.Path("/queue").exists(),
     "socket_visible": pathlib.Path("/var/run/docker.sock").exists(),
     "store_visible": pathlib.Path("/workspace/store").exists(),
+    "schedule_visible": pathlib.Path("/schedule").exists(),
     "cwd": os.getcwd(),
 }
 print(json.dumps(report))
@@ -424,6 +425,7 @@ def _assert_siblings_are_isolated(config: Config) -> bool:
         ("the queue is not visible", report.get("queue_visible") is False, "queue"),
         ("the Docker socket is not visible", report.get("socket_visible") is False, "socket"),
         ("the store is not visible", report.get("store_visible") is False, "store"),
+        ("the schedule directory is not visible", report.get("schedule_visible") is False, "schedule"),
         ("the sibling runs as its own uid", report.get("uid") == 10001, f"uid={report.get('uid')}"),
     )
     for name, passed, detail in checks:
