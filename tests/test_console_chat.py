@@ -270,6 +270,15 @@ class SessionCommandTest(unittest.TestCase):
         compose.assert_not_called()
 
 
+class SessionCiProofTest(unittest.TestCase):
+    def test_the_container_job_runs_the_conversation_path(self) -> None:
+        # `chat --start` talks to the run from inside a container; without this the
+        # path that matters on Windows and macOS is only asserted, never started.
+        workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("orchestra session --wait", workflow)
+        self.assertIn('grep -q "attached to chat-"', workflow)
+
+
 def _session_args(**kwargs: object) -> object:
     defaults: dict[str, object] = {"run": "", "command": "", "wait": 30.0}
     defaults.update(kwargs)
