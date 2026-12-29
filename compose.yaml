@@ -390,6 +390,9 @@ services:
     image: quay.io/openbao/openbao:2.7.4
     restart: "no"
     entrypoint: ["/bin/sh", "/openbao/config/openbao-entrypoint.sh"]
+    # Root inside its own container, because it must own the two volumes Docker creates for
+    # it; it drops every capability and mounts nothing from the host but three read-only files.
+    user: "0:0"
     environment:
       BAO_ADDR: "http://127.0.0.1:8200"
       ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"

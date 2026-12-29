@@ -338,7 +338,7 @@ jobs:
           # The real posture, not a dev fixture: the repo's own entrypoint, file storage in a
           # volume, and the unseal key in a second volume. If this does not come up unsealed
           # by itself, a person's first start would not either.
-          docker run -d --name openbao -p 8200:8200 \
+          docker run -d --name openbao -p 8200:8200 --user 0:0 \
             -e BAO_ADDR=http://127.0.0.1:8200 \
             -e ORCH_VAULT_TOKEN=ci-vault-token \
             -v openbao-data:/openbao/file \

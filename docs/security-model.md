@@ -339,6 +339,11 @@ implying the first is still in place.
 Neither the root token nor the unseal key is in `.env`, in the repository, in the image or in
 a log: the entrypoint writes them to the key volume with mode 600 and uses them there.
 
+The vault container runs as root inside its own container, because it must own the two volumes
+Docker creates for it and a pre-chowned volume would need an init container. It drops every
+capability, keeps `IPC_LOCK` only, has no host port, and mounts nothing from the host except
+three read-only configuration files.
+
 Least privilege, not the root token. The stack's token carries
 `docker/openbao-policy.hcl`: create, update and read on `secret/data/ORCH_*`, list on the
 metadata directory, and nothing else. It cannot mint tokens, write policy, read the audit

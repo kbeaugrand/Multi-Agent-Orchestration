@@ -14,8 +14,10 @@ INIT_FILE="$KEYS_DIR/init.json"
 CONFIG="${ORCH_VAULT_CONFIG:-/openbao/config/openbao.hcl}"
 POLICY="${ORCH_VAULT_POLICY:-/openbao/config/openbao-policy.hcl}"
 
+# The volume is created by Docker owned by root, and this container runs as root so it can
+# own its own store: it drops every capability and mounts nothing from the host but the three
+# read-only config files. A pre-chowned volume would need an init container for a demo gain.
 mkdir -p "$KEYS_DIR"
-chmod 700 "$KEYS_DIR"
 export BAO_ADDR="${BAO_ADDR:-http://127.0.0.1:8200}"
 
 # The server runs in the background so this script can talk to it, and the container's exit
