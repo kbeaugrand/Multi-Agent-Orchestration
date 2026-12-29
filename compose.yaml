@@ -241,7 +241,9 @@ services:
     profiles: ["web"]
     # The only container in this stack with a route out, and it goes through the
     # proxy: --proxy-server is set by the sidecar, not by the caller.
-    command: ["python", "/web/sidecar.py", "--listen", "0.0.0.0:8000", "--proxy", "webproxy:3128"]
+    # `python3` on purpose: the Playwright image installs the package for its system
+    # interpreter, and the bare `python` on PATH is not always the same one.
+    command: ["python3", "/web/sidecar.py", "--listen", "0.0.0.0:8000", "--proxy", "webproxy:3128"]
     read_only: true
     tmpfs:
       - /tmp:size=256m,noexec,nosuid,mode=1777

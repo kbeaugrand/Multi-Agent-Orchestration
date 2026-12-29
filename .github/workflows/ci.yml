@@ -63,6 +63,16 @@ jobs:
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build the image the proxy and the page server use
         run: docker compose build
+      - name: which interpreter has playwright
+        run: |
+          # The image is pinned, but which interpreter carries the package is not
+          # something to guess: say it in the log before anything depends on it.
+          docker run --rm --entrypoint sh "${ORCH_BROWSER_IMAGE:-mcr.microsoft.com/playwright/python:v1.49.0-noble}" -c '
+            for candidate in python python3; do
+              if $candidate -c "import playwright" 2>/dev/null; then echo "$candidate has playwright"; else echo "$candidate does not"; fi
+            done
+          ' || true
+
       - name: start the web profile, with exactly one allowlisted host
         run: |
           # The allowlist has to reach every compose command in this job, not just the
