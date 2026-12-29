@@ -68,6 +68,8 @@ class Entity:
     source: str
     ts: str
     sha256: str = ""
+    #: Names this entity absorbed when duplicates were merged into it.
+    aliases: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +79,31 @@ class Entity:
             "scope": self.scope,
             "source": self.source,
             "ts": self.ts,
+            "sha256": self.sha256,
+            "aliases": list(self.aliases),
+        }
+
+
+@dataclass
+class Filing:
+    """Which theme an entity sits in, as a node so a re-filing can supersede it."""
+
+    id: str
+    entity: str
+    theme: str
+    source: str
+    ts: str
+    supersedes: str = ""
+    sha256: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "entity": self.entity,
+            "theme": self.theme,
+            "source": self.source,
+            "ts": self.ts,
+            "supersedes": self.supersedes,
             "sha256": self.sha256,
         }
 
@@ -174,10 +201,51 @@ class KnowledgeGraph:
         entity.sha256 = _digest(entity.as_dict())
         self.client.run(
             "MERGE (e:Entity {id: $id}) SET e.name = $name, e.kind = $kind, e.scope = $scope,"
-            " e.source = $source, e.ts = $ts, e.sha256 = $sha256",
+            " e.source = $source, e.ts = $ts, e.sha256 = $sha256, e.aliases = $aliases",
             entity.as_dict(),
         )
         return entity
+
+    def merge_entities(self, name: str, kind: str, scope: str, duplicates: list[Entity], source: str) -> Entity:
+        """Merge duplicates into one entity without erasing any of them.
+
+        The survivor names what it absorbed, and each duplicate is superseded: reads
+        resolve through that chain, so a relation that pointed at a duplicate still
+        answers under the surviving name, and the duplicate stays readable.
+        """
+        if not duplicates:
+            raise KnowledgeError("a merge needs at least one duplicate to absorb")
+        check_entity(name, kind, source, self.vault)
+        survivor = Entity(
+            id=_id("ent", name, kind, scope), name=name.strip(), kind=kind,
+            scope=scope.strip() or "repository", source=source.strip(), ts=_now(),
+            aliases=[duplicate.name for duplicate in duplicates],
+        )
+        survivor.sha256 = _digest(survivor.as_dict())
+        self._ensure()
+        self.client.run(
+            "MERGE (e:Entity {id: $id}) SET e.name = $name, e.kind = $kind, e.scope = $scope,"
+            " e.source = $source, e.ts = $ts, e.sha256 = $sha256, e.aliases = $aliases",
+            survivor.as_dict(),
+        )
+        for duplicate in duplicates:
+            self.client.run(
+                "MATCH (new:Entity {id: $id}), (old:Entity {id: $prev})"
+                " MERGE (new)-[:SUPERSEDES]->(old)",
+                {"id": survivor.id, "prev": duplicate.id},
+            )
+        return survivor
+
+    def resolve(self, entity_id: str) -> str:
+        """Follow the merge chain to the entity that survives, if any."""
+        rows = self.client.run(
+            "MATCH (new:Entity)-[:SUPERSEDES]->(old:Entity {id: $id}) RETURN new.id AS id LIMIT 1",
+            {"id": entity_id},
+        )
+        if not rows:
+            return entity_id
+        successor = str(rows[0].get("id", ""))
+        return self.resolve(successor) if successor and successor != entity_id else entity_id
 
     def write_theme(self, name: str, source: str) -> Theme:
         _check_source_and_secrets(name, source, self.vault)
@@ -243,23 +311,69 @@ class KnowledgeGraph:
             {"memory": memory_id, "entity": entity.id},
         )
 
-    def file_under(self, entity: Entity, theme: Theme) -> None:
-        """Put an entity in a theme."""
+    def file_under(self, entity: Entity, theme: Theme, source: str, *, supersedes: str = "") -> Filing:
+        """Put an entity in a theme, as a node so a re-filing can supersede it."""
+        _check_source_and_secrets(entity.name, source, self.vault)
         self._ensure()
-        self.client.run(
-            "MATCH (e:Entity {id: $entity}), (t:Theme {id: $theme}) MERGE (e)-[:IN_THEME]->(t)",
-            {"entity": entity.id, "theme": theme.id},
+        filing = Filing(
+            id=_id("fil", entity.id, theme.id), entity=entity.id, theme=theme.id,
+            source=source.strip(), ts=_now(), supersedes=supersedes,
         )
+        filing.sha256 = _digest(filing.as_dict())
+        self.client.run(
+            "MERGE (f:Filing {id: $id}) SET f.entity = $entity, f.theme = $theme, f.source = $source,"
+            " f.ts = $ts, f.supersedes = $supersedes, f.sha256 = $sha256",
+            filing.as_dict(),
+        )
+        self.client.run(
+            "MATCH (e:Entity {id: $entity}), (f:Filing {id: $id}) MERGE (e)-[:FILED]->(f)",
+            {"entity": entity.id, "id": filing.id},
+        )
+        self.client.run(
+            "MATCH (f:Filing {id: $id}), (t:Theme {id: $theme}) MERGE (f)-[:INTO]->(t)",
+            {"id": filing.id, "theme": theme.id},
+        )
+        if supersedes:
+            self.client.run(
+                "MATCH (new:Filing {id: $id}), (old:Filing {id: $prev})"
+                " MERGE (new)-[:SUPERSEDES]->(old)",
+                {"id": filing.id, "prev": supersedes},
+            )
+        return filing
+
+    def filings(self) -> list[Filing]:
+        rows = self.client.run(
+            "MATCH (f:Filing) RETURN f.id AS id, f.entity AS entity, f.theme AS theme,"
+            " f.source AS source, f.ts AS ts, coalesce(f.supersedes, '') AS supersedes,"
+            " coalesce(f.sha256, '') AS sha256 ORDER BY f.ts"
+        )
+        return [Filing(**{key: str(row.get(key, "")) for key in Filing.__dataclass_fields__}) for row in rows]
+
+    def current_filings(self) -> list[Filing]:
+        superseded = {filing.supersedes for filing in self.filings() if filing.supersedes}
+        return [filing for filing in self.filings() if filing.id not in superseded]
 
     # -- reading ------------------------------------------------------------
     _ENTITY_COLUMNS = (
         "e.id AS id, e.name AS name, e.kind AS kind, e.scope AS scope,"
-        " e.source AS source, e.ts AS ts, e.sha256 AS sha256"
+        " e.source AS source, e.ts AS ts, e.sha256 AS sha256, coalesce(e.aliases, []) AS aliases"
     )
 
     def entities(self) -> list[Entity]:
         rows = self.client.run(f"MATCH (e:Entity) RETURN {self._ENTITY_COLUMNS} ORDER BY e.name")
-        return [Entity(**{key: str(row.get(key, "")) for key in Entity.__dataclass_fields__}) for row in rows]
+        return [
+            Entity(
+                id=str(row.get("id", "")),
+                name=str(row.get("name", "")),
+                kind=str(row.get("kind", "")),
+                scope=str(row.get("scope", "")),
+                source=str(row.get("source", "")),
+                ts=str(row.get("ts", "")),
+                sha256=str(row.get("sha256", "")),
+                aliases=[str(alias) for alias in (row.get("aliases") or [])],
+            )
+            for row in rows
+        ]
 
     def themes(self) -> list[Theme]:
         rows = self.client.run(
@@ -301,11 +415,13 @@ class KnowledgeGraph:
         return [relation for relation in self.relations(entity_id) if relation.id not in superseded]
 
     def themes_of(self, entity: Entity) -> list[str]:
+        superseded = {filing.supersedes for filing in self.filings() if filing.supersedes}
         rows = self.client.run(
-            "MATCH (e:Entity {id: $entity})-[:IN_THEME]->(t:Theme) RETURN t.name AS name ORDER BY t.name",
+            "MATCH (e:Entity {id: $entity})-[:FILED]->(f:Filing)-[:INTO]->(t:Theme)"
+            " RETURN f.id AS filing, t.name AS name ORDER BY t.name",
             {"entity": entity.id},
         )
-        return [str(row.get("name", "")) for row in rows]
+        return [str(row.get("name", "")) for row in rows if str(row.get("filing", "")) not in superseded]
 
     def entities_of(self, memory_id: str) -> list[str]:
         rows = self.client.run(
@@ -314,10 +430,30 @@ class KnowledgeGraph:
         )
         return [str(row.get("name", "")) for row in rows]
 
+    def membership(self) -> list[dict[str, str]]:
+        """Which entity sits in which theme, in one round trip."""
+        superseded = {filing.supersedes for filing in self.filings() if filing.supersedes}
+        rows = self.client.run(
+            "MATCH (e:Entity)-[:FILED]->(f:Filing)-[:INTO]->(t:Theme)"
+            " RETURN f.id AS filing, e.id AS entity, e.name AS entity_name, t.name AS theme"
+            " ORDER BY t.name, e.name"
+        )
+        rows = [row for row in rows if str(row.get("filing", "")) not in superseded]
+        return [
+            {
+                "entity": str(row.get("entity", "")),
+                "entity_name": str(row.get("entity_name", "")),
+                "theme": str(row.get("theme", "")),
+            }
+            for row in rows
+        ]
+
     def verify(self) -> bool:
         """Every node still hashes to what it claims."""
         if not all(_digest(entity.as_dict()) == entity.sha256 for entity in self.entities()):
             return False
         if not all(_digest(theme.as_dict()) == theme.sha256 for theme in self.themes()):
+            return False
+        if not all(_digest(filing.as_dict()) == filing.sha256 for filing in self.filings()):
             return False
         return all(_digest(relation.as_dict()) == relation.sha256 for relation in self.relations())

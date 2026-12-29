@@ -99,9 +99,24 @@ class WriteShapeTests(unittest.TestCase):
     def test_a_theme_is_joined_to_its_entities(self):
         entity = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
         theme = self.graph.write_theme("isolation", "unit:u-1")
-        self.graph.file_under(entity, theme)
+        self.graph.file_under(entity, theme, "unit:u-1")
         statements = [statement for statement, _ in self.client.statements]
-        self.assertTrue(any("[:IN_THEME]->" in statement for statement in statements))
+        self.assertTrue(any("[:FILED]->" in statement for statement in statements))
+        self.assertTrue(any("[:INTO]->" in statement for statement in statements))
+
+    def test_a_merge_supersedes_each_duplicate(self):
+        first = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
+        second = self.graph.write_entity("queue", "service", "repository", "unit:u-2")
+        survivor = self.graph.merge_entities("the queue", "service", "repository", [first, second], "lead:run-1")
+        self.assertEqual(sorted(survivor.aliases), ["queue", "the queue"])
+        supersedes = [
+            parameters for statement, parameters in self.client.statements if "[:SUPERSEDES]->(old)" in statement
+        ]
+        self.assertEqual(len(supersedes), 2)
+
+    def test_a_merge_without_duplicates_is_refused(self):
+        with self.assertRaises(KnowledgeError):
+            self.graph.merge_entities("the queue", "service", "repository", [], "lead:run-1")
 
     def test_the_digest_changes_when_the_statement_changes(self):
         subject = Entity("ent-1", "the queue", "service", "repository", "unit:u-1", "2026-12-29T00:00:00Z")
@@ -158,9 +173,26 @@ class GraphTests(unittest.TestCase):
         self.graph.link(entry.id, self.queue)
         self.assertEqual(self.graph.entities_of(entry.id), ["the queue"])
 
+    def test_a_re_filing_supersedes_the_previous_one(self):
+        theme = self.graph.write_theme("isolation", "unit:u-1")
+        other = self.graph.write_theme("queueing", "unit:u-1")
+        first = self.graph.file_under(self.queue, theme, "unit:u-1")
+        self.graph.file_under(self.queue, other, "unit:u-2", supersedes=first.id)
+        self.assertEqual(self.graph.themes_of(self.queue), ["queueing"])
+        self.assertEqual(len(self.graph.filings()), 2)
+        self.assertEqual(len(self.graph.current_filings()), 1)
+
+    def test_a_merge_resolves_through_the_chain(self):
+        duplicate = self.graph.write_entity("queue", "service", "repository", "unit:u-1")
+        survivor = self.graph.merge_entities(
+            "the queue", "service", "repository", [duplicate], "lead:run-1"
+        )
+        self.assertEqual(self.graph.resolve(duplicate.id), survivor.id)
+        self.assertEqual(self.graph.resolve(survivor.id), survivor.id)
+
     def test_a_theme_groups_entities(self):
         theme = self.graph.write_theme("isolation", "unit:u-1")
-        self.graph.file_under(self.queue, theme)
+        self.graph.file_under(self.queue, theme, "unit:u-1")
         self.assertEqual(self.graph.themes_of(self.queue), ["isolation"])
 
     def test_verify_notices_a_hand_edited_relation(self):
