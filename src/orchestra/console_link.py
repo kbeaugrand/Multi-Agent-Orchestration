@@ -200,7 +200,9 @@ class ConsoleServer:
         self.transport = transport or ("unix" if has_unix_sockets() else "tcp")
         self.token: str | None = None
         self.handler = handler
-        self.expect_uid = os.getuid() if expect_uid is None else expect_uid
+        # Windows has no os.getuid: there is no uid to expect, and the token is
+        # what stands in for it.
+        self.expect_uid = (os.getuid() if hasattr(os, "getuid") else None) if expect_uid is None else expect_uid
         self._socket: socket.socket | None = None
         self._attached = False
         self._lock = threading.Lock()

@@ -8,6 +8,7 @@ are exercised here, on Linux, so the Windows one is not taken on faith.
 
 from __future__ import annotations
 
+import os
 import stat
 import tempfile
 import threading
@@ -47,9 +48,12 @@ class TcpTransportTest(unittest.TestCase):
         self.assertTrue(self.path.read_text(encoding="utf-8").startswith("tcp 127.0.0.1 "))
         token = token_path(self.path)
         self.assertTrue(token.exists())
-        self.assertEqual(stat.S_IMODE(token.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(len(read_token(self.path) or ""), 64)
+        if hasattr(os, "getuid"):
+            # On Windows the mode is advisory: the protection is the user's ACL on the
+            # directory, not the 0600 bit. Said in docs/security-model.md.
+            self.assertEqual(stat.S_IMODE(token.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
 
     def test_the_right_token_attaches_and_the_conversation_works(self) -> None:
         accepted: list[bool] = []

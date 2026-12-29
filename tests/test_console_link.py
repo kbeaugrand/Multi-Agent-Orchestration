@@ -98,6 +98,7 @@ class ServerTest(unittest.TestCase):
         answer = second.receive(timeout=5)
         self.assertIn("already attached", answer["text"])
 
+    @unittest.skipUnless(hasattr(os, "getuid"), "no uids on this platform")
     def test_a_peer_with_another_uid_is_refused(self) -> None:
         # Pretend the expected uid is someone else: the check is on the peer, not on us.
         other = ConsoleServer(self.path, lambda message, session: None, expect_uid=os.getuid() + 1).open()
@@ -141,6 +142,7 @@ class RenderingTest(unittest.TestCase):
 
 
 class PeerTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "getuid"), "no uids on this platform")
     def test_the_peer_uid_is_ours_on_a_local_socket(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "s.sock"
