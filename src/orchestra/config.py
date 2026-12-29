@@ -33,6 +33,17 @@ class ConfigError(RuntimeError):
     """Raised when the environment cannot produce a valid configuration."""
 
 
+EFFORTS = {"", "none", "low", "medium", "high"}
+
+
+def _effort(name: str, default: str) -> str:
+    """One of none/low/medium/high, or empty to leave the choice to the server."""
+    raw = os.environ.get(name, default).strip().lower()
+    if raw not in EFFORTS:
+        raise ConfigError(f"{name} must be one of none, low, medium, high (or empty), got {raw!r}")
+    return raw
+
+
 def _int(name: str, default: int, minimum: int = 0) -> int:
     raw = os.environ.get(name)
     if raw is None or raw == "":
@@ -87,6 +98,12 @@ class Config:
     max_units: int
     max_attempts: int
     token_budget: int
+    #: How hard each role should think, when the provider supports it.
+    #: Empty means "do not send the parameter at all".
+    reasoning_lead: str
+    reasoning_worker: str
+    reasoning_verifier: str
+    reasoning_skill: str
     wallclock_budget_s: int
     write_quota_mb: int
     unit_timeout_s: int
@@ -173,13 +190,22 @@ class Config:
             model_lead=model_lead,
             model_worker=model_worker,
             temperature=_float("ORCH_LLM_TEMPERATURE", 0.0, minimum=0.0),
-            max_tokens=_int("ORCH_LLM_MAX_TOKENS", 4096, minimum=64),
-            http_timeout_s=_float("ORCH_HTTP_TIMEOUT_S", 180.0, minimum=1.0),
+            # A local model loaded with a large context can answer far longer than
+            # 4k tokens, and a reply cut at the cap is a wrong answer that looks like
+            # a malformed one. 32k is the default; the server must have the context.
+            max_tokens=_int("ORCH_LLM_MAX_TOKENS", 32_768, minimum=64),
+            # One reply of that size can take minutes on a local machine.
+            http_timeout_s=_float("ORCH_HTTP_TIMEOUT_S", 600.0, minimum=1.0),
+            reasoning_lead=_effort("ORCH_REASONING_LEAD", "high"),
+            reasoning_worker=_effort("ORCH_REASONING_WORKER", "medium"),
+            reasoning_verifier=_effort("ORCH_REASONING_VERIFIER", "high"),
+            reasoning_skill=_effort("ORCH_REASONING_SKILL", "low"),
             allowed_hosts=allowed_hosts,
             max_workers=_int("ORCH_MAX_WORKERS", 4, minimum=1),
             max_units=_int("ORCH_MAX_UNITS", 24, minimum=1),
             max_attempts=_int("ORCH_MAX_ATTEMPTS", 2, minimum=1),
-            token_budget=_int("ORCH_TOKEN_BUDGET", 200_000, minimum=1_000),
+            # With 32k-token replies a 200k aggregate would stop a run after six calls.
+            token_budget=_int("ORCH_TOKEN_BUDGET", 1_000_000, minimum=1_000),
             wallclock_budget_s=_int("ORCH_WALLCLOCK_BUDGET_S", 900, minimum=10),
             write_quota_mb=_int("ORCH_WRITE_QUOTA_MB", 64, minimum=1),
             unit_timeout_s=_int("ORCH_UNIT_TIMEOUT_S", 300, minimum=5),
@@ -227,6 +253,10 @@ class Config:
             "ORCH_MODEL_WORKER": self.model_worker,
             "ORCH_LLM_TEMPERATURE": str(self.temperature),
             "ORCH_LLM_MAX_TOKENS": str(self.max_tokens),
+            "ORCH_REASONING_LEAD": self.reasoning_lead,
+            "ORCH_REASONING_WORKER": self.reasoning_worker,
+            "ORCH_REASONING_VERIFIER": self.reasoning_verifier,
+            "ORCH_REASONING_SKILL": self.reasoning_skill,
             "ORCH_HTTP_TIMEOUT_S": str(self.http_timeout_s),
             "ORCH_ALLOWED_HOSTS": ",".join(self.allowed_hosts),
             "ORCH_WRITE_QUOTA_MB": str(self.write_quota_mb),

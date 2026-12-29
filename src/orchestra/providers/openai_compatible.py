@@ -38,6 +38,7 @@ class OpenAICompatibleProvider(Provider):
         timeout_s: float = 180.0,
         retries: int = 2,
         allowed_hosts: tuple[str, ...] = (),
+        reasoning_by_tag: dict[str, str] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         host = (urlparse(self.base_url).hostname or "").lower()
@@ -53,6 +54,8 @@ class OpenAICompatibleProvider(Provider):
         self.max_tokens = max_tokens
         self.timeout_s = timeout_s
         self.retries = retries
+        #: tag -> reasoning effort, from ORCH_REASONING_*. Empty means don't send it.
+        self.reasoning_by_tag = {k: v for k, v in (reasoning_by_tag or {}).items() if v}
 
     # -- provider contract ---------------------------------------------------
     def complete(
@@ -68,7 +71,7 @@ class OpenAICompatibleProvider(Provider):
         if not chosen:
             raise ProviderError(f"no model configured for {tag!r}")
 
-        payload = {
+        payload: dict = {
             "model": chosen,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
@@ -77,7 +80,11 @@ class OpenAICompatibleProvider(Provider):
                 {"role": "user", "content": user},
             ],
         }
-        body = json.dumps(payload).encode("utf-8")
+        effort = self.reasoning_by_tag.get(tag, "")
+        if effort:
+            # LM Studio added this in 0.4.8; older servers and non-reasoning models may
+            # reject or ignore it, so a refusal is retried once without it below.
+            payload["reasoning_effort"] = effort
         headers = {
             "Content-Type": "application/json",
             "User-Agent": "orchestra-demo/0.1",
@@ -87,15 +94,24 @@ class OpenAICompatibleProvider(Provider):
 
         last_error: Exception | None = None
         for attempt in range(self.retries + 1):
+            body = json.dumps(payload).encode("utf-8")
             request = urllib.request.Request(  # noqa: S310
                 f"{self.base_url}/chat/completions", data=body, headers=headers, method="POST"
             )
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout_s) as response:  # noqa: S310
                     data = json.loads(response.read().decode("utf-8"))
+                choice = data["choices"][0]
+                if choice.get("finish_reason") == "length":
+                    # A reply cut at the cap parses as malformed JSON and would be
+                    # reported as "the model answered badly". Say what happened.
+                    raise ProviderError(
+                        f"{tag}: the reply was cut at max_tokens={self.max_tokens} "
+                        "(finish_reason=length); raise ORCH_LLM_MAX_TOKENS or the model's context"
+                    )
                 usage = data.get("usage") or {}
                 return Completion(
-                    text=data["choices"][0]["message"]["content"],
+                    text=choice["message"]["content"],
                     model=data.get("model", chosen),
                     tokens_in=int(usage.get("prompt_tokens") or 0),
                     tokens_out=int(usage.get("completion_tokens") or 0),
@@ -103,6 +119,11 @@ class OpenAICompatibleProvider(Provider):
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:400]
                 last_error = ProviderError(f"{tag}: HTTP {exc.code} from {self.host}: {detail}")
+                if exc.code == 400 and "reasoning" in detail.lower() and "reasoning_effort" in payload:
+                    # The server does not know the parameter: drop it and ask again
+                    # rather than failing the unit for a hint it cannot use.
+                    payload.pop("reasoning_effort", None)
+                    continue
                 if exc.code in {400, 401, 403, 404}:
                     break  # a request problem: retrying will not help
             except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:

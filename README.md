@@ -286,9 +286,10 @@ optional key, sampling, timeout, and the host allowlist:
 | `ORCH_BASE_URL` | `http://host.docker.internal:1234/v1` | OpenAI-compatible endpoint |
 | `ORCH_MODEL_LEAD` / `ORCH_MODEL_WORKER` | `qwen/qwen4-35b-a3b` | Model id, not a file name |
 | `ORCH_API_KEY` | empty | Not needed for LM Studio |
-| `ORCH_LLM_TEMPERATURE` / `ORCH_LLM_MAX_TOKENS` | `0` / `4096` | Sampling |
-| `ORCH_HTTP_TIMEOUT_S` | `300` | Per-call timeout |
+| `ORCH_LLM_TEMPERATURE` / `ORCH_LLM_MAX_TOKENS` | `0` / `32768` | Sampling, and the reply cap |
+| `ORCH_HTTP_TIMEOUT_S` | `600` | Per-call timeout |
 | `ORCH_ALLOWED_HOSTS` | `host.docker.internal` | The only host the client may call |
+| `ORCH_REASONING_LEAD` / `_WORKER` / `_VERIFIER` / `_SKILL` | `high` / `medium` / `high` / `low` | Per-role `reasoning_effort`, sent only when the server supports it |
 
 What changes, said plainly: `orchestra-llm` is not `network_mode: none`. It joins
 one Docker network declared `internal: true` (no route off the host), on which
