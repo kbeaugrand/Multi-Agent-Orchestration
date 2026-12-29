@@ -172,6 +172,9 @@ class LeadReadsTheHistoryTest(unittest.TestCase):
 
         self.assertIn("audit the sample repo", prompts[0])
         self.assertIn("now summarise it", prompts[0])
+        self.assertIn("runs/chat-1/report.md", prompts[0])
+        self.assertNotIn("- audit:", prompts[0])
+        self.assertNotIn("- synthesis:", prompts[0])
 
     def test_a_run_outside_a_chat_plans_as_before(self) -> None:
         SessionHistory(self.history).append(

@@ -152,7 +152,7 @@ class TaskContract:
             problems.append("out_of_scope must say what the worker must not do")
         if self.id in self.depends_on:
             problems.append("a unit cannot depend on itself")
-        if self.kind not in {"generic", "audit", "synthesis"}:
+        if self.kind not in {"generic", "audit", "synthesis", "curate"}:
             problems.append(f"unknown unit kind: {self.kind!r}")
 
         if problems:

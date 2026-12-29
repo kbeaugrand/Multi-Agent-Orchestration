@@ -293,8 +293,120 @@ none`. The guarantee is narrower and exact:
 - `neo4j` binds no host port, so it is reachable from the compose network and from
   nothing else - not from the host, not from another stack;
 - the password comes from `ORCH_NEO4J_PASSWORD` in `.env`; compose refuses to start
-  without it, and a test asserts that no literal password appears in `compose.yaml`.
+  without it, and a test asserts that no literal password appears in `compose.yaml`. The
+  orchestrator prefers the vault copy of that secret when one is there and falls back to this
+  value, naming the failure on stderr - so the vault copy does not remove the `.env` copy, and
+  the value is also in the database container's own environment by necessity.
 
 What this costs, said plainly: the orchestrator process can now open a socket, and the
 one thing it can reach is the database. A compromised orchestrator could talk to Neo4j
 and to nothing else. The previous guarantee - no socket at all - is gone.
+
+## Pages: a local store, and a page that cannot call out
+
+A run can publish its result as one page, so a person has something to look at that is not
+a file path. The page lives in a store of its own, SeaweedFS with its S3 gateway:
+
+- the `storage` network is `internal: true`, and its members are `orchestra`, `console` and
+  `seaweedfs`: no gateway, no route out, and the store binds no host port;
+- a run publishes with a signed S3 request (AWS Signature V4 over `urllib`), so the project
+  still installs no client library; the credentials come from `ORCH_S3_ACCESS_KEY` and
+  `ORCH_S3_SECRET_KEY` in `.env`, and compose refuses to start without them;
+- the page is self-contained by construction: inline CSS, no `<script>`, no external `href`
+  or `src`. It opens offline and has nowhere to call out to, which is also what makes it
+  safe to hand to someone;
+- a value the vault knows is refused before the page is rendered, and the refusal names the
+  secret. A published page is **not** secret: it is a rendering of what the run already
+  wrote into the workspace;
+- the store is never exposed. The console fetches a page from it on demand and serves it on
+  the loopback port, so the person opens one URL and the store stays reachable only from
+  the compose network.
+
+What this does not claim: anyone who can reach the console can read a published page, and
+the page carries whatever the run put in its report. The isolation here is about where the
+page can call and who can reach the store, not about redacting a report a person chose to
+publish.
+
+## The vault: a service, not a file
+
+Secrets live in an OpenBao service of their own, so the orchestrator reads a value by
+name when it needs it instead of holding the whole environment at start-up. The
+guarantee is exact:
+
+- the `secrets` network is `internal: true` and its members are `orchestra` (in either
+  profile), `console` and `openbao`; the worker, the browser, the proxy and the relay
+  are not on it, and nothing on it has a gateway;
+- `openbao` binds no host port: it is reachable from the compose network and from
+  nothing else, not from the host and not from another stack;
+- the root token comes from `ORCH_VAULT_TOKEN` in `.env`; compose refuses to start
+  without it, and a test asserts that no literal token appears in `compose.yaml`;
+- a secret is read by name, at the moment of use, by the client in
+  `src/orchestra/vault_client.py`: HTTP and JSON through `urllib`, no client library,
+  nothing installed at run time;
+- a value fetched is never returned in a response, logged, or written to the registry or
+  the catalog. The refusal that already existed for a secret in a log now applies to the
+  fetched value too, and a test greps for a fixture value in the artefacts a run writes;
+- a vault that does not answer does not fail a run. The operation that needed the secret
+  fails with a named reason (`VaultUnavailable`, `SecretMissing`), the refusal is
+  recorded, and everything that did not need that secret carries on - the same posture
+  as memory.
+
+Persistence, and what it costs. The vault runs on PebbleDB storage in a named volume
+(`docker/openbao.hcl`), so a restart keeps every secret, and an entrypoint
+(`docker/openbao-entrypoint.sh`) initialises it once and unseals it on every start. A person
+fills `.env` and starts the stack; there is no manual step.
+
+That is a deliberate weakening, and it is worth naming: the unseal key and the root token are
+generated at first start and kept in `openbao-keys`, a Docker volume **no other service
+mounts**. The vault therefore opens itself, and anyone who can read that volume - or root on
+the host - can open it too. Manual unseal put the key in a person's hands and no key on the
+machine; auto-unseal puts a key next to the data it protects, and buys a restart that needs
+nobody. The owner of this stack chose the second, and this document says so rather than
+implying the first is still in place.
+
+Neither the root token nor the unseal key is in `.env`, in the repository, in the image or in
+a log: the entrypoint writes them to the key volume with mode 600 and uses them there.
+
+The vault container runs as root inside its own container, because it must own the two volumes
+Docker creates for it and a pre-chowned volume would need an init container. It drops every
+capability, keeps `IPC_LOCK` only, has no host port, and mounts nothing from the host except
+three read-only configuration files.
+
+Least privilege, not the root token. The stack's token carries
+`docker/openbao-policy.hcl`: create, update and read on `secret/data/ORCH_*`, list on the
+metadata directory, and nothing else. It cannot mint tokens, write policy, read the audit
+device or touch another path, so a compromised orchestrator cannot widen its own access.
+
+What the write capability costs, said plainly: the application token can now **overwrite the
+secrets it reads**, because the same token is what an operator uses to deposit one with
+`vault put` (a step the README marks as optional, and one the stack never runs by itself). An
+orchestrator that is compromised can therefore make a later run read a password it chose; it
+still cannot read anything outside `ORCH_*`, mint a token or change the policy that limits
+it. The alternative - a read-only token plus the root token typed for every deposit - was
+rejected by the person who owns this stack, and this is the trade-off he chose.
+
+The token in `.env` is the application's only credential, and the entrypoint registers that
+exact value with `bao token create -id=<the value in .env>` on start; nothing is printed for
+someone to copy. The console is not given it: it never reads a secret, and a write-capable
+token in a read-only viewer buys nothing.
+
+What this does not claim: a secret still ends up in the memory of the container that uses
+it, and the host's `.env` still holds the application token and the fallback password. The
+vault narrows who can read a secret, gives one place to audit and survives a restart; it
+does not make a compromised host safe.
+
+What the graph changes about authority, and what it does not:
+
+- an agent never writes the graph. A worker returns proposals; the lead decides, and
+  only an accepted proposal is written, with the proposing unit as its source. The
+  curator is no exception: a `curate` unit proposes merges, re-filings and re-pointed
+  relations, and the lead decides each one, recorded as `knowledge_reorganised` with
+  what changed, by whom and why;
+- a node without a source is refused before the write, and a value the vault holds is
+  refused before the write, so a credential cannot be filed as knowledge;
+- nothing is deleted and nothing is edited in place. A correction, a merge, a re-filing
+  and a re-pointed relation are all new nodes that supersede the old ones, so a
+  compromised process can add a wrong claim but cannot quietly remove the right one -
+  the supersession chain keeps it readable and `verify` reports a hand-edited node;
+- recall is bounded, and every recalled line carries its source. What enters the lead's
+  prompt is a capped projection of the graph, not the graph.

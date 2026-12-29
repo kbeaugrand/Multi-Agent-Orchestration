@@ -45,7 +45,7 @@ system for the cases where it does - not an argument for spawning agents everywh
 
 ## What one run looks like
 
-`orchestra run` audits the six Python modules in `data/sample_repo/` against six
+`orchestra demo` audits the six Python modules in `data/sample_repo/` against six
 static rules (bare except, mutable default argument, eval/exec, print in a library,
 hardcoded credential, `shell=True`) and merges the findings into one report.
 
@@ -182,10 +182,15 @@ model-driven worker reads its contract, calls only the tools it was granted (one
 JSON action per turn, at most 12 turns), and returns the complete deliverable,
 which the runtime writes and the verifier judges. When the run ends, the lead
 answers in the chat with the accepted deliverable (and names any unit that did not
-finish); `orchestra run` prints the same text in the `answer` field. The demo's
-`audit`/`synthesis` kinds are offered to the model only when `sample_repo` is in
-the inputs, and only those runs generate a skill. Offline, the mock provider plans
-the demo when `sample_repo` exists and one generic unit otherwise.
+finish); `orchestra run` prints the same text in the `answer` field.
+
+The lead answers "what can you do?" as a general assistant, not with an
+inventory of the example files. It offers the demo's `audit` and `synthesis`
+units only when `sample_repo` is available and the **current** request or
+clarification names the repository, a module or a rule (R001-R006). An earlier
+audit stays in the chat history so you can refer to its report without running
+it again. The offline mock runs the demo for explicit commands such as
+`Audit sample_repo` or `Audite sample_repo` and plans one generic unit otherwise.
 
 Progress and questions come back on the same prompt. When a run finishes you
 get the prompt again for the next request. An empty line or Ctrl-D ends
@@ -233,9 +238,139 @@ hash, which this repo exposes but does not do for you. The console shows the hea
 hash for that reason. Details and the full list of limits:
 [docs/registry.md](docs/registry.md).
 
+## Long-term memory: a graph that is curated, not only appended
+
+Memory is not a list of facts with a timestamp. It is a graph: an entry is a `:Memory`
+node, the things it talks about are `:Entity` nodes (a person, a service, a file, a
+decision, a concept), subjects are `:Theme` nodes, and a relation is a node of its own,
+joined to its two ends as `(:Entity)-[:SUBJECT]->(:Relation)-[:OBJECT]->(:Entity)`, so
+the edge itself carries a predicate, a one-sentence statement, its source, its timestamp
+and its digest. A relation can therefore be sourced, corrected and verified exactly like
+an entry, which is the whole reason it is a node rather than an arrow.
+
+Three rules apply to the graph as they apply to memory, and none of them is optional: a
+node without a source is refused before the write, a value the vault recognises is
+refused before the write, and a correction supersedes instead of overwriting, so the
+previous statement stays readable.
+
+Agents propose, the lead decides. A worker returns `memory_proposals`,
+`entity_proposals` and `relation_proposals`; the lead accepts or rejects each one, the
+decision is recorded (`entity_accepted`, `relation_rejected`, ...) with its reason, and
+only an accepted proposal is written, with the unit that proposed it as its source. A
+model never writes the graph on its own: an agent-run model that could plant a fact
+would be a fact later runs believe.
+
+The graph is curated too. Duplicates merge into one entity that names the others as
+aliases, an entity is re-filed under the theme that describes it, and a relation whose
+end changed is re-pointed - each as a new sourced node that supersedes the previous one,
+never as an edit in place. A `curate` unit is an ordinary agent with a curator brief: it
+proposes merges, re-filings and re-points with a reason, and the lead decides them like
+any other proposal. Every structural change is recorded as `knowledge_reorganised` with
+what changed, by whom and why. Nothing is deleted, ever: the graph only grows, and the
+current view is what the supersession chains leave standing.
+
+What the lead reads back is bounded. Recall goes by theme, by entity or by scope, and
+what reaches the prompt is capped (eight entries, six relations), each line carrying its
+source - an unbounded graph in a prompt is how a context window dies, and a line without
+a source is a claim nobody can check. A database that is configured but unreachable is a
+recorded warning (`memory_refused`), never a failed run: the work someone asked for does
+not stop because a store did not answer.
+
+Secrets live in a vault, not in the environment. OpenBao runs as a service of its own on
+an internal `secrets` network whose only other members are the orchestrator and the
+console; a secret is read by name, at the moment of use, through a small HTTP client with
+no added dependency. A value the vault handed out is redacted like a value from the file,
+and a vault that does not answer fails the one operation that needed it, with a named
+reason, instead of the run.
+
+The console shows all of it on `/memory`: themes as groups, entities with their kind,
+relations as labelled arrows whose statement, source and state sit under the graph and
+in the arrow's `<title>`, and the entries with the entities they mention. Inline SVG, no
+script, no external asset, read-only, with a `verify` that re-hashes every node and
+reports a hand-edited one.
+
+## Publishing a run's page
+
+A run can publish its result as one self-contained page in a local S3 store (SeaweedFS),
+and the console serves it on the loopback port:
+
+```sh
+orchestra publish <run-id>          # renders runs/<run-id>/index.html into the store
+# then open http://127.0.0.1:8080/pages/<run-id>/
+```
+
+The page carries the report, the metrics and the artifact list, with inline CSS, no script
+and no external asset: it opens offline. `ORCH_S3_URL`, `ORCH_S3_ACCESS_KEY` and
+`ORCH_S3_SECRET_KEY` in `.env` point at the store; compose refuses to start without the
+credentials, and the store publishes no host port.
+
+
+## The vault: one token in .env, nothing to initialise
+
+Secrets live in OpenBao, on PebbleDB storage in a Docker volume, so a restart keeps them. The
+container initialises and unseals itself on start, so the only thing you fill in is `.env`:
+
+```sh
+# in .env, once: a long random value you choose
+ORCH_VAULT_TOKEN=<a long random string>
+```
+
+```sh
+docker compose up -d openbao      # initialises on first start, unseals on every start
+```
+
+On the first start the container generates an unseal key and a root token and keeps them in
+`openbao-keys`, a Docker volume **no other service mounts**. It then registers the token from
+your `.env` with a policy that can read and write `secret/data/ORCH_*` and nothing else, and
+starts. Nothing is printed, nothing is copied, and the root token never reaches your `.env`,
+a log or a command line.
+
+**Optional, and worth understanding before you run it.** You can copy the memory password into
+the vault once, with the token from `.env`:
+
+```sh
+docker compose --profile demo run --rm -T orchestra vault put ORCH_NEO4J_PASSWORD --from-env
+docker compose --profile demo run --rm -T orchestra vault ls      # names only, never values
+```
+
+Skip it and the stack still works: the memory client reads `ORCH_NEO4J_PASSWORD` from the vault
+when it is there, and otherwise from `.env`, printing `vault: could not read
+ORCH_NEO4J_PASSWORD: ...` once so you know which one it used. A vault that is sealed, absent or
+missing the secret never fails a run.
+
+What the vault does **not** do today is remove the plain-file copy: `compose.yaml` configures
+the database container itself with `NEO4J_AUTH: "neo4j/${ORCH_NEO4J_PASSWORD:...}"`, so the
+value has to stay in `.env` and it is also in the orchestrator's environment as that fallback.
+Copying it into the vault changes where the orchestrator reads it, and nothing more, until the
+fallback itself is removed.
+
+`--from-env` reads the value from the variable of the same name, so the same command works in
+PowerShell, `cmd`, bash and CI - no pipe, no `printf`, no quoting. A pipe works too
+(`$env:ORCH_NEO4J_PASSWORD | ...` in PowerShell, `%ORCH_NEO4J_PASSWORD%|` in `cmd`), and the
+value is stored without a trailing carriage return either way. There is deliberately no
+`vault get`.
+
+**What this costs, plainly**: the vault opens itself from a key on the same machine, so anyone
+who can read the `openbao-keys` volume - or root on the host - can open it. That is weaker than
+unsealing by hand, and it is the trade-off chosen here so that a restart needs no human. If you
+change `ORCH_VAULT_TOKEN`, the new value is registered on the next start of the container.
+
 ## Quickstart
 
-Docker (the intended way):
+Docker (the intended way). Two values are required in `.env`, and compose refuses to
+start without either - it names the missing one instead of starting something half
+configured:
+
+```sh
+cp .env.example .env
+# ORCH_NEO4J_PASSWORD: the database that holds long-term memory
+# ORCH_VAULT_TOKEN:     the token that opens the vault (OpenBao). In dev mode it is the
+#                       root token, so make it long and random.
+```
+
+Nothing else changes on Windows: both values are read from `.env`, not exported by a
+shell.
+
 
 ```sh
 make docker-build

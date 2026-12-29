@@ -1,0 +1,339 @@
+"""The shared area of a run, and the grants that bound each agent's reach into it."""
+
+import unittest
+
+from orchestra.publish import S3Client, S3Config
+from orchestra.sandbox import PathEscape, QuotaExceeded
+from orchestra.shared_store import (
+    Grant,
+    Identity,
+    SharedArea,
+    SharedStoreUnavailable,
+    area_from_env,
+    console_grant,
+    identities_document,
+    key,
+    lead_grant,
+    policy_document,
+    shared_prefix,
+    unit_grant,
+    unit_prefix,
+)
+
+ACCESS = "unit-access-key"
+SECRET = "unit-secret-key"  # noqa: S105 - a fixture, not a secret
+BUCKET = "pages"
+
+
+class FakeStore:
+    """A store that keeps what it was given, and records every call."""
+
+    def __init__(self):
+        self.objects: dict[str, bytes] = {}
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, request, timeout=None):
+        import io
+
+        method = request.get_method()
+        path = request.full_url.split("/", 3)[3]
+        object_key = path.split("/", 1)[1]
+        self.calls.append((method, object_key))
+        if method == "PUT":
+            self.objects[object_key] = request.data or b""
+        elif object_key not in self.objects:
+            import urllib.error
+
+            raise urllib.error.HTTPError(request.full_url, 404, "not found", {}, io.BytesIO(b""))
+
+        body = self.objects.get(object_key, b"")
+
+        class Response:
+            def read(self):
+                return body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        return Response()
+
+
+def client(store):
+    config = S3Config(endpoint="http://seaweedfs:8333", access_key=ACCESS, secret_key=SECRET, bucket=BUCKET)
+    return S3Client(config, opener=store)
+
+
+class KeyTests(unittest.TestCase):
+    def test_the_shared_area_of_a_run_is_a_prefix_of_that_run(self):
+        self.assertEqual(key("run-1", "shared", "notes/report.md"), "runs/run-1/shared/notes/report.md")
+        self.assertEqual(shared_prefix("run-1"), "runs/run-1/shared/")
+        self.assertEqual(unit_prefix("run-1", "audit-mod_01"), "runs/run-1/units/audit-mod_01/")
+
+    def test_a_path_that_escapes_the_prefix_is_refused(self):
+        for relative in ("../other-run/shared/x", "/etc/passwd", ""):
+            with self.subTest(relative=relative), self.assertRaises(PathEscape):
+                key("run-1", "shared", relative)
+
+
+class GrantTests(unittest.TestCase):
+    def test_a_unit_reads_the_shared_area_and_the_units_its_inputs_name(self):
+        grant = unit_grant("run-1", "summary", ["audit-mod_01", "audit-mod_02"])
+        self.assertEqual(
+            grant.write, ("runs/run-1/units/summary/", "runs/run-1/shared/")
+        )
+        self.assertEqual(
+            grant.read,
+            (
+                "runs/run-1/shared/",
+                "runs/run-1/units/summary/",
+                "runs/run-1/units/audit-mod_01/",
+                "runs/run-1/units/audit-mod_02/",
+            ),
+        )
+
+    def test_a_unit_never_grants_itself_a_sibling_it_was_not_given(self):
+        grant = unit_grant("run-1", "summary", ["audit-mod_01"])
+        self.assertNotIn("runs/run-1/units/audit-mod_02/", grant.read)
+
+    def test_a_unit_that_names_itself_does_not_get_its_prefix_twice(self):
+        grant = unit_grant("run-1", "summary", ["summary"])
+        self.assertEqual(grant.read.count("runs/run-1/units/summary/"), 1)
+
+    def test_the_lead_reaches_the_whole_run_and_the_console_only_reads(self):
+        lead = lead_grant("run-1")
+        self.assertEqual(lead.write, ("runs/run-1/",))
+        console = console_grant("run-1")
+        self.assertEqual(console.write, ())
+        self.assertEqual(console.read, ("runs/run-1/",))
+        self.assertFalse([action for action in console.actions(BUCKET) if action.startswith("Write")])
+
+
+class PolicyDocumentTests(unittest.TestCase):
+    def test_each_identity_carries_only_its_own_prefixes(self):
+        document = identities_document(
+            [
+                Identity("unit-summary", "AK1", "SK1", unit_grant("run-1", "summary", ["audit-mod_01"])),
+                Identity("unit-audit", "AK2", "SK2", unit_grant("run-1", "audit-mod_01", [])),
+            ],
+            BUCKET,
+        )
+        identities = {entry["name"]: entry for entry in document["identities"]}  # type: ignore[index]
+        summary = identities["unit-summary"]["actions"]
+        audit = identities["unit-audit"]["actions"]
+        self.assertIn(f"Write:{BUCKET}/runs/run-1/units/summary/*", summary)
+        self.assertIn(f"Read:{BUCKET}/runs/run-1/units/audit-mod_01/*", summary)
+        self.assertNotIn(f"Read:{BUCKET}/runs/run-1/units/summary/*", audit)
+        self.assertNotIn(f"Write:{BUCKET}/runs/run-1/units/audit-mod_01/*", summary)
+
+    def test_an_identity_never_prints_its_secret(self):
+        identity = Identity("unit", "AK", "SK-SECRET-VALUE", Grant())
+        self.assertNotIn("SK-SECRET-VALUE", repr(identity))
+
+
+class SharedAreaTests(unittest.TestCase):
+    def test_a_write_lands_under_the_run_prefix_and_a_read_returns_it(self):
+        store = FakeStore()
+        area = SharedArea(client(store), "run-1", quota_bytes=1000)
+        area.write("notes/report.md", b"# report")
+        self.assertEqual(store.objects["runs/run-1/shared/notes/report.md"], b"# report")
+        self.assertEqual(area.read("notes/report.md"), b"# report")
+
+    def test_the_quota_is_enforced_where_the_write_happens(self):
+        store = FakeStore()
+        area = SharedArea(client(store), "run-1", quota_bytes=10)
+        area.write("a.txt", b"123456")
+        with self.assertRaises(QuotaExceeded) as caught:
+            area.write("b.txt", b"12345")
+        self.assertIn("quota", str(caught.exception))
+        self.assertNotIn("runs/run-1/shared/b.txt", store.objects)
+        self.assertEqual(area.bytes_left(), 4)
+
+    def test_no_store_is_a_named_failure_not_a_local_directory(self):
+        with self.assertRaises(SharedStoreUnavailable) as caught:
+            area_from_env(None, "run-1", quota_bytes=10)
+        self.assertIn("ORCH_S3_URL", str(caught.exception))
+
+
+class IamPolicyTests(unittest.TestCase):
+    """The policy a minted credential carries: what it may read, write and list."""
+
+    def policy(self, grant):
+        import json
+
+        return json.loads(policy_document(grant, BUCKET))
+
+    def test_a_read_grant_is_a_get_on_its_prefix_only(self):
+        statements = self.policy(Grant(read=("runs/run-1/units/a/",)))["Statement"]
+        gets = [s for s in statements if "s3:GetObject" in s["Action"]]
+        self.assertEqual(gets[0]["Resource"], [f"arn:aws:s3:::{BUCKET}/runs/run-1/units/a/*"])
+        self.assertFalse([s for s in statements if "s3:PutObject" in s["Action"]])
+
+    def test_a_write_grant_is_a_put_on_its_prefix_only(self):
+        statements = self.policy(Grant(write=("runs/run-1/units/a/",)))["Statement"]
+        puts = [s for s in statements if "s3:PutObject" in s["Action"]]
+        self.assertEqual(puts[0]["Resource"], [f"arn:aws:s3:::{BUCKET}/runs/run-1/units/a/*"])
+
+    def test_listing_is_limited_to_the_prefix_it_was_granted(self):
+        statements = self.policy(unit_grant("run-1", "a", []))["Statement"]
+        lists = [s for s in statements if "s3:ListBucket" in s["Action"]]
+        self.assertTrue(lists)
+        for statement in lists:
+            self.assertEqual(statement["Resource"], [f"arn:aws:s3:::{BUCKET}"])
+            self.assertIn("Condition", statement)
+            for prefix in statement["Condition"]["StringLike"]["s3:prefix"]:
+                self.assertTrue(prefix.endswith("*"))
+
+    def test_the_console_policy_can_read_the_run_and_never_write_it(self):
+        statements = self.policy(console_grant("run-1"))["Statement"]
+        actions = [action for statement in statements for action in statement["Action"]]
+        self.assertIn("s3:GetObject", actions)
+        self.assertNotIn("s3:PutObject", actions)
+
+
+class FakeIam:
+    """The store's IAM API, as far as the orchestrator uses it."""
+
+    def __init__(self, fail: int = 0):
+        self.calls: list[tuple[str, str, dict]] = []
+        self.fail = fail
+
+    def __call__(self, request, timeout=None):
+        import io
+        import urllib.error
+
+        body = (request.data or b"").decode()
+        self.calls.append((request.get_method(), body, dict(request.headers)))
+        if self.fail:
+            raise urllib.error.HTTPError(request.full_url, self.fail, "no", {}, io.BytesIO(b""))
+
+        action = body.split("Action=")[1].split("&")[0]
+        payload = ""
+        if action == "CreateAccessKey":
+            payload = ("<CreateAccessKeyResponse><CreateAccessKeyResult><AccessKey>"
+                       "<AccessKeyId>MINTEDKEY</AccessKeyId>"
+                       "<SecretAccessKey>MINTEDSECRET</SecretAccessKey>"
+                       "</AccessKey></CreateAccessKeyResult></CreateAccessKeyResponse>")
+
+        class Response:
+            def read(self):
+                return payload.encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        return Response()
+
+
+class IamAdminTests(unittest.TestCase):
+    def admin(self, store):
+        from datetime import datetime, timezone
+
+        from orchestra.shared_store import IamAdmin
+
+        config = S3Config(endpoint="http://seaweedfs:8333", access_key="admin-key",
+                          secret_key=SECRET, bucket=BUCKET)
+        return IamAdmin(config, opener=store,
+                        now=lambda: datetime(2026, 12, 29, 12, 0, 0, tzinfo=timezone.utc))
+
+    def test_minting_creates_the_user_scopes_it_then_returns_the_key(self):
+        store = FakeIam()
+        credential = self.admin(store).mint("unit-a", unit_grant("run-1", "a", []), BUCKET)
+        actions = [body.split("Action=")[1].split("&")[0] for _, body, _ in store.calls]
+        self.assertEqual(actions, ["CreateUser", "CreateAccessKey", "PutUserPolicy"])
+        self.assertEqual(credential.access_key, "MINTEDKEY")
+        self.assertEqual(credential.secret_key, "MINTEDSECRET")
+        self.assertIn("PolicyDocument", store.calls[2][1])
+
+    def test_the_call_is_signed_for_the_iam_service_not_for_s3(self):
+        store = FakeIam()
+        self.admin(store).create_user("unit-a")
+        authorization = store.calls[0][2]["Authorization"]
+        self.assertIn("/us-east-1/iam/aws4_request", authorization)
+        self.assertNotIn("/us-east-1/s3/aws4_request", authorization)
+
+    def test_a_refused_call_is_named(self):
+        from orchestra.shared_store import CredentialError
+
+        with self.assertRaises(CredentialError) as caught:
+            self.admin(FakeIam(fail=403)).create_user("unit-a")
+        self.assertIn("HTTP 403", str(caught.exception))
+
+    def test_a_credential_never_prints_its_secret(self):
+        from orchestra.shared_store import Credential
+
+        self.assertNotIn("SECRET-VALUE", repr(Credential("unit-a", "AK", "SECRET-VALUE")))
+
+
+class UnitEnvironmentTests(unittest.TestCase):
+    def test_the_credential_travels_apart_from_the_plain_environment(self):
+        from orchestra.shared_store import Credential, unit_env
+
+        config = S3Config(endpoint="http://seaweedfs:8333", access_key="admin", secret_key=SECRET, bucket=BUCKET)
+        credential = Credential("unit-a", "MINTEDKEY", "MINTEDSECRET")
+        plain, secret = unit_env("run-1", "a", credential, config)
+        self.assertEqual(plain["ORCH_SHARED_PREFIX"], "runs/run-1/shared/")
+        self.assertEqual(plain["ORCH_SHARED_WRITE_PREFIX"], "runs/run-1/units/a/")
+        self.assertNotIn("MINTEDSECRET", str(plain))
+        self.assertEqual(secret["ORCH_S3_SECRET_KEY"], "MINTEDSECRET")
+
+
+class LauncherCredentialTests(unittest.TestCase):
+    """A store credential must not be readable from the host's process list."""
+
+    def request(self):
+        from orchestra.launcher import ContainerRequest
+
+        return ContainerRequest(
+            unit_id="a", image="python:3.12-slim", argv=["python", "-c", "print(1)"],
+            env={"ORCH_SHARED_PREFIX": "runs/run-1/shared/"},
+            secret_env={"ORCH_S3_SECRET_KEY": "MINTEDSECRET"},
+        )
+
+    def test_the_value_never_appears_in_the_docker_arguments(self):
+        from pathlib import Path
+
+        from orchestra.launcher import docker_args
+
+        args = docker_args(self.request(), workspace=Path("/w"), unit_dir=Path("/w/runs/exec/a"), name="n")
+        joined = " ".join(args)
+        self.assertNotIn("MINTEDSECRET", joined)
+        self.assertIn("ORCH_S3_SECRET_KEY", args)
+        self.assertIn("ORCH_SHARED_PREFIX=runs/run-1/shared/", args)
+
+    def test_the_value_reaches_the_docker_client_environment(self):
+        import tempfile
+        from pathlib import Path
+
+        from orchestra.launcher import execute
+
+        seen: dict[str, object] = {}
+
+        class Result:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+
+        def runner(args, **kwargs):
+            seen.update(kwargs)
+            return Result()
+
+        with tempfile.TemporaryDirectory() as folder:
+            execute(self.request(), workspace=Path(folder), store=Path(folder) / "store", runner=runner)
+        self.assertEqual(seen["env"]["ORCH_S3_SECRET_KEY"], "MINTEDSECRET")
+
+    def test_a_name_set_twice_is_refused(self):
+        from pathlib import Path
+
+        from orchestra.launcher import LaunchRefused, validate
+
+        request = self.request()
+        request.env["ORCH_S3_SECRET_KEY"] = SECRET
+        with self.assertRaises(LaunchRefused) as caught:
+            validate(request, workspace=Path("/w"), store=Path("/w/store"))
+        self.assertIn("ORCH_S3_SECRET_KEY", str(caught.exception))

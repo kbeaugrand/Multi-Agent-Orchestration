@@ -13,6 +13,9 @@ permissions:
 # database. This is a throwaway CI credential; the application reads its own from .env.
 env:
   ORCH_NEO4J_PASSWORD: ci-memory-password
+  ORCH_VAULT_TOKEN: ci-vault-token
+  ORCH_S3_ACCESS_KEY: ci-pages-access
+  ORCH_S3_SECRET_KEY: ci-pages-secret
 
 jobs:
   test:
@@ -317,7 +320,200 @@ jobs:
           PYTHONPATH: src
           ORCH_NEO4J_URL: http://localhost:7474
           ORCH_NEO4J_PASSWORD: ci-memory-password
-        run: python -m unittest tests.test_neo4j_store tests.test_memory_neo4j tests.test_knowledge tests.test_web_memory tests.test_memory_backend_e2e -v
+        run: python -m unittest tests.test_neo4j_store tests.test_memory_neo4j tests.test_knowledge tests.test_knowledge_recall tests.test_knowledge_reorganise tests.test_web_memory tests.test_memory_backend_e2e -v
+
+  vault:
+    name: vault (openbao)
+    runs-on: ubuntu-latest
+    # A real vault, because the thing under test is the HTTP contract: a stub would
+    # prove the client and nothing about the engine. Dev mode is enough for the tests.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install
+        run: pip install -e .
+      - name: start openbao the way the stack does
+        run: |
+          # The real posture, not a dev fixture: the repo's own entrypoint, PebbleDB storage in a
+          # volume, and the unseal key in a second volume. If this does not come up unsealed
+          # by itself, a person's first start would not either.
+          # The same capability the stack grants: memory locking is on, so without IPC_LOCK
+          # the server refuses to start, and a start that fails silently is what the wait
+          # below would report as "never answered".
+          docker run -d --name openbao -p 8200:8200 --user 0:0 \
+            --cap-add IPC_LOCK --cap-drop ALL --security-opt no-new-privileges \
+            -e BAO_ADDR=http://127.0.0.1:8200 \
+            -e ORCH_VAULT_TOKEN=ci-vault-token \
+            -v openbao-data:/openbao/data \
+            -v openbao-keys:/openbao/keyring \
+            -v "$PWD/docker/openbao.hcl:/openbao/config/openbao.hcl:ro" \
+            -v "$PWD/docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro" \
+            -v "$PWD/docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro" \
+            --entrypoint /bin/sh \
+            quay.io/openbao/openbao:2.7.4 /openbao/config/openbao-entrypoint.sh
+          for attempt in $(seq 1 45); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8200/v1/sys/health || true)
+            if [ "$code" = "200" ]; then echo "openbao came up unsealed after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "openbao never came up unsealed"; docker logs openbao; exit 1
+      - name: the client against a real vault
+        env:
+          PYTHONPATH: src
+          ORCH_VAULT_URL: http://localhost:8200
+          ORCH_VAULT_TOKEN: ci-vault-token
+        run: python -m unittest tests.test_vault_client -v
+      - name: a secret survives a restart
+        env:
+          PYTHONPATH: src
+          ORCH_VAULT_URL: http://localhost:8200
+          ORCH_VAULT_TOKEN: ci-vault-token
+        run: |
+          python - <<'PY'
+          from orchestra.vault_client import OpenBaoClient, config_from_env
+          import os
+          client = OpenBaoClient(config_from_env(dict(os.environ)))
+          client.put("ORCH_RESTART_PROBE", "kept-across-a-restart")
+          print("written before the restart")
+          PY
+          docker restart openbao
+          for attempt in $(seq 1 45); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8200/v1/sys/health || true)
+            if [ "$code" = "200" ]; then break; fi
+            sleep 2
+          done
+          python - <<'PY'
+          from orchestra.vault_client import OpenBaoClient, config_from_env
+          import os, sys
+          client = OpenBaoClient(config_from_env(dict(os.environ)))
+          value = client.get("ORCH_RESTART_PROBE")
+          print(f"read after the restart: {value}")
+          sys.exit(0 if value == "kept-across-a-restart" else 1)
+          PY
+
+  pages:
+    name: pages (seaweedfs)
+    runs-on: ubuntu-latest
+    # A real store, because the thing under test is a signed S3 request: a stub would
+    # prove the signature arithmetic and nothing about whether the store accepts it.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install
+        run: pip install -e .
+      - name: start seaweedfs
+        run: |
+          # The image entrypoint runs `weed mini`, which takes its credentials and the
+          # bucket from these variables. Naming the subcommand ourselves lost them and
+          # the gateway answered 403.
+          docker run -d --name seaweedfs -p 8333:8333 \
+            -e AWS_ACCESS_KEY_ID=ci-pages-access \
+            -e AWS_SECRET_ACCESS_KEY=ci-pages-secret \
+            -e S3_BUCKET=pages \
+            chrislusf/seaweedfs:4.59
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
+            if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "seaweedfs never answered"; docker logs seaweedfs; exit 1
+      - name: what a reference client sends
+        env:
+          AWS_ACCESS_KEY_ID: ci-pages-access
+          AWS_SECRET_ACCESS_KEY: ci-pages-secret
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          # The store rejected our signature; a reference client's canonical request is
+          # the shortest path to seeing what differs.
+          echo hi > /tmp/probe.txt
+          aws --endpoint-url http://localhost:8333 s3api put-object \
+            --bucket pages --key probe.txt --body /tmp/probe.txt --debug 2>&1 \
+            | grep -iE "canonical|stringtosign|signature=|signed headers|authorization" | head -40 || true
+      - name: publish against a real store
+        env:
+          PYTHONPATH: src
+          ORCH_S3_URL: http://localhost:8333
+          ORCH_S3_ACCESS_KEY: ci-pages-access
+          ORCH_S3_SECRET_KEY: ci-pages-secret
+          ORCH_S3_BUCKET: pages
+          ORCH_S3_DEBUG: "1"
+        run: |
+          # pipefail matters: a piped test run that fails must fail the step. Without it the
+          # exit status is grep's, and a red suite reads as green.
+          set -o pipefail
+          python -m unittest tests.test_publish -v 2>&1 | tee /tmp/publish.log | grep -E "S3DEBUG|FAIL:|ERROR:|Ran |OK" || true
+          grep -qE "^(OK|FAILED)" /tmp/publish.log || { echo "the test run produced no verdict"; exit 1; }
+          ! grep -q "^FAILED" /tmp/publish.log
+
+  shared:
+    name: shared (seaweedfs)
+    runs-on: ubuntu-latest
+    # The isolation rule for the shared area is now the store's policy, so a real store is the
+    # only thing that can prove it: a stub would show the document we write, not what it stops.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install
+        run: pip install -e .
+      - name: write the identities file from the module the stack uses
+        run: |
+          # Generated, not hand-written: the test would otherwise pass against a document that
+          # no longer matches the one the application produces.
+          PYTHONPATH=src python - <<'PY'
+          import json
+          from orchestra.shared_store import Grant, Identity, identities_document, unit_grant
+          run = "ci-shared"
+          identities = [
+              Identity("admin", "ci-shared-admin", "ci-shared-admin-secret", Grant()),
+              Identity("unit-a", "ci-shared-a", "ci-shared-a-secret", unit_grant(run, "a", [])),
+              Identity("unit-b", "ci-shared-b", "ci-shared-b-secret", unit_grant(run, "b", [])),
+          ]
+          document = identities_document(identities, "pages")
+          # The admin makes the bucket and nothing else: an identity with Admin on the bucket.
+          document["identities"][0]["actions"] = ["Admin:pages"]
+          with open("/tmp/s3-identities.json", "w", encoding="utf-8") as handle:
+              json.dump(document, handle)
+          print(json.dumps(document, indent=1)[:400])
+          PY
+      - name: start seaweedfs with per-identity credentials
+        run: |
+          # `-s3.config` is the identities file; with it the gateway authorises each credential
+          # against its own prefixes instead of the single pair in the environment.
+          docker run -d --name seaweedfs -p 8333:8333 --entrypoint weed \
+            -v /tmp/s3-identities.json:/etc/seaweedfs/s3.json:ro \
+            chrislusf/seaweedfs:4.59 \
+            mini -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
+            if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "seaweedfs never answered"; docker logs seaweedfs; exit 1
+      - name: a unit reaches its own prefix and nothing else
+        env:
+          PYTHONPATH: src
+          ORCH_S3_URL: http://localhost:8333
+          ORCH_S3_BUCKET: pages
+          ORCH_S3_ADMIN_ACCESS_KEY: ci-shared-admin
+          ORCH_S3_ADMIN_SECRET_KEY: ci-shared-admin-secret
+          ORCH_S3_UNIT_ACCESS_KEY: ci-shared-a
+          ORCH_S3_UNIT_SECRET_KEY: ci-shared-a-secret
+          ORCH_S3_OTHER_ACCESS_KEY: ci-shared-b
+          ORCH_S3_OTHER_SECRET_KEY: ci-shared-b-secret
+        run: |
+          set -o pipefail
+          python -m unittest tests.test_shared_store_real -v 2>&1 | tee /tmp/shared.log
+          grep -qE "^(OK|FAILED)" /tmp/shared.log || { echo "the test run produced no verdict"; exit 1; }
+          ! grep -q "skipped=6" /tmp/shared.log || { echo "every test skipped: the credentials never arrived"; exit 1; }
 
   container:
     name: container isolation

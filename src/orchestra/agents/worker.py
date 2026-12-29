@@ -356,11 +356,15 @@ def run_synthesis_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbo
     return summary, {"totals": totals, "modules": sorted(collected)}
 
 
+CURATOR_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "curator.md"
+
+
 def generic_system_prompt(contract: TaskContract) -> str:
-    """The worker prompt plus the action protocol, written from the granted tools."""
+    """The role prompt plus the action protocol, written from the granted tools."""
     json_rule = " It must be valid JSON." if contract.deliverable.endswith(".json") else ""
+    prompt_path = CURATOR_PROMPT_PATH if contract.kind == "curate" else PROMPT_PATH
     return (
-        PROMPT_PATH.read_text(encoding="utf-8")
+        prompt_path.read_text(encoding="utf-8")
         + "\n\n## Runtime protocol\n\n"
         + "Return exactly one JSON object per turn, without prose:\n"
         + '- `{"tool": "<name>", "args": {...}}` calls one granted tool. Its result comes back next turn.\n'
@@ -591,7 +595,9 @@ def main(argv: list[str] | None = None) -> int:
             summary, payload = run_audit_unit(contract, toolbox, sandbox, inject_fault=config.inject_fault)
         elif contract.kind == "synthesis":
             summary, payload = run_synthesis_unit(contract, toolbox, sandbox)
-        elif contract.kind == "generic":
+        elif contract.kind in {"generic", "curate"}:
+            # A curator is a generic unit with a different brief: it reads what the units
+            # produced and proposes structural changes the lead then decides.
             summary, payload = run_generic_unit(contract, toolbox, sandbox)
         else:
             raise ValueError(f"no handler for unit kind {contract.kind!r}")

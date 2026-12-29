@@ -843,6 +843,38 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     return 1
 
 
+def _report_vault_state() -> None:
+    """Say plainly when the vault is sealed, because a sealed vault reads nothing.
+
+    A vault on file storage starts sealed after every restart: that is the price of not
+    keeping an unseal key next to the data it protects. The run still works - the memory
+    password falls back to the environment - but the person should know why, and how to
+    fix it, without reading a log.
+    """
+    from .vault_client import OpenBaoClient, VaultError_, config_from_env
+
+    try:
+        config = config_from_env(dict(os.environ))
+    except VaultError_:
+        return
+    if config is None:
+        return
+    try:
+        sealed = OpenBaoClient(config).sealed()
+    except VaultError_:
+        return
+    if not sealed:
+        return
+    print(
+        "chat: the vault is sealed, so no secret can be read until you unseal it:\n"
+        "      docker compose exec openbao bao operator unseal\n"
+        "      (paste an unseal key; repeat until the threshold is met)\n"
+        "      The run continues and the memory password falls back to .env until then.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _start_and_attach(args: argparse.Namespace) -> int:
     """Bring up what is missing, then talk to it.
 
@@ -864,12 +896,14 @@ def _start_and_attach(args: argparse.Namespace) -> int:
     if not getattr(args, "no_build", False) and _compose(["build"]) != 0:
         print("chat: docker compose could not build the image", file=sys.stderr)
         return 1
-    # neo4j is part of the stack now: long-term memory lives there, and a person who
-    # runs one command should not have to know to start a database first.
-    started = _compose([*profile, "up", "-d", "neo4j", "trigger", "scheduler", "console"])
+    # neo4j and openbao are part of the stack now: long-term memory lives in the
+    # database and the secrets live in the vault, and a person who runs one command
+    # should not have to know to start either of them first.
+    started = _compose([*profile, "up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"])
     if started != 0:
         print("chat: docker compose could not start the stack", file=sys.stderr)
         return started
+    _report_vault_state()
     command = ["docker", "compose", *run_profile, "run", "--rm", "-it", service, "session"]
     if args.run:
         command += ["--run", args.run]
@@ -1085,9 +1119,168 @@ def _cmd_launcher(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_publish(args: argparse.Namespace) -> int:
+    """Render one run's page and put it in the store, then say where it is."""
+    from .publish import PublishError, S3Client, config_from_env, publish_run
+
+    config = Config.from_env()
+    try:
+        store = config_from_env(dict(os.environ))
+    except PublishError as exc:
+        print(f"publish: {exc}", file=sys.stderr)
+        return 2
+    if store is None:
+        print("publish: no store configured: set ORCH_S3_URL, ORCH_S3_ACCESS_KEY and ORCH_S3_SECRET_KEY",
+              file=sys.stderr)
+        return 2
+    from .vault import Vault, VaultError
+
+    try:
+        vault = Vault(Path(config.vault_file)) if config.vault_file else None
+    except VaultError as exc:
+        print(f"publish: {exc}", file=sys.stderr)
+        return 2
+    try:
+        key = publish_run(config.workspace, args.run_id, S3Client(store), vault=vault)
+    except PublishError as exc:
+        print(f"publish: {exc}", file=sys.stderr)
+        return 1
+    print(f"published {key}")
+    return 0
+
+
+def _vault_service() -> Any:
+    """The vault service the environment configures, or None when none is."""
+    from .vault_client import config_from_env
+
+    return config_from_env(dict(os.environ))
+
+
+def _cmd_vault_put(args: argparse.Namespace) -> int:
+    """Put one secret in the vault, reading the value from stdin and never from argv.
+
+    A value on the command line lands in the shell history and in `ps` for anyone on the
+    machine to read, which is the one thing a vault exists to prevent.
+    """
+    from .vault_client import OpenBaoClient, VaultError_
+
+    if not args.name:
+        print("vault: put needs a name", file=sys.stderr)
+        return 2
+    if args.value is not None:
+        # Refused here, by name, and never echoed: argparse would print the value back
+        # in its own error message, which is the leak this command exists to avoid.
+        print("vault: pass the value on stdin, never as an argument", file=sys.stderr)
+        return 2
+    try:
+        config = _vault_service()
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 2
+    if config is None:
+        print("vault: no vault configured: set ORCH_VAULT_URL and ORCH_VAULT_TOKEN", file=sys.stderr)
+        return 2
+    if args.from_env:
+        # The cross-platform form: no pipe, no shell syntax, no CRLF from a Windows pipe.
+        value = os.environ.get(args.name, "").strip()
+        if not value:
+            print(f"vault: {args.name} is not set in the environment", file=sys.stderr)
+            return 2
+    else:
+        if sys.stdin.isatty():
+            print(f"value for {args.name} (read from stdin, not echoed):", file=sys.stderr, flush=True)
+        # A Windows pipe ends the line with \r\n, and a trailing \r in a password fails to
+        # authenticate in a way nobody can see in a listing.
+        value = sys.stdin.readline().rstrip("\r\n")
+    if not value.strip():
+        print("vault: refusing to store an empty value", file=sys.stderr)
+        return 2
+    try:
+        OpenBaoClient(config).put(args.name, value)
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 1
+    # The name only: the value never comes back out of this command.
+    print(f"stored {args.name}")
+    return 0
+
+
+def _cmd_vault_setup() -> int:
+    """Register the stack's own token with its policy, using the root token once.
+
+    The vault container does this itself on start (docker/openbao-entrypoint.sh), so this is
+    the fallback for a vault started some other way - not a step in the normal path.
+
+    The value of the token is the one already in `.env`: setup registers it instead of
+    printing a new one for someone to copy. The root token is read from
+    `ORCH_VAULT_ROOT_TOKEN`, used for these two calls, and never stored.
+    """
+    from .vault_client import OpenBaoClient, VaultError_, config_from_env
+
+    try:
+        config = config_from_env(dict(os.environ))
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 2
+    if config is None:
+        print("vault: no vault configured: set ORCH_VAULT_URL and ORCH_VAULT_TOKEN", file=sys.stderr)
+        return 2
+    root = str(os.environ.get("ORCH_VAULT_ROOT_TOKEN", "")).strip()
+    if not root:
+        print(
+            "vault: setup needs the root token from `bao operator init`, in ORCH_VAULT_ROOT_TOKEN",
+            file=sys.stderr,
+        )
+        return 2
+    policy_path = Path(os.environ.get("ORCH_VAULT_POLICY", "/openbao/config/openbao-policy.hcl"))
+    if not policy_path.is_file():
+        print(f"vault: no policy file at {policy_path}", file=sys.stderr)
+        return 2
+    client = OpenBaoClient(config)
+    try:
+        client.write_policy("orchestra", policy_path.read_text(encoding="utf-8"), token=root)
+        client.create_token(config.token, ["orchestra"], token=root)
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 1
+    # The token value itself is never printed: it is already in .env, and printing it would
+    # put a credential in a terminal and in a CI log.
+    print("vault: policy 'orchestra' written and the token from .env registered with it")
+    return 0
+
+
+def _cmd_vault_ls() -> int:
+    """List the names the vault holds. Never the values."""
+    from .vault_client import OpenBaoClient, VaultError_
+
+    try:
+        config = _vault_service()
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 2
+    if config is None:
+        print("vault: no vault configured: set ORCH_VAULT_URL and ORCH_VAULT_TOKEN", file=sys.stderr)
+        return 2
+    try:
+        names = OpenBaoClient(config).names()
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 1
+    for name in names:
+        print(name)
+    return 0
+
+
 def _cmd_vault(args: argparse.Namespace) -> int:
     """List secret names, or prove that no value leaked into the workspace."""
     from .vault import Vault, VaultError
+
+    if args.action == "put":
+        return _cmd_vault_put(args)
+    if args.action == "setup":
+        return _cmd_vault_setup()
+    if args.action == "ls":
+        return _cmd_vault_ls()
 
     try:
         vault = Vault(Path(args.vault) if args.vault else None)
@@ -1432,8 +1625,22 @@ def build_parser() -> argparse.ArgumentParser:
     launcher_parser.add_argument("--socket", default="/run/launcher/launcher.sock")
     launcher_parser.set_defaults(func=_cmd_launcher)
 
+    publish_parser = sub.add_parser("publish", help="render a run's page and put it in the S3 store")
+    publish_parser.add_argument("run_id", help="the run whose page to publish")
+    publish_parser.set_defaults(func=_cmd_publish)
+
     vault_parser = sub.add_parser("vault", help="list secret names, or check for leaks")
-    vault_parser.add_argument("action", choices=["list", "check"])
+    vault_parser.add_argument("action", choices=["list", "check", "put", "ls", "setup"])
+    vault_parser.add_argument("name", nargs="?", default="", help="with put: the secret name")
+    # Accepted only so it can be refused without echoing: a value in argv is in the shell
+    # history and in `ps`, and argparse's own error message would print it.
+    vault_parser.add_argument("--value", default=None, help=argparse.SUPPRESS)
+    vault_parser.add_argument(
+        "--from-env",
+        action="store_true",
+        help="with put: read the value from the environment variable named like the secret "
+             "(works the same in PowerShell, cmd and bash)",
+    )
     vault_parser.add_argument("--vault", default=None, help="vault file (default: ORCH_VAULT_FILE)")
     vault_parser.add_argument("--path", default="workspace", help="tree to scan for leaked values")
     vault_parser.set_defaults(func=_cmd_vault)

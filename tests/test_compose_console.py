@@ -8,7 +8,9 @@ the container holds nothing that would let it change a run.
 
 from __future__ import annotations
 
+import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -118,16 +120,119 @@ class MemoryWiringTest(unittest.TestCase):
 
     def test_the_default_service_still_reaches_it(self) -> None:
         orchestra = block(self.text, "orchestra")
-        self.assertIn("networks: [memory]", orchestra)
+        # It also joins `secrets` for the vault, whose only other member is OpenBao:
+        # two reachable peers on two internal networks, and nothing else.
+        self.assertIn("networks: [memory, secrets, storage]", orchestra)
         self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", orchestra)
+
+    def test_the_vault_keeps_its_store_and_unseals_itself(self) -> None:
+        # Persistent store in a volume, and an entrypoint that initialises and unseals it, so
+        # a person fills .env and starts the stack. The unseal key lives in its own volume.
+        openbao = block(self.text, "openbao")
+        self.assertIn("openbao:/openbao/data", openbao)
+        self.assertIn("openbao-keys:/openbao/keyring", openbao)
+        self.assertIn("openbao-entrypoint.sh", openbao)
+        self.assertNotIn("-dev", openbao)
+        self.assertIn("./docker/openbao.hcl:/openbao/config/openbao.hcl:ro", openbao)
+        self.assertIn("./docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro", openbao)
+
+    def test_only_the_vault_mounts_the_key_volume(self) -> None:
+        # Anyone who can read the key volume can open the vault, so no other service gets it.
+        mounts = [
+            line.strip()
+            for line in self.text.splitlines()
+            if line.strip().startswith("- openbao-keys:")
+        ]
+        self.assertEqual(mounts, ["- openbao-keys:/openbao/keyring"])
+        openbao = block(self.text, "openbao")
+        self.assertIn("- openbao-keys:/openbao/keyring", openbao)
+
+    def test_the_console_never_gets_vault_credentials(self) -> None:
+        # It never reads a secret, and the application token can now write.
+        console = block(self.text, "console")
+        self.assertNotIn("ORCH_VAULT_TOKEN", console)
+        self.assertNotIn("ORCH_VAULT_URL", console)
+        self.assertNotIn("- secrets", console)
+
+    def test_the_entrypoint_script_keeps_lf_endings(self) -> None:
+        script = Path("docker/openbao-entrypoint.sh").read_bytes()
+        self.assertNotIn(b"\r", script, "a CRLF script fails on \\r in the first line")
+        attributes = Path(".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("*.sh text eol=lf", attributes)
+
+    def test_the_vault_holds_no_secret_of_its_own(self) -> None:
+        # No root token, no unseal key, no literal: the stack holds a least-privilege token
+        # in .env and nothing else.
+        openbao = block(self.text, "openbao")
+        self.assertNotIn("BAO_DEV_ROOT_TOKEN_ID", openbao)
+        self.assertNotIn("ci-vault-token", self.text)
+        policy = Path("docker/openbao-policy.hcl").read_text(encoding="utf-8")
+        self.assertIn('path "secret/data/ORCH_*"', policy)
+        # Read and write on the application's own secrets: the stack seeds what it reads.
+        self.assertIn('capabilities = ["create", "update", "read"]', policy)
+        # `vault ls` lists names under the mount: list on the directory, never a value.
+        self.assertIn('path "secret/metadata/"', policy)
+        self.assertNotIn("sudo", policy)
+        self.assertNotIn("sys/policies", policy)
+        self.assertNotIn("auth/token", policy)
+
+    def test_the_readme_calls_the_seed_optional_and_names_the_fallback(self) -> None:
+        # One token in .env does the whole job, including seeding, and the vault needs no
+        # manual init or unseal. The README must not tell anyone otherwise - and it must not
+        # present the seed as required either: the client falls back to .env, and the value
+        # cannot leave .env while the database container is configured from it.
+        readme = Path("README.md").read_text(encoding="utf-8")
+        seeding = readme[readme.index("Optional, and worth understanding"):]
+        seeding = seeding[: seeding.index("**What this costs, plainly**")]
+        self.assertNotIn("<root token>", seeding)
+        self.assertIn("vault put ORCH_NEO4J_PASSWORD --from-env", seeding)
+        self.assertIn("Skip it and the stack still works", seeding)
+        self.assertIn("vault: could not read", seeding)
+        self.assertIn("NEO4J_AUTH", seeding)
+        vault = readme[readme.index("## The vault:"): readme.index("## Quickstart")]
+        self.assertIn("docker compose up -d openbao", vault)
+        self.assertNotIn("bao operator init", vault)
+        self.assertNotIn("bao operator unseal", vault)
+        self.assertNotIn("vault setup", vault)
 
     def test_the_network_is_internal_and_the_database_has_no_host_port(self) -> None:
         self.assertIn("memory:\n    driver: bridge\n    internal: true", self.text)
         neo4j = block(self.text, "neo4j")
         self.assertNotIn("ports:", neo4j)
 
-    def test_chat_start_brings_the_database_up_with_the_rest(self) -> None:
-        # One command, or a person has to know to start a database first - and the
-        # README does not say so.
+    def test_chat_start_brings_the_database_and_the_vault_up_with_the_rest(self) -> None:
+        # One command, or a person has to know to start a database and a vault first -
+        # and the README does not say so.
         cli = Path("src/orchestra/cli.py").read_text(encoding="utf-8")
-        self.assertIn('"up", "-d", "neo4j", "trigger", "scheduler", "console"', cli)
+        self.assertIn('"up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"', cli)
+
+
+class VaultEntrypointTests(unittest.TestCase):
+    """The entrypoint reads its own key file: that parse is a bug this repository has had."""
+
+    def test_the_key_is_read_from_a_pretty_printed_init_file(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "docker" / "openbao-entrypoint.sh"
+        lines = [
+            line for line in script.read_text().splitlines()
+            if line.startswith("flat=") or "root_token=$(printf" in line or "unseal_key=$(printf" in line
+        ]
+        self.assertEqual(len(lines), 3, "the extraction block moved; update this test with it")
+        with tempfile.TemporaryDirectory() as tmp:
+            init = Path(tmp) / "init.json"
+            init.write_text(json.dumps({
+                "unseal_keys_b64": ["abc123def456"],
+                "unseal_shares": 1,
+                "unseal_threshold": 1,
+                "root_token": "hvs.ROOTTOKEN",
+            }, indent=2))
+            command = "\n".join([
+                "set -eu",
+                f"INIT_FILE={init}",
+                *lines,
+                'printf "%s|%s" "$root_token" "$unseal_key"',
+            ])
+            result = subprocess.run(["sh", "-c", command], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # A key on its own line inside the array: matching the field and the value on one
+            # line read it as absent and stopped the vault on a file that was perfectly good.
+            self.assertEqual(result.stdout, "hvs.ROOTTOKEN|abc123def456")
