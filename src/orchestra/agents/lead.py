@@ -8,6 +8,7 @@ without its own window collapsing.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -41,6 +42,10 @@ from . import definitions, skill_writer
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "lead.md"
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+class RunStopped(Exception):
+    """The process was asked to stop (SIGTERM, SIGINT) while a run was in progress."""
 
 
 @dataclass
@@ -108,6 +113,8 @@ class Lead:
         self.reused_skill: dict[str, Any] | None = None
         #: Opened only when ORCH_CONSOLE asks for it; see _console_open.
         self.console: Any = None
+        #: Children still alive, so a stop can end them instead of orphaning them.
+        self._children: list[Any] = []
         self.responder: Any = None
 
     # -- planning -----------------------------------------------------------
@@ -626,7 +633,73 @@ class Lead:
                 tokens_out=int(exchange.get("tokens_out", 0) or 0),
             )
 
+    def _on_stop(self, signum: int, frame: Any) -> None:  # noqa: ARG002
+        raise RunStopped(f"stopped by signal {signum}")
+
+    def _install_stop_handlers(self) -> None:
+        """Turn a termination signal into a normal unwind, so the run ends in the catalog.
+
+        A killed process writes nothing: the session stays `running`, the claimed tasks
+        stay `running`, and the console socket is left behind. Raising instead lets the
+        epilogue do what it does for any other failure.
+        """
+        import signal as _signal
+
+        for name in ("SIGTERM", "SIGINT"):
+            number = getattr(_signal, name, None)
+            if number is None:
+                continue
+            try:
+                _signal.signal(number, self._on_stop)
+            except (ValueError, OSError):  # not the main thread, or unsupported
+                continue
+
+    def _terminate_children(self) -> None:
+        for process in list(self._children):
+            if process.poll() is None:
+                with contextlib.suppress(OSError):
+                    process.terminate()
+        self._children.clear()
+
     def execute(self) -> dict[str, Any]:
+        """Run the task, and make sure a stop still leaves the books closed."""
+        self._install_stop_handlers()
+        try:
+            return self._execute()
+        except RunStopped as exc:
+            self.log.emit("error", "the run was stopped", detail=str(exc))
+            self._terminate_children()
+            self._fail_claimed(str(exc))
+            self._finish_stopped(str(exc))
+            raise
+
+    def _finish_stopped(self, reason: str) -> None:
+        """What a normal epilogue would have written, for a run that was stopped."""
+        tasks = self.registry.all_tasks()
+        with contextlib.suppress(Exception):
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="orchestrator",
+                kind="session_finished",
+                data={
+                    "status": "failed",
+                    "units_total": len(tasks),
+                    "units_accepted": sum(1 for task in tasks if task.status == ACCEPTED),
+                    "attempts": sum(task.attempts for task in tasks),
+                    "tokens": self.budget.usage.tokens,
+                    "stopped": reason,
+                },
+            )
+        with contextlib.suppress(Exception):
+            self.sandbox.write_text(
+                f"{self.run_dir}/report.md",
+                f"# Run stopped\n\n{reason}\n\nNo report was produced: the process was asked to stop.\n",
+            )
+        with contextlib.suppress(Exception):
+            self._progress("lead", "done", status="failed")
+        self._console_close()
+
+    def _execute(self) -> dict[str, Any]:
         self._open_session()
         self._console_open()
         self._memory_retrieve()
@@ -681,6 +754,8 @@ class Lead:
                 # after the tasks had already been claimed.
                 try:
                     contract = TaskContract.from_dict(task.contract, installed_mcp=self._installed_mcp())
+                except RunStopped:
+                    raise
                 except ContractError as exc:
                     # Terminal, not per-unit: a contract the lead cannot rebuild means
                     # the rest of this wave cannot run either. The claimed tasks are
