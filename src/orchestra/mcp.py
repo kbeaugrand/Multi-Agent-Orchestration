@@ -214,9 +214,14 @@ def installed(install_dir: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def installed_names(install_dir: Path) -> list[str]:
+    """The installed servers by their bare name - what contract validation expects."""
+    return [str(row["name"]) for row in installed(install_dir) if row.get("name")]
+
+
 def tool_names(install_dir: Path) -> list[str]:
     """The tools an installed server makes available, as ``mcp:<name>``."""
-    return [f"mcp:{row['name']}" for row in installed(install_dir) if row.get("name")]
+    return [f"mcp:{name}" for name in installed_names(install_dir)]
 
 
 def uninstall(install_dir: Path, name: str) -> bool:

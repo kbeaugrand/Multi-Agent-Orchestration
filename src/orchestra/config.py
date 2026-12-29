@@ -272,6 +272,13 @@ class Config:
             "ORCH_WRITE_QUOTA_MB": str(self.write_quota_mb),
             "ORCH_DEMO_INJECT_FAULT": "1" if self.inject_fault else "0",
         }
+        # A worker granted `mcp:<name>` has to know where the manifests live, and a
+        # sibling-container call needs the queue it writes to. Both are required for the
+        # tool to work at all; neither widens what the child can reach.
+        for name in ("ORCH_MCP_DIR", "ORCH_QUEUE_DIR"):
+            value = os.environ.get(name, "").strip()
+            if value:
+                env[name] = value
         if self.api_key:
             env["ORCH_API_KEY"] = self.api_key
         return env

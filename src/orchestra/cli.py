@@ -17,6 +17,7 @@ from typing import Any
 
 from . import __version__
 from .config import Config, ConfigError
+from .contracts import ContractError
 from .demo import audit
 from .sandbox import PathEscape, QuotaExceeded, Sandbox
 
@@ -595,7 +596,8 @@ def _cmd_assistant(args: argparse.Namespace) -> int:
     except ConsoleLinkError as exc:
         print(f"assistant: {exc}", file=sys.stderr)
         return 1
-    return _talk(client, run_id)
+    _talk(client, run_id)
+    return 0
 
 
 def _compose(arguments: list[str]) -> int:
@@ -704,8 +706,23 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
         except ConsoleLinkError as exc:
             print(f"session: {exc}", file=sys.stderr)
             return 1
-        print(f"attached to {run_id}. Ctrl-D to detach; the run keeps going.", flush=True)
-        return _talk(client, run_id)
+        print(f"attached to {run_id}. Ctrl-D detaches and stops this run.", flush=True)
+        outcome = _talk(client, run_id)
+        if outcome != TALK_CLOSED:
+            return 0
+        # The console closed. This process owns the child, so it can say whether the run
+        # finished or died - and a death must not be reported as a completion.
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:  # pragma: no cover - a child that will not exit
+            child.terminate()
+            child.wait(timeout=10)
+        for line in list(tail)[-5:]:
+            print(f"  {line[:300]}", file=sys.stderr)
+        if child.returncode not in (0, None):
+            print(f"the run exited {child.returncode}", file=sys.stderr)
+            return int(child.returncode)
+        return 0
     finally:
         if child.poll() is None:
             child.terminate()
@@ -765,7 +782,10 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         except ConsoleLinkError:
             continue  # it answered a probe and stopped between the two calls
         print(f"attached to {candidate.run_id}. Ctrl-D to detach; the run keeps going.", flush=True)
-        return _talk(client, candidate.run_id)
+        outcome = _talk(client, candidate.run_id)
+        if outcome == TALK_CLOSED:
+            print("the orchestrator closed the link: the run has ended.", file=sys.stderr)
+        return 0
     print("no orchestrator is listening.", file=sys.stderr)
     return 1
 
@@ -831,7 +851,14 @@ def _start_profile(args: argparse.Namespace) -> list[str]:
     return []
 
 
-def _talk(client: Any, run_id: str) -> int:
+#: The person typed Ctrl-D or Ctrl-C: the run is theirs to leave, not a failure.
+TALK_DETACHED = "detached"
+#: The orchestrator closed the link: the run finished, or it died. Only the caller that
+#: owns the child process can tell which, so this is not a return code on its own.
+TALK_CLOSED = "closed"
+
+
+def _talk(client: Any, run_id: str) -> str:
     """The conversation loop, shared by `assistant` and `chat`."""
     from .console_link import render, reply_for
 
@@ -841,15 +868,14 @@ def _talk(client: Any, run_id: str) -> int:
             if pending is None:
                 message = client.receive(timeout=None)
                 if message is None:
-                    print("the orchestrator closed the link", file=sys.stderr)
-                    return 0
+                    return TALK_CLOSED
                 print(render(message), flush=True)
                 pending = message if message.get("type") in {"ask", "validate"} else None
                 continue
             try:
                 answer = input("> ")
             except EOFError:
-                return 0
+                return TALK_DETACHED
             reply = reply_for(pending, answer)
             if reply is None:
                 print("expected an answer, or y/n for a validation", file=sys.stderr)
@@ -857,8 +883,8 @@ def _talk(client: Any, run_id: str) -> int:
             client.send(reply)
             pending = None
     except (KeyboardInterrupt, EOFError):
-        print("\ndetached; the run keeps going", file=sys.stderr)
-        return 0
+        print(file=sys.stderr)
+        return TALK_DETACHED
     finally:
         client.close()
 
@@ -1304,6 +1330,9 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args))
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+    except ContractError as exc:
+        print(f"run refused: {exc}", file=sys.stderr)
         return 2
 
 
