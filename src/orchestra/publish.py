@@ -93,6 +93,10 @@ class S3Client:
     def _authorization(self, method: str, key: str, payload_hash: str, amz_date: str,
                        date: str) -> str:
         canonical_uri = "/" + urllib.parse.quote(key.lstrip("/"), safe="/-_.~")
+        return self._authorization_for(method, canonical_uri, payload_hash, amz_date, date)
+
+    def _authorization_for(self, method: str, canonical_uri: str, payload_hash: str,
+                           amz_date: str, date: str) -> str:
         canonical_headers = f"host:{self._host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
         signed_headers = "host;x-amz-content-sha256;x-amz-date"
         canonical_request = "\n".join(
@@ -139,6 +143,35 @@ class S3Client:
             raise PublishError(f"the store refused {method} {key}: HTTP {exc.code}") from None
         except (urllib.error.URLError, OSError) as exc:
             raise StoreUnavailable(f"the store did not answer at {self.config.endpoint}: {exc}") from None
+
+    def ensure_bucket(self) -> None:
+        """Create the bucket if it is not there yet.
+
+        S3 wants the bucket to exist before an object lands in it, and SeaweedFS creates
+        one on `PUT /<bucket>`. It is idempotent there, so a publish does not need to know
+        whether this is the first page of the store's life.
+        """
+        payload = b""
+        payload_hash = hashlib.sha256(payload).hexdigest()
+        stamp = self._now()
+        amz_date = stamp.strftime("%Y%m%dT%H%M%SZ")
+        date = stamp.strftime("%Y%m%d")
+        url = f"{self.config.endpoint}/{urllib.parse.quote(self.config.bucket, safe='')}"
+        request = urllib.request.Request(url, data=payload, method="PUT")  # noqa: S310
+        request.add_header("Host", self._host)
+        request.add_header("x-amz-content-sha256", payload_hash)
+        request.add_header("x-amz-date", amz_date)
+        request.add_header(
+            "Authorization",
+            self._authorization_for("PUT", "/" + self.config.bucket, payload_hash, amz_date, date),
+        )
+        try:
+            with self._open(request, timeout=self.config.timeout_s):
+                return
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError):
+            # A bucket that already exists, or a store that refuses the call, is not a
+            # reason to stop: the PUT that follows says what actually went wrong.
+            return
 
     def put(self, key: str, data: bytes, content_type: str = "text/html; charset=utf-8") -> str:
         self._request("PUT", key, data, content_type=content_type)
@@ -224,4 +257,5 @@ def publish_run(workspace: Path, run_id: str, client: S3Client, *, vault: Vault 
     if not run_dir.is_dir():
         raise PublishError(f"no run directory at {run_dir}")
     page = render_page(run_dir, run_id=run_id, vault=vault)
+    client.ensure_bucket()
     return client.put(f"runs/{run_id}/index.html", page.encode("utf-8"))

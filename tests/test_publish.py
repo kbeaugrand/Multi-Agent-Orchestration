@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -53,7 +54,11 @@ class StoreStub:
         if self.error is not None:
             raise self.error
         # "/<bucket>/<key>" - the store keeps the key, not the bucket prefix.
-        key = request.full_url.split("/", 3)[3].split("/", 1)[1]
+        path = request.full_url.split("/", 3)[3]
+        if "/" not in path:
+            # `PUT /<bucket>` - the store creates it and keeps nothing.
+            return FakeResponse()
+        key = path.split("/", 1)[1]
         if request.get_method() == "PUT":
             self.objects[key] = request.data or b""
             return FakeResponse()
@@ -201,6 +206,65 @@ class PublishTests(unittest.TestCase):
     def test_a_run_that_does_not_exist_is_refused(self):
         with self.assertRaises(PublishError):
             publish_run(self.workspace, "no-such-run", client(StoreStub()))
+
+
+class ConsoleServingTests(unittest.TestCase):
+    """The console serves a published page on the loopback port, from the store."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.workspace = Path(self._tmp.name)
+        self.run_dir = self.workspace / "runs" / "run-1"
+        self.run_dir.mkdir(parents=True)
+        (self.run_dir / "report.md").write_text("# Report\n", encoding="utf-8")
+        self.store = StoreStub()
+        publish_run(self.workspace, "run-1", client(self.store))
+        self._env = {key: os.environ.get(key) for key in
+                     ("ORCH_S3_URL", "ORCH_S3_ACCESS_KEY", "ORCH_S3_SECRET_KEY", "ORCH_S3_BUCKET")}
+        os.environ.update(
+            {
+                "ORCH_S3_URL": "http://seaweedfs:8333",
+                "ORCH_S3_ACCESS_KEY": ACCESS,
+                "ORCH_S3_SECRET_KEY": SECRET,
+                "ORCH_S3_BUCKET": "pages",
+            }
+        )
+
+    def tearDown(self):
+        for key, value in self._env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self._tmp.cleanup()
+
+    def console(self):
+        from orchestra.web import Console
+
+        return Console(self.workspace)
+
+    def test_a_published_page_is_served_as_it_was_rendered(self):
+        from unittest import mock
+
+        with mock.patch("orchestra.publish.S3Client", lambda config: client(self.store)):
+            status, body = self.console().render("/pages/run-1/")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, self.store.objects["runs/run-1/index.html"].decode("utf-8"))
+
+    def test_an_unknown_page_is_a_404_with_a_sentence(self):
+        from unittest import mock
+
+        with mock.patch("orchestra.publish.S3Client", lambda config: client(self.store)):
+            status, body = self.console().render("/pages/no-such-run/")
+        self.assertEqual(status, 404)
+        self.assertIn("HTTP 404", body)
+
+    def test_without_a_store_the_console_says_so(self):
+        for key in ("ORCH_S3_URL",):
+            os.environ.pop(key, None)
+        status, body = self.console().render("/pages/run-1/")
+        self.assertEqual(status, 404)
+        self.assertIn("no page store is configured", body)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ permissions:
 env:
   ORCH_NEO4J_PASSWORD: ci-memory-password
   ORCH_VAULT_TOKEN: ci-vault-token
+  ORCH_S3_ACCESS_KEY: ci-pages-access
+  ORCH_S3_SECRET_KEY: ci-pages-secret
 
 jobs:
   test:
@@ -350,6 +352,40 @@ jobs:
           ORCH_VAULT_URL: http://localhost:8200
           ORCH_VAULT_TOKEN: ci-vault-token
         run: python -m unittest tests.test_vault_client -v
+
+  pages:
+    name: pages (seaweedfs)
+    runs-on: ubuntu-latest
+    # A real store, because the thing under test is a signed S3 request: a stub would
+    # prove the signature arithmetic and nothing about whether the store accepts it.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install
+        run: pip install -e .
+      - name: start seaweedfs
+        run: |
+          docker run -d --name seaweedfs -p 8333:8333 \
+            -e AWS_ACCESS_KEY_ID=ci-pages-access \
+            -e AWS_SECRET_ACCESS_KEY=ci-pages-secret \
+            chrislusf/seaweedfs:4.59 server -dir=/data -s3 -s3.port=8333
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
+            if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "seaweedfs never answered"; docker logs seaweedfs; exit 1
+      - name: publish against a real store
+        env:
+          PYTHONPATH: src
+          ORCH_S3_URL: http://localhost:8333
+          ORCH_S3_ACCESS_KEY: ci-pages-access
+          ORCH_S3_SECRET_KEY: ci-pages-secret
+          ORCH_S3_BUCKET: pages
+        run: python -m unittest tests.test_publish -v
 
   container:
     name: container isolation

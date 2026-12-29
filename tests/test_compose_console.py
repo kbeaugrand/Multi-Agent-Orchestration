@@ -120,7 +120,7 @@ class MemoryWiringTest(unittest.TestCase):
         orchestra = block(self.text, "orchestra")
         # It also joins `secrets` for the vault, whose only other member is OpenBao:
         # two reachable peers on two internal networks, and nothing else.
-        self.assertIn("networks: [memory, secrets]", orchestra)
+        self.assertIn("networks: [memory, secrets, storage]", orchestra)
         self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", orchestra)
 
     def test_the_network_is_internal_and_the_database_has_no_host_port(self) -> None:
