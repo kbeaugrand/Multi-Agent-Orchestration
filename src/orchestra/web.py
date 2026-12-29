@@ -30,6 +30,27 @@ from urllib.parse import unquote, urlparse
 
 from .catalog import Catalog, open_catalog
 
+#: A live page reloads itself every couple of seconds. A reload throws away which
+#: sections the person had opened, which made reading a running session impossible:
+#: the section closed again under them. The state is kept in localStorage, per page, and
+#: restored on load. Keys come from the markup (`data-key`), never from position, so a
+#: new exchange does not shift which section is open.
+OPEN_STATE_JS = """
+(function () {
+  var key = "orchestra-open:" + location.pathname;
+  var state = {};
+  try { state = JSON.parse(localStorage.getItem(key) || "{}"); } catch (e) { state = {}; }
+  document.querySelectorAll("details[data-key]").forEach(function (section) {
+    var id = section.getAttribute("data-key");
+    if (Object.prototype.hasOwnProperty.call(state, id)) { section.open = !!state[id]; }
+    section.addEventListener("toggle", function () {
+      state[id] = section.open;
+      try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) { /* private mode */ }
+    });
+  });
+})();
+"""
+
 CSS = """
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
@@ -227,6 +248,7 @@ class Console:
 </header>
 <main>{page.body}</main>
 <footer>Read-only view of the append-only catalog. Nothing on this page can modify a session.</footer>
+<script>{OPEN_STATE_JS}</script>
 </body></html>"""
 
     # -- graph --------------------------------------------------------------
@@ -516,7 +538,7 @@ class Console:
                 head = " ".join((exchange.prompt or "").split())[:110]
             head = head[:110] + ("..." if len(head) > 110 else "")
             timeline.append(
-                f"""<details>
+                f"""<details data-key="exchange-{exchange.seq}">
 <summary><span class="mono muted">#{exchange.seq}</span>
   {pill(exchange.kind, "ok" if exchange.kind in {"session_finished", "skill_registered"} else "")}
   <strong>{esc(exchange.actor)}</strong>
@@ -569,7 +591,7 @@ many exchanges travelled that way. Built from the log, so a session that is stil
 <h2>Exchanges ({len(exchanges)})</h2>
 {"".join(timeline) or '<p class="muted">no exchange recorded</p>'}
 <h2>Report</h2>
-<details><summary>report.md</summary><pre>{esc(report[:12000])}</pre></details>"""  # noqa: E501
+<details data-key="report"><summary>report.md</summary><pre>{esc(report[:12000])}</pre></details>"""  # noqa: E501
         return Page(f"Session {session_id}", body, "sessions", 2 if running else 0)
 
     def page_agents(self) -> Page:

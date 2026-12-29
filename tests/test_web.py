@@ -112,6 +112,20 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("sha ", body)
         self.assertIn("report.md", body)
 
+    def test_a_live_page_keeps_what_the_person_opened(self):
+        # The session page reloads itself every 2 s while the run is going. A plain
+        # reload closes every <details>, so reading a running session was impossible:
+        # the section shut under the reader. Each one carries a stable key, and the
+        # script puts the open state back after the reload.
+        body = self.console.render("/session/run-web-01")[1]
+        self.assertIn('data-key="exchange-', body)
+        self.assertIn('data-key="report"', body)
+        self.assertIn("orchestra-open:", body)
+        self.assertIn('localStorage.setItem', body)
+        self.assertIn('document.querySelectorAll("details[data-key]")', body)
+        # A key that came from a position would move when a new exchange arrives.
+        self.assertNotIn('data-key="0"', body)
+
     def test_agents_and_skills_pages(self):
         self.assertIn("lead", self.console.render("/agents")[1])
         self.assertIn("repository-static-audit", self.console.render("/skills")[1])
