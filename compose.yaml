@@ -124,8 +124,14 @@ services:
   orchestra:
     <<: *orchestra
     profiles: ["demo"]
-    network_mode: none
+    # Long-term memory lives in Neo4j, so this container is no longer on no network at
+    # all: it joins `memory`, an internal network whose only other member is the
+    # database. No gateway, no route out, one reachable peer. That is a real weakening
+    # and docs/security-model.md states it in those words.
+    networks: [memory]
     environment:
+      ORCH_NEO4J_URL: http://neo4j:7474
+      ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       ORCH_PROVIDER: mock
       ORCH_MAX_WORKERS: "4"
       ORCH_MAX_ATTEMPTS: "2"
@@ -341,6 +347,23 @@ services:
   # needs an ordinary bridge network, so this container does have a route in
   # principle; nothing in it needs one. docs/security-model.md says so in as many
   # words rather than claiming "no published port" as it used to.
+  # Long-term memory. No published port: it is reachable from the compose network and
+  # from nothing else, and the password comes from .env - compose refuses to start
+  # without it, so no literal can end up in this file.
+  neo4j:
+    image: neo4j:5.26.0-community
+    restart: "no"
+    environment:
+      NEO4J_AUTH: "neo4j/${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
+      NEO4J_server_memory_pagecache_size: 256M
+      NEO4J_server_memory_heap_max__size: 512M
+    volumes:
+      - neo4j:/data
+    networks: [memory]
+    mem_limit: 1g
+    security_opt:
+      - no-new-privileges:true
+
   console:
     build:
       context: .
@@ -380,9 +403,15 @@ volumes:
   queue:
   schedule:
   fired:
+  neo4j:
 
 
 networks:
+  # Long-term memory. internal: true, so the only thing the orchestrator can reach on
+  # it is the database, and the database cannot reach anything at all.
+  memory:
+    driver: bridge
+    internal: true
   # The console's own bridge. It exists because a published port needs one; no other
   # container joins it, so the console reaches nothing in the stack and nothing
   # reaches the console except through the loopback binding.
@@ -405,3 +434,4 @@ networks:
   # The only network with a route out, and only the proxy joins it.
   webnet:
     driver: bridge
+
