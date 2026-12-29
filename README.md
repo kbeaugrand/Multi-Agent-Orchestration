@@ -174,9 +174,21 @@ orchestra session --task "..."   # one request, then exit (scripts and CI)
 ```
 
 **Nothing runs until you ask.** `--start` starts the containers and then waits at a
-`>` prompt. Each line you type becomes a run of its own: the orchestrator plans it,
-the units run, progress and questions come back on the same prompt, and when the run
-finishes you get the prompt again for the next request. An empty line or Ctrl-D ends
+`>` prompt. With a real model, the lead can answer directly in your language, ask
+one clarifying question, or delegate work. For example, `Bonjour` should get a
+greeting, not an audit menu. A direct reply is saved as the run report without
+starting workers or generating a skill. Delegated work runs in `generic` units: a
+model-driven worker reads its contract, calls only the tools it was granted (one
+JSON action per turn, at most 12 turns), and returns the complete deliverable,
+which the runtime writes and the verifier judges. When the run ends, the lead
+answers in the chat with the accepted deliverable (and names any unit that did not
+finish); `orchestra run` prints the same text in the `answer` field. The demo's
+`audit`/`synthesis` kinds are offered to the model only when `sample_repo` is in
+the inputs, and only those runs generate a skill. Offline, the mock provider plans
+the demo when `sample_repo` exists and one generic unit otherwise.
+
+Progress and questions come back on the same prompt. When a run finishes you
+get the prompt again for the next request. An empty line or Ctrl-D ends
 the session; Ctrl-D during a run detaches and the run keeps going.
 
 Each request is its own run, and the session remembers them: `workspace/chats/<session>.jsonl`

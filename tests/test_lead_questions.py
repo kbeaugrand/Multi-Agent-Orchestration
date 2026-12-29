@@ -10,6 +10,7 @@ asked twice - and that none of them stops a run.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,7 +18,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from orchestra.agents.lead import Lead, plan_after_question
-from orchestra.contracts import LeadQuestion, extract_question
+from orchestra.config import Config
+from orchestra.contracts import ContractError, LeadQuestion, TaskContract, extract_question, parse_plan_or_reply
 from orchestra.registry import Registry
 
 UNIT = {
@@ -137,7 +139,51 @@ class ExtractQuestionTest(unittest.TestCase):
         self.assertIsNone(extract_question("I would like to know more"))
 
 
+class DirectReplyTest(unittest.TestCase):
+    def test_greeting_finishes_without_a_worker_question_or_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(
+            os.environ,
+            {"ORCH_PROVIDER": "mock", "ORCH_WORKSPACE": root, "ORCH_INPUTS": root, "ORCH_RUN_ID": "chat-01"},
+            clear=True,
+        ):
+            lead = Lead(Config.from_env(), "Bonjour")
+            reply = "Bonjour ! Comment puis-je vous aider ?"
+            provider = _Provider(json.dumps({"reply": reply}))
+            console = mock.Mock()
+            lead.console = console
+            try:
+                with mock.patch.object(lead, "provider", provider), mock.patch.object(lead, "_acquire_mcp") as acquire:
+                    result = lead.execute()
+                acquire.assert_not_called()
+                self.assertEqual(len(provider.prompts), 1)
+                console.notify.assert_called_once_with({"type": "say", "text": reply, "final": True})
+                console.close.assert_called_once()
+                self.assertEqual(result["reply"], reply)
+                self.assertEqual(result["metrics"]["units_total"], 0)
+                self.assertEqual(result["metrics"]["waves_count"], 0)
+                self.assertIsNone(result["skill"])
+                self.assertEqual((Path(root) / result["report"]).read_text(encoding="utf-8"), reply)
+                self.assertEqual(lead.catalog.session("chat-01")["status"], "accepted")
+            finally:
+                lead.registry.close()
+                lead.catalog.close()
+
+    def test_empty_or_mixed_replies_cannot_bypass_validation(self) -> None:
+        for data in ({"reply": " "}, {"reply": 42}, {"reply": "OK", "units": []}, {"reply": "OK", "question": "?"}):
+            raw = json.dumps(data)
+            with self.subTest(data=data):
+                self.assertIsNone(extract_question(raw))
+                with self.assertRaises(ContractError):
+                    parse_plan_or_reply(raw)
+
+
 class AskTest(_Base):
+    def test_clarification_can_end_in_a_direct_answer(self) -> None:
+        console = self._attach({"type": "answer", "text": "No audit, thanks."})
+        self.lead.provider = _Provider(QUESTION, '{"reply":"Understood."}')
+        self.assertEqual(self.lead.plan(), "Understood.")
+        self.assertEqual([item["type"] for item in console.sent], ["ask"])
+
     def test_the_answer_is_recorded_and_used_to_replan(self) -> None:
         self._attach({"type": "answer", "id": "lead-question-1", "text": "the sample_repo"})
         provider = _Provider(QUESTION, PLAN)
@@ -145,6 +191,7 @@ class AskTest(_Base):
 
         plan = self.lead.plan()
 
+        assert not isinstance(plan, str)
         self.assertEqual([contract.id for contract in plan], ["audit-mod_01"])
         self.assertEqual(len(provider.prompts), 2)
         self.assertIn("which repository should I audit?", provider.prompts[1])
@@ -169,6 +216,7 @@ class AskTest(_Base):
 
         plan = self.lead.plan()
 
+        assert not isinstance(plan, str)
         self.assertEqual([contract.id for contract in plan], ["audit-mod_01"])
         self.assertEqual(self._events("lead_question")[0]["outcome"], "no-console")
         self.assertIn("Do not ask again", provider.prompts[1])
@@ -216,6 +264,43 @@ class ReplanPromptTest(unittest.TestCase):
         prompt = plan_after_question("task", LeadQuestion("which one?"), "the second")
         self.assertIn("the second", prompt)
         self.assertIn("Do not ask another question", prompt)
+
+
+class RuntimeContextTest(_Base):
+    def test_any_request_can_be_planned_and_demo_kinds_appear_only_with_the_demo(self) -> None:
+        def listdir(rel: str, where: str) -> list[str]:  # noqa: ARG001
+            if rel == ".":
+                return ["notes.txt"]
+            raise NotADirectoryError(rel)
+
+        self.lead.sandbox.listdir.side_effect = listdir
+        context = self.lead._runtime_context([], [])  # noqa: SLF001
+        self.assertIn("- generic:", context)
+        self.assertIn("Read-only inputs: notes.txt\n", context)
+        self.assertIn("`inputs.read` args", context)
+        self.assertNotIn("audit.scan", context)
+        self.assertIn("- audit:", self.lead._runtime_context(["mod_01_config.py"], []))  # noqa: SLF001
+
+
+class FinalAnswerTest(_Base):
+    def test_the_answer_shows_the_accepted_result_and_names_what_failed(self) -> None:
+        def unit(uid: str, depends_on: list[str]) -> dict:
+            return {**UNIT, "id": uid, "deliverable": f"runs/r1/artifacts/{uid}.md", "depends_on": depends_on}
+
+        plan = [TaskContract.from_dict(unit("facts", [])), TaskContract.from_dict(unit("summary", ["facts"])),
+                TaskContract.from_dict(unit("extra", []))]
+        for contract in plan:
+            self.registry.add(contract.to_dict())
+        self.registry.finish("facts", "accepted")
+        self.registry.finish("summary", "accepted")
+        self.registry.finish("extra", "failed", error="no final deliverable after 12 turns")
+        self.lead.sandbox.read_text.side_effect = lambda path, where: f"text of {path}"
+
+        answer = self.lead._answer("failed", plan)  # noqa: SLF001
+        self.assertIn("## summary\n\ntext of runs/r1/artifacts/summary.md", answer)
+        self.assertNotIn("text of runs/r1/artifacts/facts.md", answer)  # an intermediate result
+        self.assertIn("- extra: failed (no final deliverable after 12 turns)", answer)
+        self.assertTrue(answer.endswith("Report: runs/r1/report.md"))
 
 
 if __name__ == "__main__":

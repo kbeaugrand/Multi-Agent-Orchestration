@@ -42,23 +42,35 @@ produce files, the verifier judges files, and the skill writer packages what wor
 
 ## One run, step by step
 
-1. **Plan.** The lead sends the task, the input listing and the run prefix to the
-   model and asks for JSON. Each unit is parsed into a `TaskContract` and validated
+1. **Decide.** The lead sends the task, the read-only input listing, the run prefix
+   and the runtime's unit kinds and worker tools to the model. A `reply` ends the
+   run with a direct answer, zero units and no skill.
+   A `question` allows one clarification before a reply or plan. For a `units`
+   response, each unit is parsed into a `TaskContract` and validated
    (see [task-contracts.md](task-contracts.md)). An invalid plan gets exactly one
    repair round, with the rejection message quoted back.
 2. **Enqueue.** Contracts go into the registry and `plan.md` is written. From here
    on, the plan is data, not conversation.
 3. **Wave.** `registry.claim(n)` returns up to *n* units whose dependencies are all
-   accepted. Each one becomes a `python -m orchestra.agents.worker` process.
+   accepted. Each one becomes a `python -m orchestra.agents.worker` process. A
+   `generic` unit is a model loop: one JSON action per turn (`tool`, `final` or
+   `blocked`, at most 12 turns), only the granted tools exist, and the deliverables
+   of its `depends_on` units are given to it as input. The runtime writes the final
+   content to the contracted path; `workspace.write` is limited to that path and
+   `runs/<run-id>/artifacts/`. The demo `audit` and `synthesis` kinds keep their
+   deterministic handlers.
 4. **Verify.** Each successful unit gets a `python -m orchestra.agents.verifier`
-   process. It loads the deliverable and the criteria, recomputes the truth from the
-   read-only inputs, and returns ACCEPT or REVISE with evidence.
+   process. It loads the deliverable and the criteria, runs the deterministic check
+   for the unit's kind (for a generic unit: not empty, and valid JSON for `.json`),
+   and returns ACCEPT or REVISE with evidence.
 5. **Close the gap.** A REVISE unit goes back to `pending` while it has attempts
    left, and its next contract carries the previous verdict. A unit that exhausts
    its attempts fails, and everything depending on it is marked blocked.
-6. **Package.** The skill writer turns the traces (what was produced, which defects
-   were found) into a skill folder and runs the acceptance gate. The report,
-   metrics, registry snapshot and event log are written next to the artifacts.
+6. **Package.** For an audit run, the skill writer turns the traces (what was
+   produced, which defects were found) into a skill folder and runs the acceptance
+   gate. The report, metrics, registry snapshot and event log are written next to
+   the artifacts, and the lead's final chat message carries the accepted
+   deliverables of the units nothing depends on.
 
 ## Why one process per unit
 

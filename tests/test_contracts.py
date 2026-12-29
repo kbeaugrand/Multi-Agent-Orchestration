@@ -34,6 +34,15 @@ class ContractTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ContractError):
                 TaskContract.from_dict({**VALID, "deliverable": path})
 
+    def test_deliverable_cannot_overwrite_what_the_run_keeps(self):
+        for path in ("runs/run-1/report.md", "runs/run-1/metrics.json", "runs/run-1/verdicts/a.json"):
+            with self.subTest(path=path), self.assertRaises(ContractError):
+                TaskContract.from_dict({**VALID, "deliverable": path})
+        self.assertEqual(
+            TaskContract.from_dict({**VALID, "deliverable": "runs/run-1/answer.md"}).deliverable,
+            "runs/run-1/answer.md",
+        )
+
     def test_unknown_tool_is_rejected(self):
         with self.assertRaises(ContractError) as ctx:
             TaskContract.from_dict({**VALID, "allowed_tools": ["inputs.read", "shell.exec"]})

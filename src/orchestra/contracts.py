@@ -35,7 +35,40 @@ KNOWN_TOOLS: frozenset[str] = frozenset(
 #: because the list is only known at run time: the caller passes what is installed.
 MCP_PREFIX = "mcp:"
 
+#: What each tool takes and returns. The lead plans with it and a generic worker is
+#: told it, so both read the same description of the same runtime.
+TOOL_DOCS: dict[str, str] = {
+    "inputs.list": 'args {"relative": "."}: names in a read-only input directory',
+    "inputs.read": 'args {"relative": "<path>"}: text of a read-only input file',
+    "workspace.read": 'args {"relative": "runs/<run-id>/<path>"}: text of a file written by this run',
+    "workspace.write": (
+        'args {"relative": "runs/<run-id>/artifacts/<path>", "text": "..."}: write the deliverable '
+        "or a work file under the run's artifacts"
+    ),
+    "code.run": 'args {"script": "<python source>", "timeout_s": 30}: run Python offline in a scratch '
+    "directory; returns exit code, stdout, stderr and created files",
+    "audit.scan": 'args {"source": "...", "filename": "..."}: rules R001-R006 on Python source',
+    "audit.classify": 'args {"findings": [...]}: severity, rationale and fix for audit.scan findings',
+}
+MCP_DOC = (
+    'args {"tool": "<name>", "arguments": {...}}: call one tool of this installed MCP server; '
+    "without `tool`, start the server and list what it offers"
+)
+
+
+def tool_guide(names: Iterable[str]) -> str:
+    """One line per tool: name, arguments and result."""
+    lines = []
+    for name in names:
+        doc = MCP_DOC if name.startswith(MCP_PREFIX) else TOOL_DOCS.get(name, "")
+        lines.append(f"- `{name}` {doc}".rstrip())
+    return "\n".join(lines)
+
 MANDATORY_FIELDS = ("id", "objective", "deliverable", "acceptance", "allowed_tools", "out_of_scope")
+
+#: What the run keeps for itself under runs/<run-id>/. A deliverable never overwrites it.
+RESERVED_RUN_FILES = frozenset({"report.md", "plan.md", "metrics.json", "manifest.json", "registry.json"})
+RESERVED_RUN_DIRS = frozenset({"contracts", "results", "verdicts", "logs", "exec", "web"})
 
 
 class ContractError(ValueError):
@@ -73,6 +106,11 @@ class TaskContract:
                 problems.append("deliverable must live under runs/<run-id>/")
             if not self.deliverable.endswith((".json", ".md")):
                 problems.append("deliverable must be a .json or .md file")
+            parts = self.deliverable.split("/")
+            if (len(parts) == 3 and parts[2] in RESERVED_RUN_FILES) or (
+                len(parts) > 3 and parts[2] in RESERVED_RUN_DIRS
+            ):
+                problems.append("deliverable would overwrite a run file; use runs/<run-id>/artifacts/<name>")
         if not self.acceptance:
             problems.append("acceptance needs at least one checkable criterion")
         if len(self.acceptance) > 8:
@@ -228,7 +266,7 @@ def extract_question(raw: str) -> LeadQuestion | None:
         data = extract_json(raw)
     except JSONExtractionError:
         return None
-    if not isinstance(data, dict) or "units" in data:
+    if not isinstance(data, dict) or "units" in data or "reply" in data:
         return None
     question = data.get("question")
     if isinstance(question, str):
@@ -252,10 +290,23 @@ def parse_plan(raw: str, *, installed_mcp: Iterable[str] = ()) -> list[TaskContr
     Local models wrap JSON in prose or fences, so the extraction is tolerant; what
     it finds still has to pass every contract check below.
     """
+    result = parse_plan_or_reply(raw, installed_mcp=installed_mcp)
+    if isinstance(result, str):
+        raise ContractError("expected a plan, got a direct reply")
+    return result
+
+
+def parse_plan_or_reply(raw: str, *, installed_mcp: Iterable[str] = ()) -> list[TaskContract] | str:
+    """A direct reply is a separate outcome, never an empty or unvalidated plan."""
     try:
         data = extract_json(raw)
     except JSONExtractionError as exc:
         raise ContractError(f"plan is not valid JSON: {exc}") from exc
+    if isinstance(data, dict) and "reply" in data:
+        reply = data["reply"]
+        if len(data) != 1 or not isinstance(reply, str) or not reply.strip():
+            raise ContractError("a direct reply must contain only a nonempty 'reply' string")
+        return reply.strip()
     units = data.get("units") if isinstance(data, dict) else data
     if not isinstance(units, list):
         raise ContractError("plan must be a JSON object with a 'units' array")

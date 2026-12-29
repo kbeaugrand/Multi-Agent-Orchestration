@@ -47,6 +47,7 @@ def build_provider(config: Config) -> Provider:
                 "verify": config.reasoning_verifier,
                 "skill": config.reasoning_skill,
                 "classify": config.reasoning_worker,
+                "work": config.reasoning_worker,
             },
         )
     raise ProviderError(f"unknown provider: {name!r}")

@@ -24,12 +24,14 @@ from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
 from ..config import Config
 from ..contracts import (
+    KNOWN_TOOLS,
     ContractError,
     LeadQuestion,
     TaskContract,
     extract_question,
-    parse_plan,
+    parse_plan_or_reply,
     tool_catalogue,
+    tool_guide,
     validate_plan,
 )
 from ..observability import EventLog, render_report
@@ -74,22 +76,20 @@ def plan_system_prompt(installed_mcp: list[str]) -> str:
 def plan_after_question(user: str, question: LeadQuestion, answer: str | None) -> str:
     """The replan prompt: what was asked, and what the person said.
 
-    No answer is a real outcome (no console, or nobody replied in time), so the model is
-    told to plan anyway with its best interpretation rather than ask again - a question
-    must never be the reason a run stops.
+    No console or a timeout must not trigger another question or an invented task.
     """
     if answer is None:
         return (
             user
             + f"\n\nYou asked the person: {question.text}\n"
-            + "Nobody answered. Do not ask again: produce the plan now with your best "
-            + "interpretation, and say in the units' `out_of_scope` what you assumed.\n"
+            + "Nobody answered. Do not ask again. Plan only if a safe interpretation is clear; "
+            + "state assumptions in `out_of_scope`. Otherwise explain the blocker in a `reply`.\n"
         )
     return (
         user
         + f"\n\nYou asked the person: {question.text}\n"
         + f"The person answered: {answer}\n"
-        + "Produce the plan now, using that answer. Do not ask another question.\n"
+        + "Use that answer to reply directly or plan the work. Do not ask another question.\n"
     )
 
 
@@ -133,20 +133,75 @@ class Lead:
         return SessionHistory(path).context()
 
     def _modules(self) -> list[str]:
+        if not self.sandbox.exists("sample_repo", where="inputs"):
+            return []
         return [name for name in self.sandbox.listdir("sample_repo", where="inputs") if name.endswith(".py")]
 
-    def plan(self) -> list[TaskContract]:
+    def _inputs_overview(self, limit: int = 80) -> list[str]:
+        """Read-only input paths, two levels deep: what a unit could actually read."""
+        try:
+            top = list(self.sandbox.listdir(".", where="inputs"))
+        except Exception:
+            return []
+        paths: list[str] = []
+        for name in top:
+            try:
+                children = list(self.sandbox.listdir(name, where="inputs"))
+            except Exception:
+                paths.append(str(name))
+                continue
+            paths.extend(f"{name}/{child}" for child in children)
+            if not children:
+                paths.append(f"{name}/")
+        if len(paths) > limit:
+            return paths[:limit] + [f"... {len(paths) - limit} more"]
+        return paths
+
+    def _runtime_context(self, modules: list[str], installed: list[str]) -> str:
+        """What this runtime can execute, so the lead plans with real capabilities."""
+        inputs = self._inputs_overview()
+        tools = sorted(KNOWN_TOOLS - {"audit.scan", "audit.classify"}) + [f"mcp:{name}" for name in installed]
+        lines = [
+            f"Run prefix for deliverables: {self.run_dir}",
+            f"Maximum units: {self.config.max_units}; parallel workers: {self.config.max_workers}.",
+            "Read-only inputs: " + (", ".join(inputs) if inputs else "none"),
+            "",
+            "Unit kinds this runtime executes:",
+            "- generic: a model-driven worker for analysis, research over the inputs or tool results, "
+            "execution through granted tools, or synthesis. It sees only its contract, its granted tools "
+            "and the deliverables of the units in depends_on, then returns the complete deliverable. "
+            f"Deliverable {self.run_dir}/artifacts/<unit-id>.md or .json; payload carries any parameter "
+            "the objective needs. No web access unless a granted MCP tool provides it.",
+            "Worker tools:",
+            tool_guide(tools),
+        ]
+        if modules:
+            lines += [
+                "",
+                "Demo kinds, only for a requested static audit of sample_repo. Their runtime is fixed: "
+                "it writes exactly the output below and a retry cannot add anything else.",
+                '- audit: one selected module per unit, no dependencies, payload {"module":"<stem>.py"}, '
+                "deliverable <run prefix>/artifacts/findings/<stem>.json, tools inputs.read, audit.scan, "
+                "audit.classify, workspace.write. Output JSON: module, rules_checked (R001-R006), findings "
+                "(only rules that fire, each with rule, line, severity, evidence = the stripped source line, "
+                "rationale, fix) and counts per severity (blocking, major, minor).",
+                '- synthesis: merge findings from the selected audit IDs in depends_on, payload {"modules":'
+                '["<stem>.py"]} listing all selected modules, deliverable <run prefix>/artifacts/report.md, '
+                "tools workspace.read, workspace.write. Output Markdown in English: a severity totals "
+                "table, the top 3 defects, then one section per module listing each finding with its "
+                "rationale and fix.",
+            ]
+        return "\n".join(lines) + "\n"
+
+    def plan(self) -> list[TaskContract] | str:
         modules = self._modules()
         earlier = self._session_context()
+        installed = self._installed_mcp()
         user = (
             (earlier + "\n\n" if earlier else "")
             + f"Task: {self.task}\n\n"
-            f"Inputs available (read-only): {', '.join(modules)}\n"
-            f"Run prefix for deliverables: {self.run_dir}\n"
-            f"Maximum units: {self.config.max_units}\n"
-            f"Team size: up to {self.config.max_workers} units run in parallel per wave.\n"
+            + self._runtime_context(modules, installed)
         )
-        installed = self._installed_mcp()
         system = plan_system_prompt(installed)
         prompt = user
         raw = ""
@@ -156,7 +211,7 @@ class Lead:
                 system=system,
                 user=prompt,
                 model=self.config.model_lead,
-                metadata={"modules": modules, "run_prefix": self.run_dir},
+                metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
             )
             self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
             self.catalog.append(
@@ -183,10 +238,14 @@ class Lead:
             answer = self._ask_question(question)
             prompt = plan_after_question(user, question, answer)
 
+        def decision(text: str) -> list[TaskContract] | str:
+            result = parse_plan_or_reply(text, installed_mcp=installed)
+            if isinstance(result, str):
+                return result
+            return validate_plan(result, self.config.max_units, installed_mcp=installed)
+
         try:
-            plan = validate_plan(
-                parse_plan(raw, installed_mcp=installed), self.config.max_units, installed_mcp=installed
-            )
+            return decision(raw)
         except ContractError as first_error:
             # One repair round: show the rejection and ask for a corrected plan.
             self.log.emit("warn", "plan rejected, asking for a repair", error=str(first_error))
@@ -195,14 +254,14 @@ class Lead:
                 + f"\n\nYour previous plan was rejected: {first_error}\n"
                 + "`allowed_tools` may only contain these names, exactly: "
                 + tool_catalogue(self._installed_mcp())
-                + ".\nReturn a corrected plan."
+                + ".\nReturn a corrected plan or direct reply. Do not ask another question."
             )
             repair = self.provider.complete(
                 tag="plan",
                 system=system,
                 user=repair_user,
                 model=self.config.model_lead,
-                metadata={"modules": modules, "run_prefix": self.run_dir},
+                metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
             )
             self.budget.charge_tokens(repair.tokens_in, repair.tokens_out)
             self.catalog.append(
@@ -216,12 +275,7 @@ class Lead:
                 tokens_out=repair.tokens_out,
                 data={"rejected_because": str(first_error)},
             )
-            plan = validate_plan(
-                parse_plan(repair.text, installed_mcp=installed),
-                self.config.max_units,
-                installed_mcp=installed,
-            )
-        return plan
+            return decision(repair.text)
 
     # -- execution ----------------------------------------------------------
     def _child(self, module: str, *args: str) -> list[str]:
@@ -275,6 +329,10 @@ class Lead:
 
     def _write_contract(self, contract: TaskContract, attempt: int) -> str:
         payload = contract.to_dict()
+        if contract.kind == "generic" and contract.depends_on:
+            deliverables = {task.id: task.deliverable for task in self.registry.all_tasks()}
+            upstream = {dep: deliverables[dep] for dep in contract.depends_on if dep in deliverables}
+            payload["payload"] = {**payload.get("payload", {}), "upstream": upstream}
         if attempt > 1:
             history = [
                 verdict["report"]
@@ -717,6 +775,14 @@ class Lead:
         self._console_open()
         self._memory_retrieve()
         plan = self.plan()
+        if isinstance(plan, str):
+            try:
+                result = self._close("accepted", [], "", reply=plan)
+                if self.console is not None:
+                    self.console.notify({"type": "say", "text": plan, "final": True})
+                return {**result, "reply": plan}
+            finally:
+                self._console_close()
         self._progress("lead", "planned", units=len(plan))
         plan = self._attach_skill(plan)
         self._acquire_mcp()
@@ -861,18 +927,50 @@ class Lead:
         self._memory_record(status, plan)
         report = self._close(status, plan, plan_markdown)
         self._progress("lead", "done", status=status)
+        answer = self._answer(status, plan)
+        if getattr(self, "console", None) is not None:
+            self.console.notify({"type": "say", "text": answer, "final": True})
         self._console_close()
         if terminal:
             # The report and the catalog say failed; the process says so too, so a
             # caller cannot read this as a finished run.
             raise ContractError(terminal)
-        return report
+        return {**report, "answer": answer}
 
     def _fail_claimed(self, reason: str) -> None:
         """Release every task this run still holds, so nothing is left `running`."""
         for task in self.registry.all_tasks():
             if task.status in {PENDING, "running"}:
                 self.registry.finish(task.id, FAILED, error=reason)
+
+    def _answer(self, status: str, plan: list[TaskContract], limit: int = 6_000) -> str:
+        """What the person reads at the end: the accepted result, then what is missing."""
+        tasks = {task.id: task for task in self.registry.all_tasks()}
+        needed = {dep for contract in plan for dep in contract.depends_on}
+        finals = [contract for contract in plan if contract.id not in needed]
+        parts: list[str] = []
+        for contract in finals:
+            task = tasks.get(contract.id)
+            if task is None or task.status != ACCEPTED:
+                continue
+            try:
+                text = self.sandbox.read_text(contract.deliverable, where="workspace").strip()
+            except Exception as exc:
+                self.log.emit("warn", f"{contract.id}: deliverable unreadable for the answer", error=str(exc))
+                continue
+            share = max(500, limit // len(finals))
+            if len(text) > share:
+                text = text[:share] + f"\n\n[... truncated, full text in {contract.deliverable}]"
+            parts.append(f"## {contract.id}\n\n{text}" if len(finals) > 1 else text)
+        unfinished = [
+            f"- {task.id}: {task.status}" + (f" ({task.last_error})" if task.last_error else "")
+            for task in tasks.values()
+            if task.status != ACCEPTED
+        ]
+        if unfinished:
+            parts.append(f"Run {status}. Unfinished units:\n" + "\n".join(unfinished))
+        parts.append(f"Report: {self.run_dir}/report.md")
+        return "\n\n".join(parts)
 
     def _mark_blocked(self) -> None:
         statuses = {task.id: task.status for task in self.registry.all_tasks()}
@@ -916,7 +1014,9 @@ class Lead:
         if vault.names():
             self.provider = GuardedProvider(self.provider, vault)
 
-    def _close(self, status: str, plan: list[TaskContract], plan_markdown: str) -> dict[str, Any]:
+    def _close(
+        self, status: str, plan: list[TaskContract], plan_markdown: str, *, reply: str | None = None
+    ) -> dict[str, Any]:
         tasks = self.registry.all_tasks()
         verdicts = self.registry.verdicts()
         counts = self.registry.counts()
@@ -949,14 +1049,16 @@ class Lead:
         )
 
         skill: dict[str, Any] | None = None
-        if os.environ.get("ORCH_GENERATE_SKILL", "1") not in {"0", "false", "no"}:
+        # The skill writer packages and gates the audit scanner: a run without audit
+        # units has nothing it could validate, so it records no skill.
+        modules = [str(c.payload["module"]) for c in plan if c.kind == "audit" and c.payload.get("module")]
+        if modules and os.environ.get("ORCH_GENERATE_SKILL", "1") not in {"0", "false", "no"}:
             defects = [
                 defect["detail"]
                 for verdict in verdicts
                 for defect in verdict["report"].get("defects", [])
                 if defect.get("detail")
             ]
-            modules = [str(c.payload["module"]) for c in plan if c.kind == "audit" and c.payload.get("module")]
             try:
                 skill = skill_writer.generate(
                     sandbox=self.sandbox,
@@ -1015,7 +1117,7 @@ class Lead:
             }
             for t in tasks
         ]
-        report = render_report(
+        report = reply or render_report(
             run_id=self.config.run_id,
             task=self.task,
             status=status,

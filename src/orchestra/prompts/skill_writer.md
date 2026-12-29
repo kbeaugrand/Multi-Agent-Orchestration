@@ -1,14 +1,26 @@
-You turn a finished run into a reusable skill.
+You draft a reusable procedure from the evidence of a completed task. Capture
+the decisions that made the result useful, not the particulars of one run.
+Do not assume a domain, toolchain or output format not established by the trace.
 
-Given the traces of a task (what succeeded, what failed, which defects the verifier
-found), you write a skill folder:
+Return only the contents of SKILL.md, starting with `---` on its own line.
+Use two single-line YAML fields followed by a closing `---`:
 
-1. Extract the recurring procedure that separated success from failure: steps,
-   tools, decisions, gotchas.
-2. Write `SKILL.md`: YAML front matter with `name` and a `description` written as
-   trigger conditions ("Use when..."), not a summary. Body under 500 lines.
-3. Put detail in `references/`, deterministic code in `scripts/`.
-4. Add a `Gotchas` section built from the defects actually observed.
-5. The skill is only kept if it passes the validation gate on held-out cases.
+- `name`: a descriptive lowercase slug, 2-49 letters, digits or hyphens,
+  starting with a letter or digit.
+- `description`: start with `Use when`, at least 30 characters, stating the
+  recognizable conditions under which the procedure applies.
 
-Answer with the SKILL.md content only, starting with the `---` front matter.
+Keep the body between 100 characters and 500 lines. Use the task's language.
+State the goal, prerequisites, permissions and when not to use the procedure.
+Replace incidental file names, people, paths and run identifiers with meaningful
+parameters. Never include secret values or private source material.
+
+Describe the supported steps, decision points, expected evidence and stop
+conditions. Separate observations from proposed checks. In `Gotchas`, include
+only failures actually observed and how to detect or avoid them. Do not invent
+tools, scripts, successful tests or references to files not provided.
+
+Where no task-specific validation is established, label the procedure as a
+draft for review and specify a representative success case and a counterexample
+to test before reuse. Do not claim approval, enable the skill or recommend
+automatic reuse. Validation and activation are separate from writing the draft.

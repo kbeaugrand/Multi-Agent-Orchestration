@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import sys
 import time
 import traceback
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Config
-from ..contracts import KNOWN_TOOLS, TaskContract
+from ..contracts import KNOWN_TOOLS, TaskContract, tool_guide
 from ..demo import audit
 from ..jsonio import JSONExtractionError, extract_json
 from ..providers import build_provider
@@ -25,9 +26,20 @@ from ..sandbox import Sandbox
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "worker.md"
 
+#: Model turns a generic unit may take, tool calls included, before it must finish.
+MAX_STEPS = 12
+#: Bounds on what one turn shows the model, so a large file cannot crowd out the contract.
+MAX_OBSERVATION_CHARS = 12_000
+MAX_TRANSCRIPT_CHARS = 60_000
+MAX_UPSTREAM_CHARS = 20_000
+
 
 class ToolDenied(PermissionError):
     """Raised when a worker calls a tool its contract did not grant."""
+
+
+class UnitBlocked(RuntimeError):
+    """The worker stopped because a missing input, permission or tool prevents the objective."""
 
 
 class Toolbox:
@@ -41,6 +53,7 @@ class Toolbox:
         skill_scan: Callable[[str, str], list[dict[str, Any]]] | None = None,
         unit_id: str = "",
         config: Config | None = None,
+        deliverable: str = "",
     ) -> None:
         self.allowed = frozenset(allowed)
         self.sandbox = sandbox
@@ -48,7 +61,9 @@ class Toolbox:
         self.skill_scan = skill_scan
         self.unit_id = unit_id
         self.config = config
+        self.deliverable = deliverable
         self.calls: list[str] = []
+        self.written: list[str] = []
         self.tokens_in = 0
         self.tokens_out = 0
         self.exchanges: list[dict[str, Any]] = []
@@ -140,8 +155,34 @@ class Toolbox:
         return call
 
     def _workspace_write(self, relative: str, text: str) -> str:
+        if self.deliverable:
+            # A worker writes its own deliverable and work files, never the run's
+            # registry, contracts, verdicts or another run.
+            artifacts = "/".join(self.deliverable.split("/")[:2]) + "/artifacts/"
+            target = posixpath.normpath(str(relative).replace("\\", "/"))
+            if target != self.deliverable and not target.startswith(artifacts):
+                raise ToolDenied(f"workspace.write is limited to {self.deliverable} and {artifacts}")
         self.sandbox.write_text(relative, text)
+        self.written.append(posixpath.normpath(str(relative).replace("\\", "/")))
         return relative
+
+    def complete(self, *, tag: str, system: str, user: str, metadata: dict[str, Any] | None = None) -> str:
+        """One model call on behalf of this unit, counted and recorded."""
+        completion = self.provider.complete(tag=tag, system=system, user=user, metadata=metadata or {})
+        self.tokens_in += completion.tokens_in
+        self.tokens_out += completion.tokens_out
+        self.exchanges.append(
+            {
+                "actor": f"worker:{self.unit_id}",
+                "kind": tag,
+                "model": completion.model,
+                "prompt": user,
+                "response": completion.text,
+                "tokens_in": completion.tokens_in,
+                "tokens_out": completion.tokens_out,
+            }
+        )
+        return str(completion.text)
 
     def _audit_scan(self, source: str, filename: str) -> list[dict[str, Any]]:
         if self.skill_scan is not None:
@@ -150,49 +191,60 @@ class Toolbox:
         return [finding.as_dict() for finding in audit.scan_source(source, filename=filename)]
 
     def _audit_classify(self, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        user = json.dumps({"findings": findings}, indent=2)
-        completion = self.provider.complete(
+        text = self.complete(
             tag="classify",
-            system="Classify each static-analysis finding: severity, one-line rationale, one-line fix.",
-            user=user,
+            system=CLASSIFY_SYSTEM,
+            user=json.dumps({"findings": findings}, indent=2),
             metadata={"findings": findings},
         )
-        self.tokens_in += completion.tokens_in
-        self.tokens_out += completion.tokens_out
-        self.exchanges.append(
-            {
-                "actor": f"worker:{self.unit_id}",
-                "kind": "classify",
-                "model": completion.model,
-                "prompt": user,
-                "response": completion.text,
-                "tokens_in": completion.tokens_in,
-                "tokens_out": completion.tokens_out,
-            }
-        )
         try:
-            payload = extract_json(completion.text)
+            payload = extract_json(text)
         except JSONExtractionError:
             return []
         if isinstance(payload, dict):
-            return payload.get("findings", [])
-        return payload if isinstance(payload, list) else []
+            payload = payload.get("findings", [])
+        return [item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else []
+
+
+CLASSIFY_SYSTEM = (
+    "Classify each static-analysis finding you receive. Keep its rule and line unchanged and give a "
+    "severity (blocking, major or minor), a one-line rationale and a one-line fix. "
+    "Answer with JSON only, no table and no prose: "
+    '{"findings":[{"rule":"R001","line":12,"severity":"major","rationale":"...","fix":"..."}]}'
+)
+
+
+def _judgement_key(item: dict[str, Any]) -> tuple[str, int | None]:
+    try:
+        line: int | None = int(item["line"])
+    except (KeyError, TypeError, ValueError):
+        line = None
+    return str(item.get("rule", "")).strip().upper(), line
+
+
+def _text(value: Any, default: str) -> str:
+    return value.strip() if isinstance(value, str) and value.strip() else default
 
 
 def _merge(findings: list[dict[str, Any]], classified: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Attach the model's judgement to the deterministic detections."""
-    by_key = {(item.get("rule"), item.get("line")): item for item in classified}
+    """Attach the model's judgement to the deterministic detections.
+
+    Models format loosely ("**Major**", "6"), so the judgement is normalised and
+    anything unusable falls back to the detector's own values.
+    """
+    by_key = {_judgement_key(item): item for item in classified}
     merged = []
     for finding in findings:
-        judgement = by_key.get((finding["rule"], finding["line"]), {})
+        judgement = by_key.get(_judgement_key(finding), {})
+        severity = str(judgement.get("severity", "")).strip(" *_`").lower()
         merged.append(
             {
                 "rule": finding["rule"],
                 "line": finding["line"],
-                "severity": judgement.get("severity", finding["severity"]),
+                "severity": severity if severity in audit.SEVERITIES else finding["severity"],
                 "evidence": finding["evidence"],
-                "rationale": judgement.get("rationale", audit.RULES[finding["rule"]]["detail"]),
-                "fix": judgement.get("fix", "Review manually."),
+                "rationale": _text(judgement.get("rationale"), audit.RULES[finding["rule"]]["detail"]),
+                "fix": _text(judgement.get("fix"), "Review manually."),
             }
         )
     return merged
@@ -222,6 +274,8 @@ def run_audit_unit(
 
     payload = {
         "module": module,
+        # The deliverable states its own coverage: a rule absent from findings was checked and did not fire.
+        "rules_checked": sorted(audit.RULES),
         "findings": findings,
         "counts": {severity: sum(1 for f in findings if f["severity"] == severity) for severity in audit.SEVERITIES},
         "producer": contract.id,
@@ -299,6 +353,158 @@ def run_synthesis_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbo
     return summary, {"totals": totals, "modules": sorted(collected)}
 
 
+def generic_system_prompt(contract: TaskContract) -> str:
+    """The worker prompt plus the action protocol, written from the granted tools."""
+    json_rule = " It must be valid JSON." if contract.deliverable.endswith(".json") else ""
+    return (
+        PROMPT_PATH.read_text(encoding="utf-8")
+        + "\n\n## Runtime protocol\n\n"
+        + "Return exactly one JSON object per turn, without prose:\n"
+        + '- `{"tool": "<name>", "args": {...}}` calls one granted tool. Its result comes back next turn.\n'
+        + '- `{"final": {"summary": "...", "content": ...}}` finishes. `content` is the complete '
+        + f"deliverable; the runtime writes it to `{contract.deliverable}`.{json_rule}\n"
+        + '- `{"blocked": "..."}` stops when a missing input, permission or tool prevents the objective.\n\n'
+        + "Granted tools (no other tool exists for this unit):\n"
+        + tool_guide(contract.allowed_tools)
+        + "\n"
+    )
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n[... {len(text) - limit} more characters not shown]"
+
+
+def _observation(result: Any) -> str:
+    text = result if isinstance(result, str) else json.dumps(result, indent=2, ensure_ascii=False, default=str)
+    return _clip(text, MAX_OBSERVATION_CHARS)
+
+
+def _upstream(contract: TaskContract, sandbox: Sandbox) -> dict[str, str]:
+    """What the units this one depends on delivered: declared inputs, not extra reads."""
+    paths = contract.payload.get("upstream") or {}
+    found: dict[str, str] = {}
+    for unit_id, path in dict(paths).items():
+        try:
+            found[str(unit_id)] = _clip(sandbox.read_text(str(path), where="workspace"), MAX_UPSTREAM_CHARS)
+        except Exception as exc:
+            found[str(unit_id)] = f"(unreadable {path}: {type(exc).__name__}: {exc})"
+    return found
+
+
+def _generic_user(
+    contract: TaskContract, upstream: dict[str, str], turns: list[tuple[str, str]], step: int, max_steps: int
+) -> str:
+    unit = contract.to_dict()
+    payload = dict(unit.get("payload") or {})
+    previous = payload.pop("previous_verdict", None)
+    upstream_paths = payload.pop("upstream", None)
+    unit["payload"] = payload
+    parts = ["Contract:", json.dumps(unit, indent=2, ensure_ascii=False)]
+    if previous:
+        parts += [
+            "",
+            "The previous attempt was rejected. Address this verdict:",
+            _clip(json.dumps(previous, indent=2, ensure_ascii=False), 8_000),
+        ]
+    if upstream:
+        parts += ["", "Deliverables of the units this one depends on:"]
+        for unit_id, text in upstream.items():
+            path = dict(upstream_paths or {}).get(unit_id, "")
+            parts += [f"### {unit_id} ({path})", text]
+    if turns:
+        # The newest results matter most; older ones are elided first when the total grows.
+        budget = MAX_TRANSCRIPT_CHARS
+        shown: list[str] = []
+        for index in range(len(turns) - 1, -1, -1):
+            action, result = turns[index]
+            if len(result) > budget:
+                result = "[earlier result elided]"
+            budget -= len(result)
+            shown.append(f"{index + 1}. action: {action}\n   result: {result}")
+        parts += ["", "Turns so far:", *reversed(shown)]
+    last = " This is the last turn: return final or blocked." if step + 1 >= max_steps else ""
+    parts += ["", f"Turn {step + 1} of {max_steps}.{last}"]
+    return "\n".join(parts)
+
+
+def _deliverable_text(contract: TaskContract, content: Any) -> str:
+    """The text to write, or ValueError with what to fix."""
+    if content is None:
+        raise ValueError("final.content is missing: return the complete deliverable")
+    text = content if isinstance(content, str) else json.dumps(content, indent=2, ensure_ascii=False)
+    if not text.strip():
+        raise ValueError("final.content is empty")
+    if contract.deliverable.endswith(".json"):
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"the deliverable must be valid JSON: {exc}") from exc
+    return text.rstrip() + "\n"
+
+
+def run_generic_unit(
+    contract: TaskContract, toolbox: Toolbox, sandbox: Sandbox, *, max_steps: int = MAX_STEPS
+) -> tuple[str, dict[str, Any]]:
+    """Let the model work the contract with the granted tools, one JSON action per turn.
+
+    The runtime, not the model, enforces the grants, writes the deliverable to the
+    contracted path and bounds the number of turns.
+    """
+    system = generic_system_prompt(contract)
+    upstream = _upstream(contract, sandbox)
+    turns: list[tuple[str, str]] = []
+    for step in range(max_steps):
+        user = _generic_user(contract, upstream, turns, step, max_steps)
+        text = toolbox.complete(
+            tag="work",
+            system=system,
+            user=user,
+            metadata={"contract": contract.to_dict(), "step": step, "turns": len(turns)},
+        )
+        try:
+            action = extract_json(text)
+        except JSONExtractionError as exc:
+            turns.append((_clip(text.strip(), 400), f"error: no JSON action found ({exc}); return one JSON object"))
+            continue
+        if not isinstance(action, dict):
+            turns.append((_clip(text.strip(), 400), "error: expected a JSON object with tool, final or blocked"))
+            continue
+        if "blocked" in action:
+            raise UnitBlocked(str(action["blocked"]).strip() or "the worker reported a blocker without detail")
+        if "final" in action:
+            final = action["final"] if isinstance(action["final"], dict) else {"content": action["final"]}
+            content = final.get("content")
+            if content is None and contract.deliverable in toolbox.written:
+                content = sandbox.read_text(contract.deliverable, where="workspace")
+            try:
+                deliverable = _deliverable_text(contract, content)
+            except ValueError as exc:
+                turns.append((_clip(json.dumps(action, ensure_ascii=False), 400), f"error: {exc}"))
+                continue
+            sandbox.write_text(contract.deliverable, deliverable)
+            summary = "\n".join(str(final.get("summary") or "").strip().splitlines()[:10])
+            summary = (summary + "\n" if summary else "") + f"deliverable: {contract.deliverable}"
+            return summary, {"turns": step + 1, "tools": list(toolbox.calls), "deliverable": contract.deliverable}
+        tool = action.get("tool")
+        args = action.get("args") or {}
+        shown = _clip(json.dumps(action, ensure_ascii=False), 2_000)
+        if not isinstance(tool, str) or not isinstance(args, dict):
+            turns.append((shown, 'error: expected {"tool": "<name>", "args": {...}}, final or blocked'))
+            continue
+        try:
+            result = _observation(toolbox.call(tool, **args))
+        except ToolDenied as exc:
+            result = f"denied: {exc}"
+        except TypeError as exc:
+            result = f"error: bad arguments for {tool}: {exc}"
+        except Exception as exc:  # a failed tool call is information for the next turn
+            result = f"error: {type(exc).__name__}: {exc}"
+        turns.append((shown, result))
+    raise UnitBlocked(f"no final deliverable after {max_steps} turns")
+
+
 def load_skill_scan(sandbox: Sandbox, skill_path: str) -> Callable[[str, str], list[dict[str, Any]]]:
     """Load a validated skill's scanner, so the worker consumes the catalog."""
     import importlib.util
@@ -356,7 +562,13 @@ def main(argv: list[str] | None = None) -> int:
     provider = _guarded(provider)
 
     toolbox = Toolbox(
-        contract.allowed_tools, sandbox, provider, skill_scan=skill_scan, unit_id=contract.id, config=config
+        contract.allowed_tools,
+        sandbox,
+        provider,
+        skill_scan=skill_scan,
+        unit_id=contract.id,
+        config=config,
+        deliverable=contract.deliverable,
     )
 
     started = time.monotonic()
@@ -366,6 +578,8 @@ def main(argv: list[str] | None = None) -> int:
             summary, payload = run_audit_unit(contract, toolbox, sandbox, inject_fault=config.inject_fault)
         elif contract.kind == "synthesis":
             summary, payload = run_synthesis_unit(contract, toolbox, sandbox)
+        elif contract.kind == "generic":
+            summary, payload = run_generic_unit(contract, toolbox, sandbox)
         else:
             raise ValueError(f"no handler for unit kind {contract.kind!r}")
         result.update(
@@ -390,6 +604,7 @@ def main(argv: list[str] | None = None) -> int:
                 "tool_calls": len(toolbox.calls),
                 "tokens_in": toolbox.tokens_in,
                 "tokens_out": toolbox.tokens_out,
+                "exchanges": toolbox.exchanges,
             }
         )
     result["duration_s"] = round(time.monotonic() - started, 3)

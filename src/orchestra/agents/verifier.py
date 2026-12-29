@@ -56,14 +56,26 @@ def deterministic_check(contract: TaskContract, deliverable_text: str, sandbox: 
                 findings_by_module[module] = {"findings": []}
         return audit.verify_report(deliverable_text, findings_by_module)
 
+    # Any other unit: only what holds for every deliverable is checked here; the
+    # acceptance criteria are judged by the model against the text.
+    defects: list[dict[str, str]] = []
+    if not deliverable_text.strip():
+        defects.append({"severity": "blocking", "detail": "the deliverable is empty", "fix": "write the deliverable"})
+    elif contract.deliverable.endswith(".json"):
+        try:
+            json.loads(deliverable_text)
+        except json.JSONDecodeError as exc:
+            defects.append(
+                {"severity": "blocking", "detail": f"deliverable is not JSON: {exc}", "fix": "write valid JSON"}
+            )
     return {
-        "passed": True,
-        "total": 0,
-        "passed_count": 0,
+        "passed": not defects,
+        "total": 1,
+        "passed_count": 0 if defects else 1,
         "missing": [],
         "extra": [],
         "bad_evidence": [],
-        "defects": [],
+        "defects": defects,
     }
 
 
