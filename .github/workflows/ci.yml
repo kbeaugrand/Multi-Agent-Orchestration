@@ -121,10 +121,14 @@ jobs:
           # readonly database". Copying the database and its sidecars is honest and simple.
           workdir = Path(tempfile.mkdtemp())
           for source in glob.glob("workspace/runs/*/registry.sqlite*"):
-              shutil.copy2(source, workdir / Path(source).name)
+              # One directory per run: the file is always called registry.sqlite, so a
+              # flat copy would keep only the last run and silently lose the others.
+              target = workdir / Path(source).parent.name
+              target.mkdir(exist_ok=True)
+              shutil.copy2(source, target / Path(source).name)
 
           rows = []
-          for path in glob.glob(str(workdir / "*.sqlite")):
+          for path in glob.glob(str(workdir / "*" / "*.sqlite")):
               db = sqlite3.connect(path)
               rows += [json.loads(row[0]) for row in db.execute(
                   "SELECT payload FROM events WHERE kind='web_step'")]
