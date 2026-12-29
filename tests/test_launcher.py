@@ -84,7 +84,8 @@ class LauncherTest(unittest.TestCase):
         self.assertNotIn("--privileged", joined)
         self.assertNotIn("/var/run/docker.sock", joined)
         image_at = args.index("python:3.12-slim")
-        self.assertEqual(args[image_at + 1 : image_at + 3], ["python", "-I"])
+        self.assertEqual(args[args.index("--entrypoint") + 1], "python")
+        self.assertEqual(args[image_at + 1 : image_at + 3], ["-I", "-S"])
         self.assertIn(f"{self.unit}:/unit:rw", joined)
 
     def test_the_store_is_never_mounted(self) -> None:

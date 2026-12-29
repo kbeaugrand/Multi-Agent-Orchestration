@@ -136,13 +136,17 @@ def docker_args(
         "/unit",
         "--tmpfs",
         TMPFS,  # noexec, nosuid, bounded: a scratch space, not a hiding place
+        # The image's own entrypoint would swallow the command, so the first argv
+        # element becomes the entrypoint and the rest its arguments.
+        "--entrypoint",
+        request.argv[0],
         "-v",
         f"{bind_source}:/unit:rw",
     ]
     for key, value in sorted(request.env.items()):
         args += ["--env", f"{key}={value}"]
     args.append(request.image)
-    args += request.argv
+    args += request.argv[1:]
     return args
 
 
