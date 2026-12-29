@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from orchestra import console_link
-from orchestra.cli import _cmd_chat
+from orchestra.cli import _cmd_chat, _cmd_session
 from orchestra.console_link import ConsoleServer, discover, probe
 
 
@@ -142,9 +142,104 @@ class ChatCommandTest(unittest.TestCase):
         self.assertTrue(path.exists())
 
 
+class SessionCommandTest(unittest.TestCase):
+    """`orchestra session` starts a run and attaches to it in one process."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        (self.workspace / "data").mkdir()
+        self.env = mock.patch.dict(
+            os.environ,
+            {
+                "ORCH_WORKSPACE": str(self.workspace),
+                "ORCH_INPUTS": str(self.workspace / "data"),
+                "ORCH_PROVIDER": "mock",
+            },
+        )
+        self.env.start()
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        self._tmp.cleanup()
+
+    def test_it_starts_the_run_attaches_and_stops_it_on_detach(self) -> None:
+        client = mock.MagicMock()
+        client.connect.return_value = client
+        with mock.patch.object(console_link, "probe", return_value=True), mock.patch.object(
+            console_link, "ConsoleClient", return_value=client
+        ), mock.patch("orchestra.cli._talk", return_value=0) as talk:
+            code = _cmd_session(_session_args(command="sleep 30"))
+        self.assertEqual(code, 0)
+        talk.assert_called_once()
+
+    def test_a_run_that_dies_early_is_reported_with_its_output(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err), mock.patch.object(console_link, "probe", return_value=False):
+            code = _cmd_session(
+                _session_args(command='python3 -c "print(chr(98)+chr(111)+chr(111)+chr(109)); raise SystemExit(3)"')
+            )
+        self.assertEqual(code, 1)
+        printed = err.getvalue()
+        self.assertIn("exited (3)", printed)
+        self.assertIn("boom", printed)
+
+    def test_a_console_that_never_appears_times_out(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err), mock.patch.object(console_link, "probe", return_value=False):
+            code = _cmd_session(_session_args(command="sleep 30", wait=0.5))
+        self.assertEqual(code, 1)
+        self.assertIn("no console after 0.5s", err.getvalue())
+
+    def test_start_reuses_a_live_session_instead_of_starting_anything(self) -> None:
+        path = self.workspace / "runs" / "run-live" / "console.sock"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"")
+        fake = mock.MagicMock()
+        fake.connect.return_value = fake
+        fake.receive.return_value = None
+        with mock.patch.object(console_link, "probe", return_value=True), mock.patch.object(
+            console_link, "ConsoleClient", return_value=fake
+        ), mock.patch("orchestra.cli._compose") as compose:
+            code = _cmd_chat(_args(start=True))
+        self.assertEqual(code, 0)
+        compose.assert_not_called()
+
+    def test_start_brings_up_the_stack_and_runs_the_session_in_a_container(self) -> None:
+        with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
+            "orchestra.cli._compose", return_value=0
+        ) as compose, mock.patch("subprocess.call", return_value=0) as call:
+            code = _cmd_chat(_args(start=True))
+        self.assertEqual(code, 0)
+        compose.assert_called_once_with(["up", "-d", "trigger", "scheduler", "console"])
+        self.assertEqual(call.call_args.args[0][:6], ["docker", "compose", "run", "--rm", "-it", "orchestra"])
+
+    def test_start_local_runs_the_session_on_the_host(self) -> None:
+        with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
+            "orchestra.cli._cmd_session", return_value=0
+        ) as session, mock.patch("orchestra.cli._compose") as compose:
+            code = _cmd_chat(_args(start=True, local=True))
+        self.assertEqual(code, 0)
+        session.assert_called_once()
+        compose.assert_not_called()
+
+
+def _session_args(**kwargs: object) -> object:
+    defaults: dict[str, object] = {"run": "", "command": "", "wait": 30.0}
+    defaults.update(kwargs)
+    return type("Args", (), defaults)()
+
+
 def _args(**kwargs: object) -> object:
     list_only = bool(kwargs.pop("list_only", False))
-    defaults: dict[str, object] = {"run": "", "socket": "", "list": list_only}
+    defaults: dict[str, object] = {
+        "run": "",
+        "socket": "",
+        "list": list_only,
+        "start": False,
+        "local": False,
+        "wait": 30.0,
+    }
     defaults.update(kwargs)
     return type("Args", (), defaults)()
 

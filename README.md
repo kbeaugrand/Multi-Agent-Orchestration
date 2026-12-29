@@ -156,8 +156,20 @@ orchestra chat --run <id>   # the explicit form, same as `orchestra assistant --
 A run has to have been started with `ORCH_CONSOLE=1` for its console socket to exist.
 `chat` looks under `workspace/runs/<id>/console.sock`, newest first, and connects
 before believing a socket file: a dead run leaves the file behind, so presence proves
-nothing. Nothing is started for you yet - `make docker-up` for the stack, or
-`ORCH_CONSOLE=1 python -m orchestra run` for a run - and that is the next slice.
+nothing.
+
+`orchestra chat --start` is the one command that does the rest: it brings the stack up
+(`docker compose up -d trigger scheduler console`), then runs the orchestrator and the
+conversation **in one container** (`orchestra session`), so the console socket is a
+local file and never has to cross a bind mount - which is what makes it work on Docker
+Desktop as well as Linux. `--local` runs `orchestra session` on the host instead, for
+someone without Docker:
+
+```sh
+orchestra chat --start           # stack + run + conversation, no ids to manage
+orchestra chat --start --local   # same, without Docker
+orchestra session                # start a run and talk to it, in this process
+```
 
 Re-consumption is real, not decorative: a session looks for a skill whose gate
 passed, records `skill_reused`, passes its path into every audit contract, and the
