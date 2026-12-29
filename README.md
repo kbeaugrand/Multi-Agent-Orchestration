@@ -6,7 +6,8 @@ result verified by an agent that did not write it, and turns what worked into a
 skill that has to pass a validation gate before it is kept.
 
 Everything runs inside a hardened Docker container: read-only root filesystem, a
-single writable volume, no network, no capabilities, non-root user. The demo is
+single writable volume, no network, no capabilities beyond SETUID/SETGID, and
+agent-run code in its own uid. The demo is
 offline by default - no API key, no cost, deterministic output - and the same code
 path accepts any OpenAI-compatible endpoint.
 

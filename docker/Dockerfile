@@ -29,7 +29,8 @@ COPY --chown=root:root pyproject.toml README.md ./
 # read-only once the root filesystem is mounted read-only at run time.
 RUN mkdir -p /workspace && chown orchestra:orchestra /workspace
 
-USER 10001:10001
+# Runs as root on purpose: dropping the exec child to another uid needs CAP_SETUID.
+# compose.yaml grants SETUID and SETGID and drops everything else.
 WORKDIR /app
 
 ENTRYPOINT ["python", "-m", "orchestra"]

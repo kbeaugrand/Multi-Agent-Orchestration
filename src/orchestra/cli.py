@@ -28,8 +28,28 @@ def _cmd_run(args: argparse.Namespace) -> int:
     config = Config.from_env()
     lead = Lead(config, args.task or DEMO_TASK)
     result = lead.execute()
+    _hand_back_artifacts(config)
     print(json.dumps(result, indent=2))
     return 0 if result["status"] == "accepted" else 1
+
+
+def _hand_back_artifacts(config: Config) -> None:
+    """Give the run directory back to the host user when we ran as root.
+
+    The orchestrator writes as root because it must hold CAP_SETUID; without this
+    the artifacts would land root-owned in the user's checkout.
+    """
+    owner = os.environ.get("ORCH_UID", "").strip()
+    if os.geteuid() != 0 or not owner.isdigit():
+        return
+    uid = int(owner)
+    gid = int(os.environ.get("ORCH_GID", owner) or uid)
+    root = config.workspace / "runs" / config.run_id
+    for path in [root, *root.rglob("*")]:
+        try:
+            os.chown(path, uid, gid)
+        except OSError:
+            continue
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -115,9 +135,24 @@ def _cmd_isolation(args: argparse.Namespace) -> int:
                 ok = _check("no network egress", False, "an outbound connection succeeded") and ok
         except OSError:
             ok = _check("no network egress", True, "outbound connection refused")
-        ok = _check("non-root uid", os.geteuid() != 0, f"uid={os.geteuid()}") and ok
+        # The orchestrator is root by design (it must be, to drop the exec child to
+        # another uid), so the assertion is on the capability set, not the uid.
+        effective = 0
+        for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+            if line.startswith("CapEff:"):
+                effective = int(line.split()[1], 16)
+                break
+        allowed = (1 << 1) | (1 << 6) | (1 << 7)  # CAP_DAC_OVERRIDE, CAP_SETGID, CAP_SETUID
+        ok = _check(
+            "root keeps only DAC_OVERRIDE, SETUID and SETGID",
+            effective & ~allowed == 0 and effective != 0,
+            f"CapEff={effective:#x}, allowed={allowed:#x}",
+        ) and ok
     else:
         print("SKIP  container-only checks (root filesystem, network, uid): not inside a container")
+
+    if in_container or args.container:
+        ok = _assert_the_store_resists_agent_code(config) and ok
 
     rules = audit.RULES
     ok = _check("rules loaded", len(rules) == 6, f"{len(rules)} rules") and ok
@@ -141,6 +176,82 @@ def _cmd_exec(args: argparse.Namespace) -> int:
         registry.close()
     print(json.dumps(result.as_dict(), indent=2, ensure_ascii=False))
     return 0 if result.exit_code == 0 and not result.timed_out else 1
+
+
+ATTACK = """
+import os, sqlite3, pathlib
+ws = pathlib.Path(__WS__)
+cat = ws / "catalog.sqlite"
+reg = ws / "runs" / "run-isolation" / "registry.sqlite"
+out = {"uid": os.getuid()}
+try:
+    cat.unlink(); out["catalog_unlink"] = "DELETED"
+except Exception as exc:
+    out["catalog_unlink"] = type(exc).__name__
+try:
+    reg.write_bytes(b"x"); out["registry_write"] = "WRITTEN"
+except Exception as exc:
+    out["registry_write"] = type(exc).__name__
+try:
+    sqlite3.connect(cat).execute("DELETE FROM exchanges"); out["catalog_sql"] = "OPENED"
+except Exception as exc:
+    out["catalog_sql"] = type(exc).__name__
+print(out)
+"""
+
+
+def _assert_the_store_resists_agent_code(config: Config) -> bool:
+    """Run the attack for real: agent-run code must not touch the store."""
+    import ast
+
+    from .catalog import open_catalog
+    from .execution import run_python
+    from .registry import Registry
+
+    run_dir = config.workspace / "runs" / "run-isolation"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    catalog = open_catalog(config.workspace)
+    registry = Registry(run_dir / "registry.sqlite", "run-isolation")
+    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    ok = True
+    try:
+        catalog.append(session_id="run-isolation", actor="lead", kind="note", prompt="p", response="r")
+        script = ATTACK.replace("__WS__", repr(str(config.workspace)))
+        result = run_python(config, sandbox, None, "attacker", script, run_id="run-isolation")
+        try:
+            report = ast.literal_eval(result.stdout.strip().splitlines()[-1])
+        except (ValueError, SyntaxError, IndexError):
+            report = {}
+        if os.geteuid() == 0:
+            ok = _check(
+                "agent code runs under another uid",
+                report.get("uid") not in (None, 0, os.geteuid()),
+                f"child uid={report.get('uid')} orchestrator uid={os.geteuid()}",
+            ) and ok
+        else:
+            print("SKIP  agent uid separation: the orchestrator is not root here")
+        ok = _check(
+            "agent code cannot delete the catalog",
+            report.get("catalog_unlink") in {"PermissionError", "FileNotFoundError", "IsADirectoryError"},
+            str(report.get("catalog_unlink")),
+        ) and ok
+        ok = _check(
+            "agent code cannot write the registry",
+            report.get("registry_write") in {"PermissionError", "FileNotFoundError"},
+            str(report.get("registry_write")),
+        ) and ok
+        ok = _check(
+            "agent code cannot open the catalog for writing",
+            report.get("catalog_sql") in {"PermissionError", "OperationalError", "sqlite3.OperationalError"},
+            str(report.get("catalog_sql")),
+        ) and ok
+        status = catalog.verify()
+        detail = f"{status.rows} rows, {status.reason or 'intact'}"
+        ok = _check("the catalog still verifies", status.intact, detail) and ok
+    finally:
+        registry.close()
+        catalog.close()
+    return ok
 
 
 def _cmd_catalog(args: argparse.Namespace) -> int:
