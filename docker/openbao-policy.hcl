@@ -8,6 +8,12 @@ path "secret/data/ORCH_*" {
   capabilities = ["read"]
 }
 
+# `vault ls` lists the names under the mount, which is a LIST on the directory. It
+# returns names only, never a value, so it stays inside "read what this app needs".
+path "secret/metadata/" {
+  capabilities = ["list"]
+}
+
 path "secret/metadata/ORCH_*" {
   capabilities = ["read", "list"]
 }
