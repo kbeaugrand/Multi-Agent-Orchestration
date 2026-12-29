@@ -38,7 +38,7 @@ def _unit(tools: list[str]) -> dict[str, object]:
 
 class InstalledNamesTest(unittest.TestCase):
     def test_bare_names_are_what_validation_takes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             (Path(tmp) / "sqlite-readonly.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
             self.assertEqual(installed_names(Path(tmp)), ["sqlite-readonly"])
             self.assertEqual(tool_names(Path(tmp)), ["mcp:sqlite-readonly"])
@@ -75,7 +75,9 @@ class ParsingKeepsTheGrantTest(unittest.TestCase):
 
 class TheGrantSurvivesTheRunTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        # Windows keeps a handle on a SQLite file the run opened: the cleanup must not
+        # turn a passing test into a failure.
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = Path(self._tmp.name)
         self.workspace = root / "workspace"
         self.workspace.mkdir()
@@ -125,7 +127,7 @@ class TheGrantSurvivesTheRunTest(unittest.TestCase):
 
 class FailureIsTerminalTest(unittest.TestCase):
     def test_a_claimed_task_is_released_when_the_run_cannot_continue(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             registry = Registry(Path(tmp) / "registry.sqlite", "r1")
             try:
                 contract = TaskContract.from_dict(_unit(["inputs.read"]))
