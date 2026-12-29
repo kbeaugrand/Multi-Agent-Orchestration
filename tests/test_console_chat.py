@@ -17,8 +17,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from orchestra import console_link
-from orchestra.cli import DEMO_TASK, _cmd_chat, _cmd_demo, _cmd_run, _cmd_session
+from orchestra import cli, console_link
+from orchestra.cli import (
+    DEMO_TASK,
+    _cmd_chat,
+    _cmd_demo,
+    _cmd_run,
+    _cmd_session,
+    _hand_back_artifacts,
+)
 from orchestra.console_link import ConsoleServer, _lines, discover, probe
 
 
@@ -333,6 +340,16 @@ class DemoAndRequestTest(unittest.TestCase):
             code = _cmd_run(type("Args", (), {"task": None})())
         self.assertEqual(code, 0)
         self.assertEqual(lead.call_args.args[1], "summarise the sample repo")
+
+    def test_handing_back_artifacts_does_nothing_where_there_is_no_uid(self) -> None:
+        # `os.geteuid` does not exist on Windows, and neither does the ownership this
+        # fixes up. A run there must not die in the epilogue.
+        config = mock.Mock()
+        with mock.patch.object(cli.os, "geteuid", create=True) as geteuid, mock.patch.dict(
+            os.environ, {"ORCH_UID": ""}
+        ):
+            _hand_back_artifacts(config)
+        geteuid.assert_not_called()
 
     def test_demo_is_its_own_command(self) -> None:
         with mock.patch("orchestra.cli._cmd_run", return_value=0) as run:

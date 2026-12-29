@@ -72,7 +72,8 @@ def _hand_back_artifacts(config: Config) -> None:
     the artifacts would land root-owned in the user's checkout.
     """
     owner = os.environ.get("ORCH_UID", "").strip()
-    if os.geteuid() != 0 or not owner.isdigit():
+    # Windows has no geteuid and no Unix ownership to hand back; the guard is the point.
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not owner.isdigit():
         return
     uid = int(owner)
     gid = int(os.environ.get("ORCH_GID", owner) or uid)
