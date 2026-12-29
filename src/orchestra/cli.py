@@ -692,6 +692,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_parser.add_argument("--name", default="")
     mcp_parser.add_argument("--query", default="")
     mcp_parser.add_argument("--unit", default="mcp")
+    mcp_parser.add_argument("--agent", default="user", help="who is calling; recorded in the registry")
     mcp_parser.add_argument("--timeout", type=int, default=60)
     mcp_parser.add_argument("--dir", default="/workspace/mcp")
     mcp_parser.add_argument("--queue", default="/queue")
