@@ -77,6 +77,11 @@ class ContainerRequest:
     #: takes the value from the docker client's own environment, which the launcher sets for
     #: that one call. A store credential goes here, so it is not visible in `ps` on the host.
     secret_env: dict[str, str] = field(default_factory=dict)
+    #: Values handed over by path instead of by value, for the path that goes through the
+    #: request queue: the orchestrator writes each value to a file only its user can read, the
+    #: launcher reads it, and the file is removed once the container is gone. A queued request
+    #: is a file on disk, and a credential in it would be one more copy with no owner.
+    secret_env_files: dict[str, str] = field(default_factory=dict)
     #: Requests written to the container's stdin, one JSON-RPC message per line.
     #: Empty means no stdin stream at all, which is what a plain command wants.
     stdin: str = ""
@@ -109,7 +114,18 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
     for key in request.secret_env:
         if not re.match(r"^[A-Z][A-Z0-9_]{0,63}$", key):
             raise LaunchRefused(f"invalid environment name: {key!r}")
-    both = sorted(set(request.env) & set(request.secret_env))
+    for key, path in request.secret_env_files.items():
+        if not re.match(r"^[A-Z][A-Z0-9_]{0,63}$", key):
+            raise LaunchRefused(f"invalid environment name: {key!r}")
+        try:
+            mode = Path(path).stat().st_mode
+        except OSError as exc:
+            raise LaunchRefused(f"credential file for {key!r} is not readable: {exc}") from None
+        if mode & 0o077:
+            raise LaunchRefused(
+                f"credential file for {key!r} is readable by others: {path}"
+            )
+    both = sorted(set(request.env) & (set(request.secret_env) | set(request.secret_env_files)))
     if both:
         raise LaunchRefused(f"environment set twice: {both[0]!r}")
     unit_dir = workspace / "runs" / "exec" / request.unit_id
@@ -173,7 +189,7 @@ def docker_args(
     for key, value in sorted(request.env.items()):
         args += ["--env", f"{key}={value}"]
     # Name only: the value travels in the docker client's environment, never in argv.
-    for key in sorted(request.secret_env):
+    for key in sorted({*request.secret_env, *request.secret_env_files}):
         args += ["--env", key]
     args.append(request.image)
     args += request.argv[1:]
@@ -221,6 +237,9 @@ def execute(
         name=name,
         host_workspace=Path(host_workspace) if host_workspace else None,
     )
+    secret_env = dict(request.secret_env)
+    for key, path in request.secret_env_files.items():
+        secret_env[key] = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
     started = clock()
     timed_out = False
     try:
@@ -232,7 +251,7 @@ def execute(
             text=True,
             # The values of `--env NAME` come from here. The launcher's own environment is
             # passed through so docker keeps finding its configuration.
-            env={**os.environ, **request.secret_env},
+            env={**os.environ, **secret_env},
             **({"input": request.stdin} if request.stdin else {}),
         )
         code = int(completed.returncode)
@@ -243,6 +262,11 @@ def execute(
         out = exc.stdout if isinstance(exc.stdout, str) else ""
         err = f"timeout after {request.timeout_s}s; container removed"
         runner(["docker", "rm", "-f", name], capture_output=True, check=False)
+    finally:
+        # A credential handed over by path lives exactly as long as the container it was for.
+        for path in request.secret_env_files.values():
+            Path(path).unlink(missing_ok=True)
+
     return LaunchOutcome(
         unit_id=request.unit_id,
         exit_code=code,

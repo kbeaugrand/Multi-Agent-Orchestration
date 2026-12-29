@@ -44,9 +44,16 @@ Plus three operational fields: `allowed_tools` (a subset of a closed list),
 - the objective is shorter than 20 characters (that is a label, not a goal);
 - the deliverable is absolute, contains `..`, is not under `runs/`, or is not
   `.json`/`.md`;
+- the deliverable is not a normalised path (`./`, `//`, a backslash, a `~`, a `:`,
+  or a segment ending in a dot or a space: Windows reads `contracts.`, the 8.3 short
+  name `CONTRA~1` and the NTFS stream `contracts:$I30:$INDEX_ALLOCATION` as
+  `contracts`);
+- the deliverable is outside the current run, `runs/<run-id>/`: the lead checks it
+  when it plans and the worker again when it receives the contract, so a unit cannot
+  overwrite an earlier run;
 - the deliverable would overwrite a file the run keeps (`report.md`, `plan.md`,
   `metrics.json`, `manifest.json`, `registry.json`, or anything under `contracts/`,
-  `results/`, `verdicts/`, `logs/`, `exec/`, `web/`);
+  `results/`, `verdicts/`, `logs/`, `exec/`, `web/`), whatever the letter case;
 - there is no acceptance criterion, or a criterion is shorter than 8 characters;
 - a tool outside `KNOWN_TOOLS` is named;
 - `out_of_scope` is empty;

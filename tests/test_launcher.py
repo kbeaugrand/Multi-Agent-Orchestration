@@ -38,6 +38,51 @@ class LauncherTest(unittest.TestCase):
         base.update(overrides)
         return ContainerRequest(**base)  # type: ignore[arg-type]
 
+    def credential_file(self, value: str = "MINTEDSECRET", mode: int = 0o600) -> Path:
+        path = Path(self._tmp.name) / "credential"
+        path.write_text(value, encoding="utf-8")
+        path.chmod(mode)
+        return path
+
+    def test_a_credential_file_hands_its_value_over_without_putting_it_in_argv(self) -> None:
+        path = self.credential_file()
+        request = self.request(secret_env_files={"ORCH_S3_SECRET_KEY": str(path)})
+        validate(request, workspace=self.workspace, store=self.store)
+        args = docker_args(request, workspace=self.workspace, unit_dir=self.unit, name="n")
+        self.assertIn("ORCH_S3_SECRET_KEY", args)
+        self.assertNotIn("MINTEDSECRET", " ".join(args))
+
+    def test_a_credential_file_readable_by_others_is_refused(self) -> None:
+        path = self.credential_file(mode=0o644)
+        with self.assertRaises(LaunchRefused) as caught:
+            validate(self.request(secret_env_files={"ORCH_S3_SECRET_KEY": str(path)}),
+                     workspace=self.workspace, store=self.store)
+        self.assertIn("readable by others", str(caught.exception))
+
+    def test_a_missing_credential_file_is_refused_by_name(self) -> None:
+        with self.assertRaises(LaunchRefused) as caught:
+            validate(self.request(secret_env_files={"ORCH_S3_SECRET_KEY": "/nonexistent/cred"}),
+                     workspace=self.workspace, store=self.store)
+        self.assertIn("ORCH_S3_SECRET_KEY", str(caught.exception))
+
+    def test_the_credential_file_is_deleted_once_the_container_is_gone(self) -> None:
+        path = self.credential_file()
+        seen: dict[str, object] = {}
+
+        class Result:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+
+        def runner(args, **kwargs):
+            seen.update(kwargs)
+            return Result()
+
+        execute(self.request(secret_env_files={"ORCH_S3_SECRET_KEY": str(path)}),
+                workspace=self.workspace, store=self.store, runner=runner)
+        self.assertEqual(seen["env"]["ORCH_S3_SECRET_KEY"], "MINTEDSECRET")
+        self.assertFalse(path.exists(), "a credential outlived the container it was for")
+
     def test_a_plain_request_is_accepted(self) -> None:
         validate(self.request(), workspace=self.workspace, store=self.store)
 

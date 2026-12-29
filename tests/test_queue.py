@@ -99,3 +99,30 @@ class QueueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecretHandoverTests(unittest.TestCase):
+    """A queued request is a file on disk: a credential in it would be a copy with no owner."""
+
+    def test_a_credential_is_written_to_its_own_file_and_not_into_the_request(self):
+        import json
+        import stat
+        import tempfile
+        from pathlib import Path
+
+        from orchestra.launcher import ContainerRequest
+        from orchestra.queue import submit
+
+        with tempfile.TemporaryDirectory() as folder:
+            queue_dir = Path(folder)
+            request = ContainerRequest(
+                unit_id="u1", image="python:3.12-slim", argv=["python", "-c", "print(1)"],
+                secret_env={"ORCH_S3_SECRET_KEY": "MINTEDSECRET"},
+            )
+            request_id = submit(queue_dir, request)
+            payload = json.loads((queue_dir / "requests" / f"{request_id}.json").read_text())
+            self.assertNotIn("MINTEDSECRET", json.dumps(payload))
+            self.assertNotIn("secret_env", payload)
+            path = Path(payload["secret_env_files"]["ORCH_S3_SECRET_KEY"])
+            self.assertEqual(path.read_text(encoding="utf-8"), "MINTEDSECRET")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)

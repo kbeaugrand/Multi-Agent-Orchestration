@@ -230,6 +230,49 @@ class QuickstartTests(unittest.TestCase):
         # not come back is telling someone to put one in .env.
         self.assertNotIn("it is the\n#                       root token", quickstart)
         self.assertNotIn("In dev mode", quickstart)
+#: The variables a person must fill themselves. Named one by one: a rule on the name would
+#: catch ORCH_LLM_MAX_TOKENS, which is a number, and miss a secret named something else.
+SECRET_NAMES = {
+    "ORCH_NEO4J_PASSWORD",
+    "ORCH_VAULT_TOKEN",
+    "ORCH_S3_ACCESS_KEY",
+    "ORCH_S3_SECRET_KEY",
+    "ORCH_API_KEY",
+}
+
+
+class EnvironmentExampleTests(unittest.TestCase):
+    """Every variable compose refuses to start without must be in the example file.
+
+    A person's first morning with this stack is `cp .env.example .env` and one command. A
+    variable required by `${VAR:?...}` and missing from the example turns that into a refusal
+    they have to debug, which is the opposite of what the example is for.
+    """
+
+    def test_every_variable_compose_requires_is_in_the_example(self):
+        import re
+
+        compose = Path("compose.yaml").read_text(encoding="utf-8")
+        example = Path(".env.example").read_text(encoding="utf-8")
+        required = sorted(set(re.findall(r"\$\{(ORCH_[A-Z0-9_]+):\?", compose)))
+        self.assertTrue(required, "no required variable found: the scan broke, not the file")
+        named = set(re.findall(r"^(ORCH_[A-Z0-9_]+)=", example, flags=re.MULTILINE))
+        missing = [name for name in required if name not in named]
+        self.assertEqual(missing, [], f"compose requires these and .env.example omits them: {missing}")
+
+    def test_the_example_carries_no_value_that_looks_like_a_secret(self):
+
+        example = Path(".env.example").read_text(encoding="utf-8")
+        for line in example.splitlines():
+            if not line or line.lstrip().startswith("#") or "=" not in line:
+                continue
+            name, _, value = line.partition("=")
+            if name not in SECRET_NAMES:
+                continue
+            self.assertTrue(
+                value == "" or "changeme" in value.lower(),
+                f"{name} carries a value in the example: a person would copy it as if it were a secret",
+            )
 
 
 class VaultEntrypointTests(unittest.TestCase):

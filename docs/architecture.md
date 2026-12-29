@@ -57,8 +57,8 @@ produce files, the verifier judges files, and the skill writer packages what wor
    `blocked`, at most 12 turns), only the granted tools exist, and the deliverables
    of its `depends_on` units are given to it as input. The runtime writes the final
    content to the contracted path; `workspace.write` is limited to that path and
-   `runs/<run-id>/artifacts/`. The demo `audit` and `synthesis` kinds keep their
-   deterministic handlers.
+   `runs/<run-id>/artifacts/` of the run that wrote the contract. The demo `audit`
+   and `synthesis` kinds keep their deterministic handlers.
 4. **Verify.** Each successful unit gets a `python -m orchestra.agents.verifier`
    process. It loads the deliverable and the criteria, runs the deterministic check
    for the unit's kind (for a generic unit: not empty, and valid JSON for `.json`),

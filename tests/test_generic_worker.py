@@ -1,15 +1,18 @@
 """A generic unit is worked by the model, one JSON action per turn, under the contract's grants."""
 
 import json
+import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from orchestra.agents.verifier import deterministic_check
-from orchestra.agents.worker import Toolbox, UnitBlocked, run_generic_unit
-from orchestra.contracts import TaskContract
+from orchestra.agents.worker import Toolbox, ToolDenied, UnitBlocked, run_generic_unit
+from orchestra.agents.worker import main as worker_main
+from orchestra.contracts import ContractError, TaskContract
 from orchestra.providers.base import Completion
 from orchestra.sandbox import Sandbox
 
@@ -102,6 +105,22 @@ class GenericWorkerTest(unittest.TestCase):
         provider = _Scripted({"final": {"content": "March"}})
         self._run(contract, provider)
         self.assertIn("fact: shipped in March", provider.prompts[0])
+
+    def test_a_unit_never_writes_into_another_run(self) -> None:
+        earlier = self.root / "ws" / "runs/run-0/artifacts/answer.md"
+        self.sandbox.write_text("runs/run-0/artifacts/answer.md", "accepted earlier\n")
+        toolbox = Toolbox(("workspace.write",), self.sandbox, None, deliverable="runs/run-0/artifacts/answer.md",
+                          run_dir="runs/run-1")
+        with self.assertRaises(ToolDenied):
+            toolbox.call("workspace.write", relative="runs/run-0/artifacts/other.md", text="x")
+        toolbox.call("workspace.write", relative="runs/run-1/artifacts/other.md", text="x")
+
+        stale = {**_contract().to_dict(), "deliverable": "runs/run-0/artifacts/answer.md"}
+        self.sandbox.write_text("runs/run-1/contracts/answer.json", json.dumps(stale))
+        env = {"ORCH_WORKSPACE": str(self.root / "ws"), "ORCH_INPUTS": str(self.root / "in"), "ORCH_PROVIDER": "mock"}
+        with mock.patch.dict(os.environ, env), self.assertRaisesRegex(ContractError, "runs/run-1/"):
+            worker_main(["--contract", "runs/run-1/contracts/answer.json", "--result", "runs/run-1/results/a.json"])
+        self.assertEqual(earlier.read_text(encoding="utf-8"), "accepted earlier\n")
 
 
 class GenericVerifierCheckTest(unittest.TestCase):
