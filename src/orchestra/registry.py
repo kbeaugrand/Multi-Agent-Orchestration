@@ -243,6 +243,22 @@ class Registry:
         ).fetchall()
         return [{"ts": row["ts"], **json.loads(row["payload"])} for row in rows]
 
+    def record_web_step(
+        self, *, host: str, port: int, method: str, allowed: bool, reason: str
+    ) -> None:
+        """One row per proxy decision: the host, the method, and why."""
+        self.log(
+            "web_step",
+            None,
+            {"host": host, "port": port, "method": method, "allowed": allowed, "reason": reason},
+        )
+
+    def web_steps(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT ts, payload FROM events WHERE kind='web_step' ORDER BY seq"
+        ).fetchall()
+        return [{"ts": row["ts"], **json.loads(row["payload"])} for row in rows]
+
     def record_schedule_fired(self, schedule_id: str, fired_at: float, unit_id: str) -> bool:
         """Record a firing once. Returns False when it was already recorded."""
         marker = f"schedule_fired:{schedule_id}:{int(fired_at)}"
