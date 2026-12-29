@@ -251,6 +251,78 @@ class NoLiteralTokenTests(unittest.TestCase):
                 self.assertIn("${ORCH_VAULT_TOKEN", line)
 
 
+class SealedTests(unittest.TestCase):
+    """The vault on file storage starts sealed, and the stack has to say so."""
+
+    def test_a_sealed_answer_is_read_from_the_status_code(self):
+        import io as _io
+
+        error = urllib.error.HTTPError("http://openbao:8200/v1/sys/health", 503, "sealed",
+                                       {}, _io.BytesIO(b'{"sealed": true}'))
+        self.assertTrue(client(StubOpener(error=error)).sealed())
+
+    def test_an_unsealed_answer_is_not_sealed(self):
+        opener = StubOpener('{"sealed": false, "initialized": true}')
+        self.assertFalse(client(opener).sealed())
+
+    def test_a_vault_that_does_not_answer_is_not_reported_as_sealed(self):
+        store = StubOpener(error=urllib.error.URLError("Name or service not known"))
+        self.assertFalse(client(store).sealed())
+
+    def test_the_health_probe_needs_no_token(self):
+        opener = StubOpener('{"sealed": false}')
+        client(opener).sealed()
+        self.assertNotIn("X-vault-token", opener.requests[0][2])
+
+    def test_chat_start_says_the_vault_is_sealed(self):
+        import io as _io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        from orchestra.cli import _report_vault_state
+
+        err = _io.StringIO()
+        saved = {key: os.environ.get(key) for key in ("ORCH_VAULT_URL", "ORCH_VAULT_TOKEN")}
+        os.environ.update({"ORCH_VAULT_URL": "http://openbao:8200", "ORCH_VAULT_TOKEN": TOKEN})
+        try:
+            with redirect_stderr(err), mock.patch(
+                "orchestra.vault_client.OpenBaoClient.sealed", return_value=True
+            ):
+                _report_vault_state()
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertIn("the vault is sealed", err.getvalue())
+        self.assertIn("bao operator unseal", err.getvalue())
+        self.assertNotIn(TOKEN, err.getvalue())
+
+    def test_chat_start_is_quiet_when_the_vault_is_unsealed(self):
+        import io as _io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        from orchestra.cli import _report_vault_state
+
+        err = _io.StringIO()
+        saved = {key: os.environ.get(key) for key in ("ORCH_VAULT_URL", "ORCH_VAULT_TOKEN")}
+        os.environ.update({"ORCH_VAULT_URL": "http://openbao:8200", "ORCH_VAULT_TOKEN": TOKEN})
+        try:
+            with redirect_stderr(err), mock.patch(
+                "orchestra.vault_client.OpenBaoClient.sealed", return_value=False
+            ):
+                _report_vault_state()
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(err.getvalue(), "")
+
+
 class PutCommandTests(unittest.TestCase):
     """`orchestra vault put` reads from stdin and never puts the value in argv."""
 

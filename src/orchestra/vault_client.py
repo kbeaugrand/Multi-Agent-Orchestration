@@ -120,6 +120,39 @@ class OpenBaoClient:
         keys = data.get("keys") if isinstance(data, dict) else None
         return sorted(str(key) for key in (keys or []))
 
+    def sealed(self) -> bool:
+        """Whether the vault is up but sealed, which is the normal state after a restart.
+
+        `GET /v1/sys/health` answers without a token: 200 when active and unsealed, 501
+        when unsealed but standby, 503 when sealed. A vault that does not answer at all is
+        reported as not sealed, because "sealed" is a state only a live server has.
+        """
+        try:
+            body = self._request_unauthenticated("GET", "sys/health")
+        except VaultUnavailable:
+            return False
+        return bool(body.get("sealed", False))
+
+    def _request_unauthenticated(self, method: str, path: str) -> dict[str, Any]:
+        url = f"{self.config.url}/v1/{path}"
+        request = urllib.request.Request(url, method=method)  # noqa: S310
+        try:
+            with self._open(request, timeout=self.config.timeout_s) as response:
+                body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            # 503 is the sealed answer: the status code is the information, not an error.
+            try:
+                return json.loads(exc.read().decode("utf-8"))
+            except (json.JSONDecodeError, OSError):
+                raise VaultUnavailable(f"the vault answered {method} /v1/{path}: HTTP {exc.code}") from None
+        except (urllib.error.URLError, OSError) as exc:
+            raise VaultUnavailable(f"the vault did not answer at {self.config.url}: {exc}") from None
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            raise VaultUnavailable(f"the vault answered {method} /v1/{path} with something that is not JSON") from None
+        return parsed if isinstance(parsed, dict) else {}
+
     def has(self, name: str) -> bool:
         try:
             self.get(name)

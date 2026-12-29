@@ -123,6 +123,29 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertIn("networks: [memory, secrets]", orchestra)
         self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", orchestra)
 
+    def test_the_vault_keeps_its_store_in_a_volume_and_starts_sealed(self) -> None:
+        # Dev mode loses every secret on restart, so the normal path is file storage in a
+        # named volume - which means the server comes up sealed and a person unseals it.
+        openbao = block(self.text, "openbao")
+        self.assertIn("openbao:/openbao/file", openbao)
+        self.assertIn("-config=/openbao/config/openbao.hcl", openbao)
+        self.assertNotIn("-dev", openbao)
+        self.assertIn("./docker/openbao.hcl:/openbao/config/openbao.hcl:ro", openbao)
+        self.assertIn("./docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro", openbao)
+        self.assertNotIn("ORCH_VAULT_TOKEN", openbao)
+
+    def test_the_vault_holds_no_secret_of_its_own(self) -> None:
+        # No root token, no unseal key, no literal: the stack holds a least-privilege token
+        # in .env and nothing else.
+        openbao = block(self.text, "openbao")
+        self.assertNotIn("BAO_DEV_ROOT_TOKEN_ID", openbao)
+        self.assertNotIn("ci-vault-token", self.text)
+        policy = Path("docker/openbao-policy.hcl").read_text(encoding="utf-8")
+        self.assertIn('path "secret/data/ORCH_*"', policy)
+        self.assertIn('capabilities = ["read"]', policy)
+        self.assertNotIn("sudo", policy)
+        self.assertNotIn('"create"', policy)
+
     def test_the_network_is_internal_and_the_database_has_no_host_port(self) -> None:
         self.assertIn("memory:\n    driver: bridge\n    internal: true", self.text)
         neo4j = block(self.text, "neo4j")
