@@ -332,10 +332,20 @@ this component existed. The keys are printed once, at init, in the operator's te
 repository, the image and the logs hold neither the keys nor a root token.
 
 Least privilege, not the root token. The stack's token carries
-`docker/openbao-policy.hcl`: read on `secret/data/ORCH_*`, list and read on its metadata, and
-nothing else. It cannot mint tokens, write policy, read the audit device or touch another
-path, so a compromised orchestrator can read the secrets it already needed and cannot widen
-its own access.
+`docker/openbao-policy.hcl`: create, update and read on `secret/data/ORCH_*`, list on the
+metadata directory, and nothing else. It cannot mint tokens, write policy, read the audit
+device or touch another path, so a compromised orchestrator cannot widen its own access.
+
+What the write capability costs, said plainly: the application token can now **overwrite the
+secrets it reads**, because the stack seeds the memory password itself with `vault put`. An
+orchestrator that is compromised can therefore make a later run read a password it chose; it
+still cannot read anything outside `ORCH_*`, mint a token or change the policy that limits
+it. The alternative - a read-only token plus the root token typed for every deposit - was
+rejected by the person who owns this stack, and this is the trade-off he chose.
+
+The one token is the one in `.env`, and setup registers that exact value with
+`bao token create -id=<the value in .env>`; nothing new is printed for someone to copy. The
+root token is used once, for `orchestra vault setup`, and is never stored by the stack.
 
 What this does not claim: a secret still ends up in the memory of the container that uses
 it, and the host's `.env` still holds the application token and the fallback password. The

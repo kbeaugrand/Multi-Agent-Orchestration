@@ -23,6 +23,7 @@ from orchestra.vault_client import (
 
 CONFIGURED = bool(os.environ.get("ORCH_VAULT_URL", "").strip())
 TOKEN = "test-root-token"  # noqa: S105 - a fixture, not a secret
+ROOT = "root-token-value"  # noqa: S105 - a fixture, not a secret
 
 
 class FakeResponse:
@@ -321,6 +322,91 @@ class SealedTests(unittest.TestCase):
                 else:
                     os.environ[key] = value
         self.assertEqual(err.getvalue(), "")
+
+
+class SetupTests(unittest.TestCase):
+    """Setup registers the token that is already in .env, with the policy, once."""
+
+    def run_setup(self, env):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        from orchestra.cli import main
+
+        calls = []
+
+        class Recorder:
+            def __init__(self, config):
+                self.config = config
+
+            def write_policy(self, name, rules, token=""):
+                calls.append(("policy", name, token, rules))
+
+            def create_token(self, token_id, policies, token="", display_name="orchestra"):
+                calls.append(("token", token_id, policies, token))
+                return token_id
+
+        with tempfile.TemporaryDirectory() as folder:
+            policy = os.path.join(folder, "policy.hcl")
+            with open(policy, "w", encoding="utf-8") as handle:
+                handle.write('path "secret/data/ORCH_*" {\n  capabilities = ["create", "update", "read"]\n}\n')
+            saved = {key: os.environ.get(key) for key in
+                     ("ORCH_VAULT_URL", "ORCH_VAULT_TOKEN", "ORCH_VAULT_ROOT_TOKEN", "ORCH_VAULT_POLICY")}
+            os.environ.update({**env, "ORCH_VAULT_POLICY": policy})
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with redirect_stdout(out), redirect_stderr(err), mock.patch(
+                    "orchestra.vault_client.OpenBaoClient", Recorder
+                ):
+                    code = main(["vault", "setup"])
+            finally:
+                for key, value in saved.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+        return code, out.getvalue(), err.getvalue(), calls
+
+    def test_without_a_root_token_it_says_which_variable_to_set(self):
+        code, out, err, calls = self.run_setup(
+            {"ORCH_VAULT_URL": "http://openbao:8200", "ORCH_VAULT_TOKEN": TOKEN}
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("ORCH_VAULT_ROOT_TOKEN", err)
+        self.assertEqual(calls, [])
+        self.assertNotIn(TOKEN, out + err)
+
+    def test_it_writes_the_policy_then_registers_the_token_from_env(self):
+        code, out, err, calls = self.run_setup(
+            {"ORCH_VAULT_URL": "http://openbao:8200", "ORCH_VAULT_TOKEN": "the-token-in-env",
+             "ORCH_VAULT_ROOT_TOKEN": ROOT},
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls[0][0], "policy")
+        self.assertEqual(calls[0][2], ROOT)
+        self.assertEqual(calls[1][0], "token")
+        self.assertEqual(calls[1][1], "the-token-in-env")   # the value from .env, not a new one
+        self.assertEqual(calls[1][2], ["orchestra"])
+        self.assertEqual(calls[1][3], ROOT)
+        # Neither the root token nor the app token is printed.
+        self.assertNotIn(ROOT, out + err)
+        self.assertNotIn("the-token-in-env", out + err)
+
+    def test_the_client_registers_a_chosen_token_value(self):
+        opener = StubOpener("{}")
+        client(opener).create_token("the-chosen-token", ["orchestra"], token=ROOT)
+        method, url, headers = opener.requests[0]
+        self.assertEqual((method, url), ("POST", "http://openbao:8200/v1/auth/token/create"))
+        self.assertEqual(headers.get("X-vault-token"), "root-token-value")
+
+    def test_the_policy_write_uses_the_root_token_and_the_acl_path(self):
+        opener = StubOpener("{}")
+        client(opener).write_policy("orchestra", 'path "x" {}', token=ROOT)
+        method, url, headers = opener.requests[0]
+        self.assertEqual((method, url), ("PUT", "http://openbao:8200/v1/sys/policies/acl/orchestra"))
+        self.assertEqual(headers.get("X-vault-token"), "root-token-value")
 
 
 class PutCommandTests(unittest.TestCase):

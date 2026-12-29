@@ -142,22 +142,25 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertNotIn("ci-vault-token", self.text)
         policy = Path("docker/openbao-policy.hcl").read_text(encoding="utf-8")
         self.assertIn('path "secret/data/ORCH_*"', policy)
-        self.assertIn('capabilities = ["read"]', policy)
+        # Read and write on the application's own secrets: the stack seeds what it reads.
+        self.assertIn('capabilities = ["create", "update", "read"]', policy)
         # `vault ls` lists names under the mount: list on the directory, never a value.
         self.assertIn('path "secret/metadata/"', policy)
         self.assertNotIn("sudo", policy)
-        self.assertNotIn('"create"', policy)
-        self.assertNotIn('"update"', policy)
-        self.assertNotIn('"write"', policy)
+        self.assertNotIn("sys/policies", policy)
+        self.assertNotIn("auth/token", policy)
 
-    def test_the_readme_seeds_with_the_root_token_and_says_so(self) -> None:
-        # The application token cannot write, by design. A README that seeds with it would
-        # send a person to a 403 with no explanation.
+    def test_the_readme_seeds_with_the_token_from_env_and_no_root_token(self) -> None:
+        # One token in .env does the whole job, including seeding. The root token appears
+        # once, at setup, and nowhere near the everyday command.
         readme = Path("README.md").read_text(encoding="utf-8")
-        seeding = readme[readme.index("Then put the memory password"):]
-        seeding = seeding[: seeding.index("After that, `.env` holds")]
-        self.assertIn("-e ORCH_VAULT_TOKEN=<root token>", seeding)
-        self.assertIn("needs the root token", readme)
+        seeding = readme[readme.index("Then, once"):]
+        seeding = seeding[: seeding.index("If you changed `ORCH_VAULT_TOKEN`")]
+        self.assertNotIn("<root token>", seeding)
+        self.assertIn("orchestra vault put ORCH_NEO4J_PASSWORD", seeding)
+        setup = readme[readme.index("### Once"): readme.index("### After every restart")]
+        self.assertIn("vault setup", setup)
+        self.assertIn("ORCH_VAULT_ROOT_TOKEN=<root token>", setup)
 
     def test_the_network_is_internal_and_the_database_has_no_host_port(self) -> None:
         self.assertIn("memory:\n    driver: bridge\n    internal: true", self.text)
