@@ -17,8 +17,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from orchestra import console_link
-from orchestra.cli import _cmd_chat, _cmd_session
+from orchestra import cli, console_link
+from orchestra.cli import (
+    DEMO_TASK,
+    _cmd_chat,
+    _cmd_demo,
+    _cmd_run,
+    _cmd_session,
+    _hand_back_artifacts,
+)
 from orchestra.console_link import ConsoleServer, _lines, discover, probe
 
 
@@ -237,8 +244,11 @@ class SessionCommandTest(unittest.TestCase):
             compose.call_args_list,
             [mock.call(["build"]), mock.call(["up", "-d", "trigger", "scheduler", "console"])],
         )
+        # `orchestra` carries the demo profile, so `docker compose up` never runs a
+        # task nobody asked for; `run` has to name the profile to reach the service.
         self.assertEqual(
-            call.call_args.args[0][:6], ["docker", "compose", "run", "--rm", "-it", "orchestra"]
+            call.call_args.args[0][:8],
+            ["docker", "compose", "--profile", "demo", "run", "--rm", "-it", "orchestra"],
         )
 
     def test_start_uses_the_llm_profile_when_asked(self) -> None:
@@ -291,17 +301,140 @@ class SessionCommandTest(unittest.TestCase):
         compose.assert_not_called()
 
 
+class DemoAndRequestTest(unittest.TestCase):
+    """Nothing runs until someone asks: the demo has its own command."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        (self.workspace / "data").mkdir()
+        self.env = mock.patch.dict(
+            os.environ,
+            {
+                "ORCH_WORKSPACE": str(self.workspace),
+                "ORCH_INPUTS": str(self.workspace / "data"),
+                "ORCH_PROVIDER": "mock",
+            },
+        )
+        self.env.start()
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        self._tmp.cleanup()
+
+    def test_run_without_a_task_refuses_instead_of_running_the_demo(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err), mock.patch("sys.stdin") as stdin, mock.patch(
+            "orchestra.agents.lead.Lead"
+        ) as lead:
+            stdin.isatty.return_value = True
+            code = _cmd_run(type("Args", (), {"task": None})())
+        self.assertEqual(code, 2)
+        lead.assert_not_called()
+        self.assertIn("orchestra demo", err.getvalue())
+
+    def test_run_takes_the_task_from_stdin(self) -> None:
+        stdin = io.StringIO("summarise the sample repo")
+        with mock.patch("sys.stdin", stdin), mock.patch("orchestra.agents.lead.Lead") as lead:
+            lead.return_value.execute.return_value = {"status": "accepted"}
+            code = _cmd_run(type("Args", (), {"task": None})())
+        self.assertEqual(code, 0)
+        self.assertEqual(lead.call_args.args[1], "summarise the sample repo")
+
+    def test_handing_back_artifacts_does_nothing_where_there_is_no_uid(self) -> None:
+        # `os.geteuid` does not exist on Windows, and neither does the ownership this
+        # fixes up. A run there must not die in the epilogue.
+        config = mock.Mock()
+        # An `os` without geteuid is what Windows gives: the guard has to return before
+        # anything touches the workspace.
+        windows_os = mock.Mock(spec=["environ", "getuid"])
+        windows_os.environ = {"ORCH_UID": "1000"}
+        with mock.patch.object(cli, "os", windows_os):
+            _hand_back_artifacts(config)
+        self.assertEqual(config.mock_calls, [])
+
+    def test_demo_is_its_own_command(self) -> None:
+        with mock.patch("orchestra.cli._cmd_run", return_value=0) as run:
+            code = _cmd_demo(type("Args", (), {})())
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_args.args[0].task, DEMO_TASK)
+
+    def test_session_asks_and_runs_nothing_until_asked(self) -> None:
+        with mock.patch("orchestra.cli._session_run", return_value=0) as run, mock.patch(
+            "builtins.input", side_effect=["", ""]
+        ):
+            code = _cmd_session(_session_args(task=""))
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+
+    def test_session_runs_one_request_per_line(self) -> None:
+        with mock.patch("orchestra.cli._session_run", return_value=0) as run, mock.patch(
+            "builtins.input", side_effect=["audit the sample repo", "now summarise it", ""]
+        ):
+            code = _cmd_session(_session_args(task=""))
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [call.args[1] for call in run.call_args_list],
+            ["audit the sample repo", "now summarise it"],
+        )
+
+    def test_session_runs_the_request_it_is_given_and_exits(self) -> None:
+        with mock.patch("orchestra.cli._session_run", return_value=0) as run, mock.patch(
+            "builtins.input"
+        ) as asked:
+            code = _cmd_session(_session_args(task="audit the sample repo"))
+        self.assertEqual(code, 0)
+        asked.assert_not_called()
+        run.assert_called_once()
+
+    def test_the_run_carries_the_request_it_was_given(self) -> None:
+        client = mock.MagicMock()
+        client.connect.return_value = client
+        with mock.patch.object(console_link, "probe", return_value=True), mock.patch.object(
+            console_link, "ConsoleClient", return_value=client
+        ), mock.patch("orchestra.cli._talk", return_value=0), mock.patch(
+            "subprocess.Popen"
+        ) as popen:
+            popen.return_value.poll.return_value = None
+            _cmd_session(_session_args(command="", task="audit the sample repo"))
+        argv = popen.call_args.args[0]
+        self.assertIn("run", argv)
+        self.assertIn("audit the sample repo", argv)
+
+    def test_the_demo_service_is_not_in_the_default_profile(self) -> None:
+        text = Path("compose.yaml").read_text(encoding="utf-8")
+        lines = text.splitlines()
+        start = next(i for i, line in enumerate(lines) if line == "  orchestra:")
+        service = [lines[start]]
+        for line in lines[start + 1 :]:
+            if line.strip() and not line.startswith("    ") and not line.startswith("  #"):
+                break
+            service.append(line)
+        block = "\n".join(service)
+        self.assertIn('profiles: ["demo"]', block)
+        # The stack `chat --start` brings up stays in the default profile.
+        for name in ("console", "trigger", "scheduler"):
+            begin = next(i for i, line in enumerate(lines) if line == f"  {name}:")
+            other = [lines[begin]]
+            for line in lines[begin + 1 :]:
+                if line.strip() and not line.startswith("    ") and not line.startswith("  #"):
+                    break
+                other.append(line)
+            self.assertNotIn("profiles:", "\n".join(other))
+
+
 class SessionCiProofTest(unittest.TestCase):
     def test_the_container_job_runs_the_conversation_path(self) -> None:
         # `chat --start` talks to the run from inside a container; without this the
         # path that matters on Windows and macOS is only asserted, never started.
         workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertIn("orchestra session --wait", workflow)
+        self.assertIn("orchestra session", workflow)
+        self.assertIn("--task", workflow)
         self.assertIn('grep -q "attached to chat-"', workflow)
 
 
 def _session_args(**kwargs: object) -> object:
-    defaults: dict[str, object] = {"run": "", "command": "", "wait": 30.0}
+    defaults: dict[str, object] = {"run": "", "command": "", "wait": 30.0, "task": "audit the sample repo"}
     defaults.update(kwargs)
     return type("Args", (), defaults)()
 

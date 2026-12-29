@@ -12,7 +12,7 @@ offline by default - no API key, no cost, deterministic output - and the same co
 path accepts any OpenAI-compatible endpoint.
 
 ```sh
-docker compose run --rm orchestra run
+docker compose --profile demo run --rm orchestra demo
 ```
 
 ## The principle
@@ -130,11 +130,11 @@ Every run writes to one append-only catalog, `workspace/catalog.sqlite`:
 ```sh
 make catalog    # sessions, agents, skills, chain status and head hash
 make serve      # read-only console on http://127.0.0.1:8080, from the host
-make docker-up  # the whole stack, console included, on http://127.0.0.1:8080
+make docker-up  # the whole stack, console included, on http://127.0.0.1:8080 (no run)
 make export     # the same pages as static HTML, for a machine with no port
 ```
 
-`make docker-up` starts the scheduler, the trigger, one demo run and a `console`
+`make docker-up` starts the scheduler, the trigger and a `console`
 service that serves `./workspace`. That service is the only container in this repo
 that publishes a port, and the port is bound to `127.0.0.1`: nothing off the machine
 can reach it. It holds no Docker socket, joins no agent network, opens the catalog
@@ -159,18 +159,33 @@ before believing a socket file: a dead run leaves the file behind, so presence p
 nothing.
 
 `orchestra chat --start` is the one command that does the rest: it brings the stack up
-(`docker compose up -d trigger scheduler console`), then runs the orchestrator and the
-conversation **in one container** (`orchestra session`), so the console socket is a
-local file and never has to cross a bind mount - which is what makes it work on Docker
-Desktop as well as Linux. `--local` runs `orchestra session` on the host instead, for
-someone without Docker:
+(`docker compose up -d trigger scheduler console`), then opens the conversation **in one
+container** (`orchestra session`), so the console socket is a local file and never has to
+cross a bind mount - which is what makes it work on Docker Desktop as well as Linux.
+`--local` runs `orchestra session` on the host instead, for someone without Docker:
 
 ```sh
-orchestra chat --start           # stack + run + conversation, no ids to manage
+orchestra chat --start           # stack, then a prompt: type what you want done
 orchestra chat --start --llm     # the same with the llm profile (a real model)
 orchestra chat --start --mock    # force the deterministic mock model
 orchestra chat --start --local   # same, without Docker
-orchestra session                # start a run and talk to it, in this process
+orchestra session                # the conversation alone, in this process
+orchestra session --task "..."   # one request, then exit (scripts and CI)
+```
+
+**Nothing runs until you ask.** `--start` starts the containers and then waits at a
+`>` prompt. Each line you type becomes a run of its own: the orchestrator plans it,
+the units run, progress and questions come back on the same prompt, and when the run
+finishes you get the prompt again for the next request. An empty line or Ctrl-D ends
+the session; Ctrl-D during a run detaches and the run keeps going.
+
+The demo is a separate command, on purpose - it was never something to launch by
+accident:
+
+```sh
+orchestra demo                   # the canned audit demo, locally
+make docker-demo                 # the same, in the container
+make docker-llm                  # the demo against the model in .env (LM Studio)
 ```
 
 `--start` builds the image first (`docker compose build`, so the container never runs
@@ -207,7 +222,7 @@ make docker-llm           # the demo against the model in .env (LM Studio)
 
 # the make targets export ORCH_UID/ORCH_GID so the container can write to the
 # bind-mounted ./workspace; with plain docker compose, do the same:
-ORCH_UID=$(id -u) ORCH_GID=$(id -g) docker compose run --rm orchestra run
+ORCH_UID=$(id -u) ORCH_GID=$(id -g) docker compose --profile demo run --rm orchestra demo
 # (on Windows they are skipped: Docker Desktop mounts ignore Unix ownership)
 ```
 

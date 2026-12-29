@@ -198,6 +198,44 @@ def tool_catalogue(installed_mcp: Iterable[str] = ()) -> str:
     return ", ".join(f"`{name}`" for name in names)
 
 
+@dataclass(frozen=True)
+class LeadQuestion:
+    """A plan reply that asks the person something instead of proposing units."""
+
+    text: str
+    choices: tuple[str, ...] = ()
+
+
+def extract_question(raw: str) -> LeadQuestion | None:
+    """The question a plan reply asks, or None when it proposes units.
+
+    The lead may answer ``{"question": {"text": ..., "choices": [...]}}`` when a missing
+    fact changes the plan. A reply that carries ``units`` is a plan whatever else it has,
+    so a model that adds a stray key is not mistaken for a question. A reply that is
+    neither is left to ``parse_plan``, which rejects it with its own message.
+    """
+    try:
+        data = extract_json(raw)
+    except JSONExtractionError:
+        return None
+    if not isinstance(data, dict) or "units" in data:
+        return None
+    question = data.get("question")
+    if isinstance(question, str):
+        text = question.strip()
+        return LeadQuestion(text) if text else None
+    if not isinstance(question, Mapping):
+        return None
+    text = str(question.get("text") or "").strip()
+    if not text:
+        return None
+    choices: tuple[str, ...] = ()
+    raw_choices = question.get("choices")
+    if isinstance(raw_choices, list):
+        choices = tuple(str(choice).strip() for choice in raw_choices if str(choice).strip())
+    return LeadQuestion(text, choices)
+
+
 def parse_plan(raw: str) -> list[TaskContract]:
     """Parse the lead agent's JSON plan into validated contracts.
 

@@ -288,9 +288,9 @@ jobs:
       - name: build
         run: docker compose build
       - name: run the demo in the container
-        run: docker compose run --rm --no-TTY orchestra run
+        run: docker compose --profile demo run --rm --no-TTY orchestra demo
       - name: prove the isolation from inside
-        run: docker compose run --rm --no-TTY orchestra isolation-check --container
+        run: docker compose --profile demo run --rm --no-TTY orchestra isolation-check --container
 
       - name: the console serves the workspace on the loopback port
         run: |
@@ -318,7 +318,11 @@ jobs:
           # `-it` cannot be used here (no TTY on a runner): the non-interactive form
           # proves everything except the terminal attachment itself.
           set +e
-          docker compose run --rm --no-TTY orchestra session --wait 120 > /tmp/session.log 2>&1
+          # `session` asks what to do and runs nothing until it is asked; the task here
+          # is the one a person would type at the prompt.
+          docker compose --profile demo run --rm --no-TTY orchestra session \
+            --task "Audit the Python modules of data/sample_repo against the six static rules R001-R006." \
+            --wait 120 > /tmp/session.log 2>&1
           status=$?
           cat /tmp/session.log
           test $status -eq 0 || { echo "session exited $status"; exit 1; }
@@ -339,7 +343,7 @@ jobs:
           echo "== trigger log =="
           docker compose logs --no-color trigger | tail -40
           echo "== queue volume =="
-          docker compose run --rm --no-TTY --entrypoint sh orchestra -c 'ls -la /queue /queue/requests /queue/results 2>&1' || true
+          docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c 'ls -la /queue /queue/requests /queue/results 2>&1' || true
           exit $status
       - name: an MCP server really runs in a sibling container
         run: |
@@ -360,7 +364,7 @@ jobs:
           echo "$out" | grep -q 'hello from the sibling' || { echo "tools/call did not answer"; exit 1; }
           echo "$out" | grep -q '"requests": 3' || { echo "the session was not three requests"; exit 1; }
           echo "== registry row =="
-          docker compose run --rm --no-TTY --entrypoint sh orchestra -c 'ls /workspace/runs/*/registry.sqlite >/dev/null && echo registry present'
+          docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c 'ls /workspace/runs/*/registry.sqlite >/dev/null && echo registry present'
 
       - name: the scheduler cannot plan, and has no way out
         run: |

@@ -9,7 +9,7 @@
 | `make lint` / `make typecheck` | ruff and mypy |
 | `make isolation` | Sandbox assertions on the host |
 | `make docker-build` | Build the hardened image |
-| `make docker-demo` | Run the demo in the container |
+| `make docker-demo` | Run the demo in the container (`--profile demo`; `docker compose up` runs no task) |
 | `make docker-check` | Prove the container isolation from inside |
 | `make docker-llm` | Run against the model configured in `.env` (LM Studio profile) |
 | `make docker-netcheck` | Show what the container can actually reach |
@@ -129,8 +129,8 @@ guarantees, and what it does not, is spelled out in [registry.md](registry.md).
   10001), repair just its ownership once, then check the history:
 
   ```sh
-  docker compose run --rm --no-deps --cap-add CHOWN --entrypoint chown orchestra --no-dereference --from=10001 0:0 /workspace/catalog.sqlite
-  docker compose run --rm --no-deps orchestra catalog
+  docker compose --profile demo run --rm --no-deps --cap-add CHOWN --entrypoint chown orchestra --no-dereference --from=10001 0:0 /workspace/catalog.sqlite
+  docker compose --profile demo run --rm --no-deps orchestra catalog
   ```
 
   Opening the catalog sets mode `0600`. If the chain is **BROKEN**, restore a
