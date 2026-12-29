@@ -176,14 +176,19 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertNotIn("sys/policies", policy)
         self.assertNotIn("auth/token", policy)
 
-    def test_the_readme_seeds_with_the_token_from_env_and_no_root_token(self) -> None:
+    def test_the_readme_calls_the_seed_optional_and_names_the_fallback(self) -> None:
         # One token in .env does the whole job, including seeding, and the vault needs no
-        # manual init or unseal. The README must not tell anyone otherwise.
+        # manual init or unseal. The README must not tell anyone otherwise - and it must not
+        # present the seed as required either: the client falls back to .env, and the value
+        # cannot leave .env while the database container is configured from it.
         readme = Path("README.md").read_text(encoding="utf-8")
-        seeding = readme[readme.index("Then put the memory password"):]
+        seeding = readme[readme.index("Optional, and worth understanding"):]
         seeding = seeding[: seeding.index("**What this costs, plainly**")]
         self.assertNotIn("<root token>", seeding)
         self.assertIn("vault put ORCH_NEO4J_PASSWORD --from-env", seeding)
+        self.assertIn("Skip it and the stack still works", seeding)
+        self.assertIn("vault: could not read", seeding)
+        self.assertIn("NEO4J_AUTH", seeding)
         vault = readme[readme.index("## The vault:"): readme.index("## Quickstart")]
         self.assertIn("docker compose up -d openbao", vault)
         self.assertNotIn("bao operator init", vault)

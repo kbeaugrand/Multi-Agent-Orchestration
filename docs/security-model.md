@@ -293,7 +293,10 @@ none`. The guarantee is narrower and exact:
 - `neo4j` binds no host port, so it is reachable from the compose network and from
   nothing else - not from the host, not from another stack;
 - the password comes from `ORCH_NEO4J_PASSWORD` in `.env`; compose refuses to start
-  without it, and a test asserts that no literal password appears in `compose.yaml`.
+  without it, and a test asserts that no literal password appears in `compose.yaml`. The
+  orchestrator prefers the vault copy of that secret when one is there and falls back to this
+  value, naming the failure on stderr - so the vault copy does not remove the `.env` copy, and
+  the value is also in the database container's own environment by necessity.
 
 What this costs, said plainly: the orchestrator process can now open a socket, and the
 one thing it can reach is the database. A compromised orchestrator could talk to Neo4j
@@ -375,7 +378,8 @@ metadata directory, and nothing else. It cannot mint tokens, write policy, read 
 device or touch another path, so a compromised orchestrator cannot widen its own access.
 
 What the write capability costs, said plainly: the application token can now **overwrite the
-secrets it reads**, because the stack seeds the memory password itself with `vault put`. An
+secrets it reads**, because the same token is what an operator uses to deposit one with
+`vault put` (a step the README marks as optional, and one the stack never runs by itself). An
 orchestrator that is compromised can therefore make a later run read a password it chose; it
 still cannot read anything outside `ORCH_*`, mint a token or change the policy that limits
 it. The alternative - a read-only token plus the root token typed for every deposit - was

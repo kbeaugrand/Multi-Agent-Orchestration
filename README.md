@@ -325,12 +325,24 @@ your `.env` with a policy that can read and write `secret/data/ORCH_*` and nothi
 starts. Nothing is printed, nothing is copied, and the root token never reaches your `.env`,
 a log or a command line.
 
-Then put the memory password in the vault once, with the token from `.env`:
+**Optional, and worth understanding before you run it.** You can copy the memory password into
+the vault once, with the token from `.env`:
 
 ```sh
 docker compose --profile demo run --rm -T orchestra vault put ORCH_NEO4J_PASSWORD --from-env
 docker compose --profile demo run --rm -T orchestra vault ls      # names only, never values
 ```
+
+Skip it and the stack still works: the memory client reads `ORCH_NEO4J_PASSWORD` from the vault
+when it is there, and otherwise from `.env`, printing `vault: could not read
+ORCH_NEO4J_PASSWORD: ...` once so you know which one it used. A vault that is sealed, absent or
+missing the secret never fails a run.
+
+What the vault does **not** do today is remove the plain-file copy: `compose.yaml` configures
+the database container itself with `NEO4J_AUTH: "neo4j/${ORCH_NEO4J_PASSWORD:...}"`, so the
+value has to stay in `.env` and it is also in the orchestrator's environment as that fallback.
+Copying it into the vault changes where the orchestrator reads it, and nothing more, until the
+fallback itself is removed.
 
 `--from-env` reads the value from the variable of the same name, so the same command works in
 PowerShell, `cmd`, bash and CI - no pipe, no `printf`, no quoting. A pipe works too
