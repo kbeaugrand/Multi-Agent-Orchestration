@@ -54,6 +54,15 @@ DEFINITIONS: tuple[AgentDefinition, ...] = (
         ("inputs.list", "inputs.read", "audit.scan", "audit.classify", "workspace.write"),
     ),
     AgentDefinition("verifier", "verifier.md", "worker", ("read-deliverable", "deterministic-check")),
+    # A curator is an ordinary role: it reads what the units produced and proposes
+    # merges, re-filings and re-pointed relations. The lead decides every one of them,
+    # like any other proposal - a model never writes the graph itself.
+    AgentDefinition(
+        "curator",
+        "curator.md",
+        "worker",
+        ("inputs.list", "inputs.read", "workspace.read", "workspace.write"),
+    ),
     AgentDefinition("skill-writer", "skill_writer.md", "worker", ("read-traces", "write-skill", "gate")),
 )
 

@@ -84,7 +84,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertTrue(chain.intact)
         self.assertGreaterEqual(chain.rows, 20)
         self.assertEqual(counts["sessions"], 1)
-        self.assertEqual(agents, {"lead", "worker", "verifier", "skill-writer"})
+        self.assertEqual(agents, {"lead", "worker", "verifier", "skill-writer", "curator"})
         self.assertEqual(session["status"], "accepted")
         self.assertEqual(session["produced_skill"], "repository-static-audit")
 
