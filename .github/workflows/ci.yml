@@ -154,6 +154,27 @@ jobs:
         if: always()
         run: docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm down -v
 
+  windows:
+    name: windows transport
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install
+        run: |
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet -e .
+      - name: the console link works without a Unix socket or peer credentials
+        shell: bash
+        run: |
+          # Windows has neither SO_PEERCRED nor a Unix socket that survives a bind
+          # mount, so the console falls back to a loopback port and a token file.
+          # These tests exercise that path on the platform that needs it.
+          python -m unittest tests.test_console_transport tests.test_console_link tests.test_console_chat -v
+
   web:
     name: web profile
     runs-on: ubuntu-latest

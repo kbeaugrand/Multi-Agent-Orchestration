@@ -19,7 +19,19 @@ from unittest import mock
 
 from orchestra import console_link
 from orchestra.cli import _cmd_chat, _cmd_session
-from orchestra.console_link import ConsoleServer, discover, probe
+from orchestra.console_link import ConsoleServer, _lines, discover, probe
+
+
+class DetachTest(unittest.TestCase):
+    def test_a_windows_abort_reads_as_a_detach(self) -> None:
+        # WinError 10053 arrives as ConnectionAbortedError where POSIX sends
+        # ConnectionResetError. Both mean the person left, and neither may surface as a
+        # traceback from the reader thread.
+        class Gone:
+            def recv(self, size: int) -> bytes:
+                raise ConnectionAbortedError(10053, "An established connection was aborted")
+
+        self.assertEqual(list(_lines(Gone())), [])
 
 
 class DiscoveryTest(unittest.TestCase):
@@ -42,6 +54,15 @@ class DiscoveryTest(unittest.TestCase):
     def test_a_stale_socket_file_is_not_live(self) -> None:
         path = self._socket("run-stale")
         self.assertFalse(probe(path))
+
+    def test_a_socket_file_on_a_platform_without_unix_sockets_is_not_live(self) -> None:
+        # Windows has no AF_UNIX: a console.sock left in a copied workspace must read as
+        # not live, not raise AttributeError out of `orchestra chat`.
+        path = self._socket("run-windows")
+        fake = mock.Mock(spec=["SOCK_STREAM"])
+        fake.SOCK_STREAM = 1
+        with mock.patch.object(console_link, "socket", fake):
+            self.assertFalse(probe(path))
 
     def test_a_served_socket_is_live(self) -> None:
         path = self.workspace / "runs" / "run-live" / "console.sock"
