@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import html
 import json
+import os as _os
 import re
 import sqlite3
 import time
@@ -227,6 +228,7 @@ class Console:
             ("/skills", "Skills", "skills"),
             ("/schedules", "Schedules", "schedules"),
             ("/mcp", "MCP", "mcp"),
+            ("/memory", "Memory", "memory"),
             ("/web", "Web", "web"),
             ("/chain", "Chain", "chain"),
         ]
@@ -810,6 +812,136 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
 <tbody>{call_rows or '<tr><td colspan="6" class="muted">no calls yet</td></tr>'}</tbody></table>"""
         return Page("MCP", body, "mcp")
 
+    def page_memory(self) -> Page:
+        """What long-term memory holds, read straight from the graph.
+
+        Read-only by construction: the only statements this page sends are reads, and
+        a test refuses any other verb in this module. When the database is not
+        configured or not reachable, the page says so instead of showing an empty
+        table that would read as "there is no memory".
+        """
+        from .memory import Neo4jLongTerm
+        from .neo4j_store import Neo4jError, client_from_env
+
+        client = client_from_env(dict(_os.environ))
+        if client is None:
+            return Page(
+                "Memory",
+                '<h1>Long-term memory</h1><p class="muted">No memory database is configured:'
+                " set ORCH_NEO4J_URL and ORCH_NEO4J_PASSWORD.</p>",
+                "memory",
+            )
+        try:
+            store = Neo4jLongTerm(client)
+            entries = store.entries()
+            intact = store.verify()
+        except Neo4jError as error:
+            return Page(
+                "Memory",
+                f'<h1>Long-term memory</h1><p class="muted">The memory database is unreachable:'
+                f" {esc(str(error))}</p>",
+                "memory",
+            )
+        superseded = {entry.supersedes for entry in entries if entry.supersedes}
+        current = [entry for entry in entries if entry.id not in superseded]
+        rows = "".join(
+            f"<tr><td><span class=\"mono\">{esc(entry.id)}</span></td><td>{esc(entry.scope)}</td>"
+            f"<td>{esc(entry.text[:160])}</td><td><span class=\"mono\">{esc(entry.source)}</span></td>"
+            f"<td>{esc(entry.ts)}</td>"
+            f"<td>{'superseded' if entry.id in superseded else 'current'}</td></tr>"
+            for entry in sorted(entries, key=lambda item: item.ts, reverse=True)
+        )
+        chains = ""
+        for entry in current:
+            trail = store.history(entry.id)
+            if len(trail) < 2:
+                continue
+            steps = " &rarr; ".join(
+                f'<span class="mono">{esc(step.id)}</span> <span class="muted">{esc(step.ts)}</span>'
+                for step in trail
+            )
+            chains += f"<li>{steps}</li>"
+        graph = self._memory_graph_svg(current, entries)
+        alarm = (
+            '<p class="muted">verify: every entry still hashes to what it claims.</p>'
+            if intact
+            else '<p><strong>verify failed:</strong> an entry no longer matches its digest. '
+            "The store was edited outside the orchestrator.</p>"
+        )
+        refusals = sum(
+            1
+            for exchange in self._catalog().exchanges()
+            if str(getattr(exchange, "kind", "")) == "memory_refused"
+        )
+        counted = f"{len(entries)} {'entry' if len(entries) == 1 else 'entries'}"
+        body = f"""<h1>Long-term memory</h1>
+<p class="muted">{counted}, {len(current)} current, read from the graph.
+Every entry carries its source; a correction supersedes the entry it replaces and the
+old one stays readable.</p>
+{alarm}
+<p class="muted">{refusals} write(s) refused by the memory layer.</p>
+<table><thead><tr><th>id</th><th>scope</th><th>text</th><th>source</th><th>when</th><th>state</th></tr></thead>
+<tbody>{rows or '<tr><td colspan="6" class="muted">nothing remembered yet</td></tr>'}</tbody></table>
+<h2>Correction chains</h2>
+<ul>{chains or '<li class="muted">no corrections yet</li>'}</ul>
+<h2>Graph</h2>
+{graph}"""
+        return Page("Memory", body, "memory")
+
+    def _memory_graph_svg(self, current: list[Any], entries: list[Any]) -> str:
+        """The current chains, drawn inline: no script, no external asset."""
+        if not entries:
+            return '<p class="muted">nothing to draw</p>'
+        by_id = {entry.id: entry for entry in entries}
+        superseded = {entry.supersedes for entry in entries if entry.supersedes}
+        roots = [entry for entry in current if entry.id not in superseded]
+        positions: dict[str, tuple[int, int]] = {}
+        for column, root in enumerate(roots):
+            trail = [root]
+            walker = by_id.get(root.id)
+            seen = {root.id}
+            while walker is not None and walker.supersedes and walker.supersedes in by_id:
+                if walker.supersedes in seen:
+                    break
+                seen.add(walker.supersedes)
+                walker = by_id[walker.supersedes]
+                trail.append(walker)
+            for row, entry in enumerate(trail):
+                positions[entry.id] = (60 + column * 220, 40 + row * 70)
+        per_column: dict[int, int] = {}
+        for x, _ in positions.values():
+            per_column[x] = per_column.get(x, 0) + 1
+        rows_needed = max(per_column.values(), default=1)
+        width = max(240, 60 + len(roots) * 220)
+        height = max(100, 50 + rows_needed * 70)
+        edges = ""
+        for entry in entries:
+            if not entry.supersedes or entry.id not in positions or entry.supersedes not in positions:
+                continue
+            x1, y1 = positions[entry.id]
+            x2, y2 = positions[entry.supersedes]
+            edges += (
+                f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#3f4757" stroke-width="1.5"'
+                ' marker-end="url(#arrow)"/>'
+            )
+        nodes = "".join(
+            f'<g><rect x="{x - 45}" y="{y - 16}" rx="6" width="150" height="32" fill="#1b1f27"'
+            f' stroke="{"#8ab4ff" if entry.id in superseded else "#3f4757"}"/>'
+            f'<text x="{x - 38}" y="{y + 4}" fill="#e6e8ee" font-size="11" font-family="monospace">'
+            f"{esc(entry.id)}</text>"
+            f'<text x="{x - 38}" y="{y + 26}" fill="#a7adba" font-size="10">{esc(entry.scope)}</text></g>'
+            for entry in entries
+            for x, y in [positions.get(entry.id, (0, 0))]
+            if entry.id in positions
+        )
+        return (
+            f'<svg viewBox="0 0 {width} {height}" width="100%" height="{height}" role="img"'
+            ' aria-label="memory chains">'
+            '<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">'
+            '<path d="M0,0 L6,3 L0,6 z" fill="#3f4757"/></marker></defs>'
+            f"{edges}{nodes}</svg>"
+        )
+
     # -- routing ------------------------------------------------------------
     def render(self, path: str) -> tuple[int, str]:
         route = unquote(urlparse(path).path).rstrip("/") or "/"
@@ -823,6 +955,8 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
             return 200, self._shell(self.page_skills())
         if route == "/web":
             return 200, self._shell(self.page_web())
+        if route == "/memory":
+            return 200, self._shell(self.page_memory())
         if route == "/mcp":
             return 200, self._shell(self.page_mcp())
         if route == "/schedules":
@@ -906,6 +1040,7 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
             text = text.replace('href="/agents"', 'href="agents.html"')
             text = text.replace('href="/skills"', 'href="skills.html"')
             text = text.replace('href="/chain"', 'href="chain.html"')
+            text = text.replace('href="/memory"', 'href="memory.html"')
             text = text.replace('href="/live"', 'href="index.html"')
             text = text.replace('href="/"', 'href="index.html"')
             path.write_text(text, encoding="utf-8")
