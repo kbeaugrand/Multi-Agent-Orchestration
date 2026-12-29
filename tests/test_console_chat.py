@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import os
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -127,7 +128,6 @@ class ChatCommandTest(unittest.TestCase):
             code = _cmd_chat(_args())
         self.assertEqual(code, 1)
         self.assertIn("no orchestrator is listening", err.getvalue())
-        self.assertIn("stale file", err.getvalue())
         self.assertIn("ORCH_CONSOLE=1", err.getvalue())
 
     def test_list_shows_each_session_and_its_state(self) -> None:
@@ -140,23 +140,30 @@ class ChatCommandTest(unittest.TestCase):
             code = _cmd_chat(_args(list_only=True))
         self.assertEqual(code, 0)
         text = out.getvalue()
-        self.assertIn("run-a\tlive ", text)
-        self.assertIn("run-b\tstale", text)
+        # Listing does not connect any more: a probe takes the console's one seat, which
+        # is how a session came to refuse its own client. Presence and age are listed;
+        # the connection decides liveness.
+        self.assertIn("run-a\tpresent", text)
+        self.assertIn("run-b\tpresent", text)
+        self.assertIn("attaching is what decides", text)
 
     def test_it_attaches_to_the_live_one_and_reports_the_run(self) -> None:
         self._socket("run-stale")
         self._socket("run-live")
         fake = mock.MagicMock()
         fake.connect.return_value = fake
-        fake.receive.return_value = None  # the orchestrator closed the link
+        fake.receive.side_effect = [{"type": "say", "text": "on it"}, None]
         out = io.StringIO()
-        with redirect_stdout(out), mock.patch.object(
-            console_link, "probe", side_effect=lambda path: path.parent.name == "run-live"
-        ), mock.patch.object(console_link, "ConsoleClient", return_value=fake):
+
+        def connect(path: object) -> object:
+            # The stale socket refuses; the live one accepts. The attach is the check.
+            if "stale" in str(path):
+                raise console_link.ConsoleLinkError("cannot attach: refused")
+            return fake
+        with redirect_stdout(out), mock.patch.object(console_link, "ConsoleClient", side_effect=connect):
             code = _cmd_chat(_args())
         self.assertEqual(code, 0)
         self.assertIn("attached to run-live", out.getvalue())
-        fake.connect.assert_called_once()
 
     def test_run_still_wins_when_it_is_given(self) -> None:
         path = self._socket("run-chosen")
@@ -225,10 +232,10 @@ class SessionCommandTest(unittest.TestCase):
         path.write_bytes(b"")
         fake = mock.MagicMock()
         fake.connect.return_value = fake
-        fake.receive.return_value = None
-        with mock.patch.object(console_link, "probe", return_value=True), mock.patch.object(
-            console_link, "ConsoleClient", return_value=fake
-        ), mock.patch("orchestra.cli._compose") as compose:
+        fake.receive.side_effect = [{"type": "say", "text": "on it"}, None]
+        with mock.patch.object(console_link, "ConsoleClient", return_value=fake), mock.patch(
+            "orchestra.cli._compose"
+        ) as compose:
             code = _cmd_chat(_args(start=True))
         self.assertEqual(code, 0)
         compose.assert_not_called()
@@ -458,3 +465,69 @@ def _args(**kwargs: object) -> object:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(hasattr(__import__("socket"), "AF_UNIX"), "a real console socket needs AF_UNIX")
+class StartupAttachTest(unittest.TestCase):
+    """The real socket, no probe: one seat, taken by the person who will use it.
+
+    The incident: the readiness probe connected and closed, which took the console's only
+    seat; the real client was then told "someone is already attached", the lead recorded
+    `no-console`, and the wrapper killed the run after thirty seconds. These tests use a
+    real server and a real client, with the reader's release under control.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.run_dir = Path(self._tmp.name) / "runs" / "chat-test"
+        self.run_dir.mkdir(parents=True)
+        self.socket = self.run_dir / "console.sock"
+        self.accepted: list[object] = []
+        self.server = ConsoleServer(self.socket, lambda message, session: None).open()
+        self.addCleanup(self.server.close)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _serve(self) -> None:
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def test_one_connection_is_enough_and_the_question_arrives(self) -> None:
+        import orchestra.cli as cli
+
+        self._serve()
+        status, client, first = cli._attach_console(self.socket, time.time() + 5)
+        self.assertEqual(status, cli.ATTACHED)
+        assert client is not None
+        self.addCleanup(client.close)
+        # The lead's question reaches the person who attached, on the first connection.
+        self.server.notify({"type": "ask", "id": "q1", "text": "which repository?", "choices": []})
+        message = client.receive(timeout=5)
+        assert message is not None
+        self.assertEqual(message["type"], "ask")
+        self.assertEqual(message["text"], "which repository?")
+
+    def test_a_real_second_person_is_still_refused(self) -> None:
+        import orchestra.cli as cli
+
+        self._serve()
+        status, first_client, _ = cli._attach_console(self.socket, time.time() + 5)
+        self.assertEqual(status, cli.ATTACHED)
+        assert first_client is not None
+        self.addCleanup(first_client.close)
+        deadline = time.time() + 5
+        while self.server.session is None and time.time() < deadline:
+            time.sleep(0.01)
+        status, second, _ = cli._attach_console(self.socket, time.time() + 2, peek=2)
+        self.assertEqual(status, cli.ATTACH_BUSY)
+        self.assertIsNone(second)
+
+    def test_a_stale_socket_is_reported_as_closed_not_attached(self) -> None:
+        import orchestra.cli as cli
+
+        # No server: the file exists, nothing answers.
+        self.server.close()
+        self.socket.write_bytes(b"")
+        status, client, _ = cli._attach_console(self.socket, time.time() + 0.5)
+        self.assertIn(status, {cli.ATTACH_TIMEOUT, cli.ATTACH_CLOSED})
+        self.assertIsNone(client)
