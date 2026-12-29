@@ -107,15 +107,7 @@ jobs:
       - name: the browser has no route out except the proxy
         run: |
           set +e
-          docker compose --profile web run --rm --no-TTY --entrypoint python browser -c '
-import socket, sys
-try:
-    socket.create_connection(("1.1.1.1", 443), timeout=5)
-except OSError as exc:
-    print("refused as expected:", exc)
-else:
-    sys.exit("the browser reached the internet directly")
-'
+          docker compose --profile web run --rm --no-TTY --entrypoint python browser -c "import socket,sys; socket.setdefaulttimeout(5); reached = socket.socket().connect_ex(('1.1.1.1', 443)) == 0; print('reached the internet directly' if reached else 'refused as expected'); sys.exit(1 if reached else 0)"
           status=$?
           docker compose --profile web logs --no-color webproxy | tail -20
           docker compose --profile web logs --no-color browser | tail -30
