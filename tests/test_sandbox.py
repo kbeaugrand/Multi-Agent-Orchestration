@@ -73,3 +73,67 @@ class SandboxTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedAreaTests(unittest.TestCase):
+    """A path under the run's shared area is read and written in the store, not on the mount."""
+
+    def sandbox(self, store):
+        import tempfile
+        from pathlib import Path
+
+        from orchestra.sandbox import Sandbox
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        workspace, inputs = root / "workspace", root / "inputs"
+        workspace.mkdir()
+        inputs.mkdir()
+        return Sandbox(workspace, inputs, 1_000_000, store=store)
+
+    class Store:
+        run_id = "run-1"
+
+        def __init__(self):
+            self.objects = {}
+
+        def write(self, relative, data):
+            self.objects[relative] = data
+
+        def read(self, relative):
+            if relative not in self.objects:
+                from orchestra.publish import PublishError
+
+                raise PublishError(f"the store refused GET runs/run-1/shared/{relative}: HTTP 404")
+            return self.objects[relative]
+
+        def exists(self, relative):
+            return relative in self.objects
+
+    def test_a_shared_write_lands_in_the_store_and_not_on_the_mount(self):
+        store = self.Store()
+        sandbox = self.sandbox(store)
+        sandbox.write_text("runs/run-1/shared/notes/a.md", "# a")
+        self.assertEqual(store.objects, {"notes/a.md": b"# a"})
+        self.assertFalse((sandbox.workspace_root / "runs/run-1/shared/notes/a.md").exists())
+
+    def test_a_shared_read_comes_from_the_store(self):
+        store = self.Store()
+        sandbox = self.sandbox(store)
+        store.objects["notes/a.md"] = b"# from the store"
+        self.assertEqual(sandbox.read_text("runs/run-1/shared/notes/a.md"), "# from the store")
+        self.assertTrue(sandbox.exists("runs/run-1/shared/notes/a.md"))
+
+    def test_a_path_outside_the_shared_area_keeps_using_the_mount(self):
+        store = self.Store()
+        sandbox = self.sandbox(store)
+        sandbox.write_text("runs/run-1/artifacts/local.md", "local")
+        self.assertEqual(store.objects, {})
+        self.assertEqual((sandbox.workspace_root / "runs/run-1/artifacts/local.md").read_text(), "local")
+
+    def test_another_runs_shared_area_is_not_shared(self):
+        store = self.Store()
+        sandbox = self.sandbox(store)
+        sandbox.write_text("runs/run-2/shared/x.md", "not mine")
+        self.assertEqual(store.objects, {})

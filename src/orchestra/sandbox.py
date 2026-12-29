@@ -17,6 +17,7 @@ import os
 import posixpath
 import shutil
 from pathlib import Path
+from typing import Any
 
 MAX_PATH_LEN = 240
 
@@ -69,7 +70,8 @@ def _without_extended_prefix(path: Path, root: Path) -> Path:
 class Sandbox:
     """Resolves and guards every filesystem access made by an agent."""
 
-    def __init__(self, workspace_root: Path, inputs_root: Path, write_quota_bytes: int) -> None:
+    def __init__(self, workspace_root: Path, inputs_root: Path, write_quota_bytes: int,
+                 store: Any = None) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.inputs_root = Path(inputs_root).resolve()
         if not self.workspace_root.is_dir():
@@ -78,6 +80,19 @@ class Sandbox:
             raise SandboxError(f"inputs root does not exist: {self.inputs_root}")
         self.write_quota_bytes = write_quota_bytes
         self.bytes_written = 0
+        #: The run's shared area, when the store holds it. Paths under
+        #: ``runs/<run>/shared/`` go there instead of the workspace mount; everything else keeps
+        #: the meaning it always had, so this is one switch in one place rather than a branch in
+        #: every caller.
+        self.store = store
+
+    def _shared(self, relative: str) -> str | None:
+        """The path relative to the shared area, or None when this is not a shared path."""
+        if self.store is None:
+            return None
+        cleaned = _clean(relative)
+        root = f"runs/{self.store.run_id}/shared/"
+        return cleaned[len(root):] if cleaned.startswith(root) else None
 
     # -- resolution ---------------------------------------------------------
     def _resolve(self, root: Path, relative: str, *, write: bool) -> Path:
@@ -101,6 +116,12 @@ class Sandbox:
 
     # -- reads --------------------------------------------------------------
     def read_text(self, relative: str, *, where: str = "workspace", max_bytes: int = 1_000_000) -> str:
+        shared = self._shared(relative) if where == "workspace" else None
+        if shared is not None:
+            data = self.store.read(shared)
+            if len(data) > max_bytes:
+                raise SandboxError(f"file too large to read: {relative} ({len(data)} bytes)")
+            return data.decode("utf-8", errors="replace")
         path = self.ipath(relative) if where == "inputs" else self.wpath(relative)
         if not path.is_file():
             raise SandboxError(f"not a file: {relative}")
@@ -110,6 +131,9 @@ class Sandbox:
         return data.decode("utf-8", errors="replace")
 
     def exists(self, relative: str, *, where: str = "workspace") -> bool:
+        shared = self._shared(relative) if where == "workspace" else None
+        if shared is not None:
+            return bool(self.store.exists(shared))
         try:
             path = self.ipath(relative) if where == "inputs" else self.wpath(relative)
         except PathEscape:
@@ -135,6 +159,11 @@ class Sandbox:
             raise QuotaExceeded(
                 f"write quota exceeded: {self.bytes_written + len(payload)} > {self.write_quota_bytes} bytes"
             )
+        shared = self._shared(relative)
+        if shared is not None:
+            self.store.write(shared, payload)
+            self.bytes_written += len(payload)
+            return self.workspace_root / "runs" / self.store.run_id / "shared" / shared
         path = self.wpath(relative, write=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
