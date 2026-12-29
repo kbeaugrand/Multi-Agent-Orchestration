@@ -208,6 +208,34 @@ services:
     mem_limit: 128m
     restart: "no"
 
+  # A page inside the network, so the browser has something to load that does not
+  # depend on anyone else's uptime. Its host is what the allowlist names in the CI
+  # proof and in the README example.
+  pages:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    profiles: ["web"]
+    # The image entrypoint is `python -m orchestra`, so it has to be replaced here
+    # or the command becomes an argument to the CLI.
+    entrypoint: ["python"]
+    command: ["-m", "http.server", "8080", "--directory", "/pages"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,mode=1777
+    volumes:
+      - ./data/pages:/pages:ro
+    networks:
+      - weblan
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 128m
+    restart: "no"
+
   browser:
     image: ${ORCH_BROWSER_IMAGE:-mcr.microsoft.com/playwright/python:v1.49.0-noble}
     profiles: ["web"]

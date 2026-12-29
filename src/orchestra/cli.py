@@ -432,6 +432,40 @@ def _cmd_scheduler(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_web(args: argparse.Namespace) -> int:
+    """Open a page in the browser sidecar, keep the screenshot, record the decisions."""
+    from .registry import Registry
+    from .webbrowser import WebBrowser, WebRefused
+    from .webproxy import parse_allowlist
+
+    config = Config.from_env()
+    registry = Registry(config.workspace / "runs" / config.run_id / "registry.sqlite", config.run_id)
+    browser = WebBrowser(
+        config.web_endpoint,
+        rules=parse_allowlist(config.web_allowed_hosts),
+        proxy=config.web_proxy,
+        run_dir=config.workspace / "runs" / config.run_id,
+        record=lambda step: registry.record_web_step(
+            host=str(step.get("host", "")),
+            port=int(step.get("port", 0) or 0),
+            method=str(step.get("method", "")),
+            allowed=bool(step.get("allowed")),
+            reason=str(step.get("reason", "")),
+        ),
+    )
+    try:
+        page = browser.navigate(args.url)
+        shot = browser.screenshot(args.url, args.name)
+    except WebRefused as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        registry.close()
+    print(f"{page['title']}")
+    print(shot)
+    return 0
+
+
 def _cmd_webproxy(args: argparse.Namespace) -> int:
     """Run the allowlist proxy. Every decision is one JSON line on stdout."""
     import json as _json
@@ -767,6 +801,12 @@ def build_parser() -> argparse.ArgumentParser:
     scheduler_parser.add_argument("--fired", default="/fired")
     scheduler_parser.add_argument("--queue", default="/queue")
     scheduler_parser.set_defaults(func=_cmd_scheduler)
+
+    web_parser = sub.add_parser("web", help="open a page in the browser sidecar")
+    web_parser.add_argument("action", choices=["open"])
+    web_parser.add_argument("url")
+    web_parser.add_argument("--name", default="page")
+    web_parser.set_defaults(func=_cmd_web)
 
     webproxy_parser = sub.add_parser("webproxy", help="run the allowlist proxy")
     webproxy_parser.add_argument("--listen", default="0.0.0.0:3128")

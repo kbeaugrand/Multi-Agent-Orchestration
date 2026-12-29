@@ -50,6 +50,81 @@ jobs:
           export PYTHONPATH=src ORCH_WORKSPACE=$PWD/workspace ORCH_INPUTS=$PWD/data
           python -m orchestra isolation-check
 
+  web:
+    name: web profile
+    runs-on: ubuntu-latest
+    # A hung browser must fail in minutes, not hold the workflow.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: run as the runner's uid so the bind mount is writable
+        run: |
+          echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
+      - name: build the image the proxy and the page server use
+        run: docker compose build
+      - name: start the web profile, with exactly one allowlisted host
+        run: |
+          ORCH_WEB_ALLOWED_HOSTS=pages docker compose --profile web up -d webproxy browser pages
+          docker compose --profile web ps
+      - name: a page on the allowlisted host loads and is captured
+        run: |
+          set -o pipefail
+          out=$(docker compose --profile web run --rm --no-TTY orchestra-web web open http://pages:8080/ 2>&1)
+          echo "$out"
+          echo "$out" | grep -q 'orchestra web fixture' || { echo "the page did not load"; exit 1; }
+          ls -l workspace/runs/*/web/*.png
+          test -s $(ls workspace/runs/*/web/*.png | head -1) || { echo "the screenshot is empty"; exit 1; }
+      - name: a host outside the allowlist is refused and recorded
+        run: |
+          set +e
+          out=$(docker compose --profile web run --rm --no-TTY orchestra-web web open http://example.com/ 2>&1)
+          status=$?
+          echo "$out"
+          test $status -ne 0 || { echo "the refusal did not fail the command"; exit 1; }
+          echo "$out" | grep -q 'is not in ORCH_WEB_ALLOWED_HOSTS' || { echo "no refusal reason"; exit 1; }
+
+      - name: the registry holds the allowed step and the refusal
+        run: |
+          # The registry is in the bind-mounted workspace, so the runner reads it
+          # directly: no nested heredoc inside a container, no second opinion.
+          python3 - <<'PY'
+          import glob
+          import json
+          import sqlite3
+
+          rows = []
+          for path in glob.glob("workspace/runs/*/registry.sqlite"):
+              db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+              rows += [json.loads(row[0]) for row in db.execute(
+                  "SELECT payload FROM events WHERE kind='web_step'")]
+          refused = [row for row in rows if not row["allowed"]]
+          print("steps", len(rows), "refused", len(refused))
+          assert any(row["host"] == "example.com" for row in refused), refused
+          assert any(row["allowed"] and row["host"] == "pages" for row in rows), rows
+          PY
+
+      - name: the browser has no route out except the proxy
+        run: |
+          set +e
+          docker compose --profile web run --rm --no-TTY --entrypoint python browser -c '
+import socket, sys
+try:
+    socket.create_connection(("1.1.1.1", 443), timeout=5)
+except OSError as exc:
+    print("refused as expected:", exc)
+else:
+    sys.exit("the browser reached the internet directly")
+'
+          status=$?
+          docker compose --profile web logs --no-color webproxy | tail -20
+          docker compose --profile web logs --no-color browser | tail -30
+          exit $status
+
+      - name: stop the profile
+        if: always()
+        run: docker compose --profile web down -v
+
   container:
     name: container isolation
     runs-on: ubuntu-latest
