@@ -100,6 +100,7 @@ class UnixTransportTest(unittest.TestCase):
     def setUp(self) -> None:
         if not has_unix_sockets():
             self.skipTest("no Unix domain sockets on this platform")
+        self.addCleanup(lambda: None)
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self._tmp.name)
         self.server, self.path = _server(self.dir, "unix")

@@ -28,6 +28,7 @@ mount and no peer credentials at all:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -317,6 +318,10 @@ class ConsoleServer:
                 except ConsoleLinkError as exc:
                     session.say(f"ignored: {exc}")
         finally:
+            # Half-close before closing: on Windows a hard close can reset the
+            # connection before the peer has read the last line (WinError 10054).
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_WR)
             connection.close()
             with self._lock:
                 self._attached = False
