@@ -8,6 +8,7 @@ a vague unit is the most common cause of duplicated work and scope creep.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -88,7 +89,8 @@ class TaskContract:
     payload: Mapping[str, Any] = field(default_factory=dict)
 
     # -- validation ---------------------------------------------------------
-    def validate(self, *, installed_mcp: Iterable[str] = ()) -> None:
+    def validate(self, *, installed_mcp: Iterable[str] = (), run_id: str = "") -> None:
+        """Check the contract; with ``run_id``, its deliverable must belong to that run."""
         problems: list[str] = []
 
         if not ID_RE.match(self.id or ""):
@@ -100,15 +102,26 @@ class TaskContract:
         if not self.deliverable:
             problems.append("deliverable must name the file the worker writes")
         else:
-            if self.deliverable.startswith("/") or ".." in self.deliverable.split("/"):
+            parts = self.deliverable.split("/")
+            if self.deliverable.startswith("/") or ".." in parts:
                 problems.append("deliverable must be a relative path inside the run directory")
+            # The checks below read the path segment by segment, so `./`, `//`, a
+            # backslash or a Windows alias (`plan.md.`, `contracts `) would slip past them.
+            elif (
+                "\\" in self.deliverable
+                or posixpath.normpath(self.deliverable) != self.deliverable
+                or any(part.endswith((".", " ")) for part in parts)
+            ):
+                problems.append("deliverable must be a normalised path: no '.', '//', '\\' or trailing dots")
             if not self.deliverable.startswith("runs/"):
                 problems.append("deliverable must live under runs/<run-id>/")
+            elif run_id and not self.deliverable.startswith(f"runs/{run_id}/"):
+                problems.append(f"deliverable must live under runs/{run_id}/, the current run")
             if not self.deliverable.endswith((".json", ".md")):
                 problems.append("deliverable must be a .json or .md file")
-            parts = self.deliverable.split("/")
-            if (len(parts) == 3 and parts[2] in RESERVED_RUN_FILES) or (
-                len(parts) > 3 and parts[2] in RESERVED_RUN_DIRS
+            lowered = self.deliverable.lower().split("/")
+            if (len(lowered) == 3 and lowered[2] in RESERVED_RUN_FILES) or (
+                len(lowered) > 3 and lowered[2] in RESERVED_RUN_DIRS
             ):
                 problems.append("deliverable would overwrite a run file; use runs/<run-id>/artifacts/<name>")
         if not self.acceptance:
@@ -145,7 +158,9 @@ class TaskContract:
 
     # -- (de)serialisation --------------------------------------------------
     @classmethod
-    def from_dict(cls, raw: Mapping[str, Any], *, installed_mcp: Iterable[str] = ()) -> TaskContract:
+    def from_dict(
+        cls, raw: Mapping[str, Any], *, installed_mcp: Iterable[str] = (), run_id: str = ""
+    ) -> TaskContract:
         missing = [name for name in MANDATORY_FIELDS if name not in raw]
         if missing:
             raise ContractError(f"missing mandatory field(s): {', '.join(missing)}")
@@ -163,7 +178,7 @@ class TaskContract:
             )
         except TypeError as exc:
             raise ContractError(f"malformed contract: {exc}") from exc
-        contract.validate(installed_mcp=installed_mcp)
+        contract.validate(installed_mcp=installed_mcp, run_id=run_id)
         return contract
 
     def to_dict(self) -> dict[str, Any]:
@@ -197,7 +212,7 @@ class TaskContract:
 
 
 def validate_plan(
-    contracts: Iterable[TaskContract], max_units: int, *, installed_mcp: Iterable[str] = ()
+    contracts: Iterable[TaskContract], max_units: int, *, installed_mcp: Iterable[str] = (), run_id: str = ""
 ) -> list[TaskContract]:
     """Validate a whole plan: unique ids, known dependencies, no cycles."""
     plan = list(contracts)
@@ -208,7 +223,7 @@ def validate_plan(
 
     seen: dict[str, TaskContract] = {}
     for contract in plan:
-        contract.validate(installed_mcp=installed_mcp)
+        contract.validate(installed_mcp=installed_mcp, run_id=run_id)
         if contract.id in seen:
             raise ContractError(f"duplicate unit id: {contract.id}")
         seen[contract.id] = contract
@@ -284,19 +299,21 @@ def extract_question(raw: str) -> LeadQuestion | None:
     return LeadQuestion(text, choices)
 
 
-def parse_plan(raw: str, *, installed_mcp: Iterable[str] = ()) -> list[TaskContract]:
+def parse_plan(raw: str, *, installed_mcp: Iterable[str] = (), run_id: str = "") -> list[TaskContract]:
     """Parse the lead agent's JSON plan into validated contracts.
 
     Local models wrap JSON in prose or fences, so the extraction is tolerant; what
     it finds still has to pass every contract check below.
     """
-    result = parse_plan_or_reply(raw, installed_mcp=installed_mcp)
+    result = parse_plan_or_reply(raw, installed_mcp=installed_mcp, run_id=run_id)
     if isinstance(result, str):
         raise ContractError("expected a plan, got a direct reply")
     return result
 
 
-def parse_plan_or_reply(raw: str, *, installed_mcp: Iterable[str] = ()) -> list[TaskContract] | str:
+def parse_plan_or_reply(
+    raw: str, *, installed_mcp: Iterable[str] = (), run_id: str = ""
+) -> list[TaskContract] | str:
     """A direct reply is a separate outcome, never an empty or unvalidated plan."""
     try:
         data = extract_json(raw)
@@ -310,4 +327,4 @@ def parse_plan_or_reply(raw: str, *, installed_mcp: Iterable[str] = ()) -> list[
     units = data.get("units") if isinstance(data, dict) else data
     if not isinstance(units, list):
         raise ContractError("plan must be a JSON object with a 'units' array")
-    return [TaskContract.from_dict(unit, installed_mcp=installed_mcp) for unit in units]
+    return [TaskContract.from_dict(unit, installed_mcp=installed_mcp, run_id=run_id) for unit in units]
