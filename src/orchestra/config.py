@@ -96,6 +96,9 @@ class Config:
     queue_dir: str
     mcp_dir: str
     mcp_index: str
+    web_endpoint: str
+    web_proxy: str
+    web_allowed_hosts: str
     launcher_image: str
     agent_gid: int
     run_id: str
@@ -180,6 +183,9 @@ class Config:
             queue_dir=_str("ORCH_QUEUE_DIR", "").strip(),
             mcp_dir=_str("ORCH_MCP_DIR", "").strip(),
             mcp_index=_str("ORCH_MCP_INDEX", "").strip(),
+            web_endpoint=_str("ORCH_WEB_ENDPOINT", "").strip(),
+            web_proxy=_str("ORCH_WEB_PROXY", "").strip(),
+            web_allowed_hosts=_str("ORCH_WEB_ALLOWED_HOSTS", "").strip(),
             launcher_image=_str("ORCH_LAUNCHER_IMAGE", "orchestra-demo:local").strip(),
             agent_uid=_int("ORCH_AGENT_UID", 10001, minimum=1),
             agent_gid=_int("ORCH_AGENT_GID", 10001, minimum=1),
