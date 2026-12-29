@@ -14,7 +14,10 @@ services:
       dockerfile: docker/Dockerfile
     image: orchestra-demo:local
     profiles: ["llm"]
-    command: ["python", "/stub/modelstub.py"]
+    # The image's entrypoint is `python -m orchestra`, so a `command` here would be
+    # appended to it and the container would run the orchestra CLI instead of the
+    # stub. The entrypoint is replaced, not extended.
+    entrypoint: ["python", "/stub/modelstub.py"]
     user: "10001:10001"
     read_only: true
     tmpfs:

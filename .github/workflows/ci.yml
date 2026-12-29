@@ -68,6 +68,14 @@ jobs:
           # depend on someone else's uptime and on a credential. See compose.llm-ci.yaml.
           docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm up -d modelstub modelrelay
           docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm ps
+          # A stub that is not running turns every later step into a confusing
+          # "RemoteDisconnected" from the relay. Say it here instead.
+          running=$(docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm ps --status running --services | grep -cx modelstub || true)
+          if [ "$running" != "1" ]; then
+            echo "the stub is not running"
+            docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm logs --no-color modelstub
+            exit 1
+          fi
           docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm logs --no-color modelstub
 
       - name: the orchestrator reaches the model through the relay, and nothing else

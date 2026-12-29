@@ -51,6 +51,10 @@ class StubIsCiOnlyTest(unittest.TestCase):
         override = Path("compose.llm-ci.yaml").read_text(encoding="utf-8")
         stub = block(override, "modelstub")
         self.assertIn('profiles: ["llm"]', stub)
+        # The image's entrypoint is `python -m orchestra`: a `command` would be
+        # appended to it and the container would run the CLI, not the stub.
+        self.assertIn('entrypoint: ["python", "/stub/modelstub.py"]', stub)
+        self.assertNotIn("command:", stub)
         self.assertIn("- modelegress", stub)
         self.assertNotIn("model\n", stub)
         self.assertIn("read_only: true", stub)
