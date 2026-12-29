@@ -107,14 +107,14 @@ class TaskContract:
                 problems.append("deliverable must be a relative path inside the run directory")
             # The checks below read the path segment by segment, so `./`, `//`, a
             # backslash or a Windows alias (`plan.md.`, `contracts `, the 8.3 short
-            # name `CONTRA~1`) would slip past them.
+            # name `CONTRA~1`, the NTFS stream `contracts:$I30:$INDEX_ALLOCATION`)
+            # would slip past them.
             elif (
-                "\\" in self.deliverable
-                or "~" in self.deliverable
+                any(char in self.deliverable for char in "\\~:")
                 or posixpath.normpath(self.deliverable) != self.deliverable
                 or any(part.endswith((".", " ")) for part in parts)
             ):
-                problems.append("deliverable must be a normalised path: no '.', '//', '\\', '~' or trailing dots")
+                problems.append("deliverable must be a normalised path: no '.', '//', '\\', '~', ':' or trailing dots")
             if not self.deliverable.startswith("runs/"):
                 problems.append("deliverable must live under runs/<run-id>/")
             elif run_id and not self.deliverable.startswith(f"runs/{run_id}/"):
