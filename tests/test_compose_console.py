@@ -128,8 +128,8 @@ class MemoryWiringTest(unittest.TestCase):
         neo4j = block(self.text, "neo4j")
         self.assertNotIn("ports:", neo4j)
 
-    def test_chat_start_brings_the_database_up_with_the_rest(self) -> None:
-        # One command, or a person has to know to start a database first - and the
-        # README does not say so.
+    def test_chat_start_brings_the_database_and_the_vault_up_with_the_rest(self) -> None:
+        # One command, or a person has to know to start a database and a vault first -
+        # and the README does not say so.
         cli = Path("src/orchestra/cli.py").read_text(encoding="utf-8")
-        self.assertIn('"up", "-d", "neo4j", "trigger", "scheduler", "console"', cli)
+        self.assertIn('"up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"', cli)

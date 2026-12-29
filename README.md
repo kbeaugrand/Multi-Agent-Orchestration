@@ -271,6 +271,13 @@ a source is a claim nobody can check. A database that is configured but unreacha
 recorded warning (`memory_refused`), never a failed run: the work someone asked for does
 not stop because a store did not answer.
 
+Secrets live in a vault, not in the environment. OpenBao runs as a service of its own on
+an internal `secrets` network whose only other members are the orchestrator and the
+console; a secret is read by name, at the moment of use, through a small HTTP client with
+no added dependency. A value the vault handed out is redacted like a value from the file,
+and a vault that does not answer fails the one operation that needed it, with a named
+reason, instead of the run.
+
 The console shows all of it on `/memory`: themes as groups, entities with their kind,
 relations as labelled arrows whose statement, source and state sit under the graph and
 in the arrow's `<title>`, and the entries with the entities they mention. Inline SVG, no
@@ -279,7 +286,20 @@ reports a hand-edited one.
 
 ## Quickstart
 
-Docker (the intended way):
+Docker (the intended way). Two values are required in `.env`, and compose refuses to
+start without either - it names the missing one instead of starting something half
+configured:
+
+```sh
+cp .env.example .env
+# ORCH_NEO4J_PASSWORD: the database that holds long-term memory
+# ORCH_VAULT_TOKEN:     the token that opens the vault (OpenBao). In dev mode it is the
+#                       root token, so make it long and random.
+```
+
+Nothing else changes on Windows: both values are read from `.env`, not exported by a
+shell.
+
 
 ```sh
 make docker-build
