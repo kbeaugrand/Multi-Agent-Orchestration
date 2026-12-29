@@ -130,7 +130,8 @@ class S3Client:
         path = f"/{self.config.bucket}/{urllib.parse.quote(key.lstrip('/'), safe='/-_.~')}"
         url = f"{self.config.endpoint}{path}"
         request = urllib.request.Request(url, data=payload if data is not None else None, method=method)  # noqa: S310
-        request.add_header("Host", self._host)
+        # No explicit Host header: http.client already sends one, and a duplicate made
+        # the server compute a different canonical request than the one we signed.
         request.add_header("x-amz-content-sha256", payload_hash)
         request.add_header("x-amz-date", amz_date)
         request.add_header("Authorization", self._authorization(method, key, payload_hash, amz_date, date))
@@ -158,7 +159,6 @@ class S3Client:
         date = stamp.strftime("%Y%m%d")
         url = f"{self.config.endpoint}/{urllib.parse.quote(self.config.bucket, safe='')}"
         request = urllib.request.Request(url, data=payload, method="PUT")  # noqa: S310
-        request.add_header("Host", self._host)
         request.add_header("x-amz-content-sha256", payload_hash)
         request.add_header("x-amz-date", amz_date)
         request.add_header(
