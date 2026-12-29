@@ -104,8 +104,10 @@ jobs:
 
       - name: the registry holds the allowed step and the refusal
         run: |
-          # The registry is in the bind-mounted workspace, so the runner reads it
-          # directly: no nested heredoc inside a container, no second opinion.
+          # The registry is in the bind-mounted workspace, but the orchestrator runs as
+          # root inside the container, so the runner needs read access before it can
+          # open the file read-only.
+          sudo chmod -R a+rX workspace/runs
           python3 - <<'PY'
           import glob
           import json
