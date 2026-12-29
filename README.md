@@ -179,6 +179,12 @@ the units run, progress and questions come back on the same prompt, and when the
 finishes you get the prompt again for the next request. An empty line or Ctrl-D ends
 the session; Ctrl-D during a run detaches and the run keeps going.
 
+Each request is its own run, and the session remembers them: `workspace/chats/<session>.jsonl`
+holds what each request asked and what came of it (status, report path), and the lead reads
+the last eight into its planning prompt, so "now summarise it" knows what "it" is. `--session`
+resumes a session by name. A run started outside a chat gets no history and plans exactly as
+before.
+
 The conversation is written to `workspace/runs/<run>/console.log`, one JSON object per
 line, both directions. Detach with Ctrl-D, come back with `orchestra chat --run <id>`, and
 the earlier exchange is printed before the live one continues. A transcript that cannot be
