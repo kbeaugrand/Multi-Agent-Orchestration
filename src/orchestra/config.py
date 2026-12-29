@@ -92,6 +92,8 @@ class Config:
     unit_timeout_s: int
     exec_timeout_s: int
     agent_uid: int
+    launcher_socket: str
+    launcher_image: str
     agent_gid: int
     run_id: str
     inject_fault: bool
@@ -171,6 +173,8 @@ class Config:
             unit_timeout_s=_int("ORCH_UNIT_TIMEOUT_S", 300, minimum=5),
             exec_timeout_s=_int("ORCH_EXEC_TIMEOUT_S", 30, minimum=1),
             # Agent-run code must not share our uid, or it can write the store.
+            launcher_socket=_str("ORCH_LAUNCHER_SOCKET", "").strip(),
+            launcher_image=_str("ORCH_LAUNCHER_IMAGE", "orchestra-demo:local").strip(),
             agent_uid=_int("ORCH_AGENT_UID", 10001, minimum=1),
             agent_gid=_int("ORCH_AGENT_GID", 10001, minimum=1),
             run_id=run_id,

@@ -305,6 +305,16 @@ The rules above follow the published evidence on multi-agent systems, not taste:
   validated procedures rather than prose, with an acceptance gate and a regression
   budget.
 
+## The one privileged piece
+
+Agents and code are meant to run in throwaway sibling containers, which needs a
+process that can talk to the Docker daemon - and a process with that socket can own
+the host. It is isolated as far as it can be (own service, no network, read-only
+root, no capabilities, a minimal JSON request schema with an allowlist) but the risk
+is not removable by configuration: run this on a VM or a machine you are willing to
+lose. The details, the residual risk and the alternatives (socket proxy, rootless
+Docker, sysbox/gVisor) are in [docs/security-model.md](docs/security-model.md).
+
 ## Contributing
 
 Every change goes through the same loop: an issue carrying the specification and its
