@@ -89,12 +89,14 @@ class IsolatedModeTargetsTest(unittest.TestCase):
         self.assertIn("docker compose up -d trigger", target)
         self.assertIn("$(HOST_ENV)", target)
         self.assertIn("$(addprefix -e ,$(ISOLATED_ENV))", target)
-        self.assertIn("orchestra run", target)
+        # The demo carries the `demo` profile; `run` alone would also need a task.
+        self.assertIn("--profile demo", target)
+        self.assertIn("orchestra demo", target)
 
     def test_docker_llm_isolated_uses_the_llm_profile(self) -> None:
         target = self._target("docker-llm-isolated")
         self.assertIn("--profile llm up -d trigger", target)
-        self.assertIn("orchestra-llm run", target)
+        self.assertIn("orchestra-llm demo", target)
         self.assertIn("$(addprefix -e ,$(ISOLATED_ENV))", target)
 
     def test_down_stops_the_stack(self) -> None:

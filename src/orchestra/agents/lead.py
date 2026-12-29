@@ -22,7 +22,15 @@ from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
 from ..config import Config
-from ..contracts import ContractError, TaskContract, parse_plan, tool_catalogue, validate_plan
+from ..contracts import (
+    ContractError,
+    LeadQuestion,
+    TaskContract,
+    extract_question,
+    parse_plan,
+    tool_catalogue,
+    validate_plan,
+)
 from ..observability import EventLog, render_report
 from ..providers import build_provider
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
@@ -53,6 +61,28 @@ def plan_system_prompt(installed_mcp: list[str]) -> str:
         + "\n\n`allowed_tools` may only contain these names, exactly: "
         + tool_catalogue(installed_mcp)
         + ". Any other name rejects the whole plan.\n"
+    )
+
+
+def plan_after_question(user: str, question: LeadQuestion, answer: str | None) -> str:
+    """The replan prompt: what was asked, and what the person said.
+
+    No answer is a real outcome (no console, or nobody replied in time), so the model is
+    told to plan anyway with its best interpretation rather than ask again - a question
+    must never be the reason a run stops.
+    """
+    if answer is None:
+        return (
+            user
+            + f"\n\nYou asked the person: {question.text}\n"
+            + "Nobody answered. Do not ask again: produce the plan now with your best "
+            + "interpretation, and say in the units' `out_of_scope` what you assumed.\n"
+        )
+    return (
+        user
+        + f"\n\nYou asked the person: {question.text}\n"
+        + f"The person answered: {answer}\n"
+        + "Produce the plan now, using that answer. Do not ask another question.\n"
     )
 
 
@@ -93,32 +123,48 @@ class Lead:
             f"Team size: up to {self.config.max_workers} units run in parallel per wave.\n"
         )
         system = plan_system_prompt(self._installed_mcp())
-        completion = self.provider.complete(
-            tag="plan",
-            system=system,
-            user=user,
-            model=self.config.model_lead,
-            metadata={"modules": modules, "run_prefix": self.run_dir},
-        )
-        self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
-        self.catalog.append(
-            session_id=self.config.run_id,
-            actor="lead",
-            kind="plan",
-            model=completion.model,
-            prompt=system + "\n\n---\n\n" + user,
-            response=completion.text,
-            tokens_in=completion.tokens_in,
-            tokens_out=completion.tokens_out,
-        )
+        prompt = user
+        raw = ""
+        for attempt in (0, 1):
+            completion = self.provider.complete(
+                tag="plan",
+                system=system,
+                user=prompt,
+                model=self.config.model_lead,
+                metadata={"modules": modules, "run_prefix": self.run_dir},
+            )
+            self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="plan" if attempt == 0 else "plan_after_question",
+                model=completion.model,
+                prompt=system + "\n\n---\n\n" + prompt,
+                response=completion.text,
+                tokens_in=completion.tokens_in,
+                tokens_out=completion.tokens_out,
+            )
+            raw = completion.text
+            question = extract_question(raw)
+            if question is None:
+                break
+            if attempt == 1:
+                # A second question in a row is not asked: the run carries on with the
+                # best interpretation, and the record says the question was dropped. Two
+                # questions are the point where a loop would start.
+                self._record_question(question, answer=None, outcome="asked-again")
+                self.log.emit("warn", "the lead asked a second question; ignoring it")
+                break
+            answer = self._ask_question(question)
+            prompt = plan_after_question(user, question, answer)
 
         try:
-            plan = validate_plan(parse_plan(completion.text), self.config.max_units)
+            plan = validate_plan(parse_plan(raw), self.config.max_units)
         except ContractError as first_error:
             # One repair round: show the rejection and ask for a corrected plan.
             self.log.emit("warn", "plan rejected, asking for a repair", error=str(first_error))
             repair_user = (
-                user
+                prompt
                 + f"\n\nYour previous plan was rejected: {first_error}\n"
                 + "`allowed_tools` may only contain these names, exactly: "
                 + tool_catalogue(self._installed_mcp())
@@ -373,6 +419,57 @@ class Lead:
         console = getattr(self, "console", None)
         if console is not None:
             console.notify({"type": "progress", "unit": unit, "state": state, **extra})
+
+    def _record_question(self, question: LeadQuestion, *, answer: str | None, outcome: str) -> None:
+        self.registry.log(
+            "lead_question",
+            None,
+            {
+                "question": question.text,
+                "choices": list(question.choices),
+                "answer": answer,
+                "outcome": outcome,
+            },
+        )
+
+    def _ask_question(self, question: LeadQuestion) -> str | None:
+        """Ask the person a question on the console and return the answer, or None.
+
+        Unlike a validation, no answer is not a refusal: the run continues with the best
+        interpretation and the record says which of the three reasons applied.
+        """
+        console = getattr(self, "console", None)
+        self.question_count = getattr(self, "question_count", 0) + 1
+        question_id = f"lead-question-{self.question_count}"
+        if console is None or console.session is None:
+            self._record_question(question, answer=None, outcome="no-console")
+            self.log.emit("session", "the lead wanted to ask a question; no console attached")
+            return None
+        assert self.responder is not None
+        self.responder.expect(question_id)
+        answer: str | None = None
+        try:
+            sent = console.notify(
+                {
+                    "type": "ask",
+                    "id": question_id,
+                    "text": question.text,
+                    "choices": list(question.choices),
+                }
+            )
+            if not sent:
+                outcome = "no-console"
+            else:
+                reply = self.responder.wait(question_id, self.config.console_timeout_s)
+                if reply is None:
+                    outcome = "timeout"
+                else:
+                    answer = str(reply.get("text") or "").strip() or None
+                    outcome = "answered" if answer else "empty-answer"
+        finally:
+            self.responder.forget(question_id)
+        self._record_question(question, answer=answer, outcome=outcome)
+        return answer
 
     def _ask_person(self, request_id: str, what: str, details: dict[str, Any]) -> str:
         """Send a validation and wait for the answer: approve, deny, or no answer."""

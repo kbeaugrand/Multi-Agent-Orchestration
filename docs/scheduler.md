@@ -47,11 +47,11 @@ of refusing a write), it needs key management, and it is easier to get wrong.
 ## Commands
 
 ```sh
-docker compose run --rm orchestra schedule add --id nightly --every 300 \
+docker compose --profile demo run --rm orchestra schedule add --id nightly --every 300 \
     --unit audit --command python -I -S main.py
-docker compose run --rm orchestra schedule list
-docker compose run --rm orchestra schedule remove --id nightly
-docker compose run --rm orchestra schedule sync     # fired/ -> registry
+docker compose --profile demo run --rm orchestra schedule list
+docker compose --profile demo run --rm orchestra schedule remove --id nightly
+docker compose --profile demo run --rm orchestra schedule sync     # fired/ -> registry
 ```
 
 `schedule add` refuses at creation what the trigger would refuse at firing: an image

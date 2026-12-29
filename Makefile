@@ -94,7 +94,7 @@ docker-demo:
 	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra demo
 
 docker-check:
-	$(DOCKER_ENV) docker compose run --rm orchestra isolation-check --container
+	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra isolation-check --container
 
 # Real model on the host (LM Studio). Reads .env; see .env.example.
 docker-llm:
@@ -114,11 +114,11 @@ ISOLATED_ENV := ORCH_QUEUE_DIR=/queue ORCH_LAUNCHER_IMAGE=orchestra-demo:local
 
 docker-isolated:
 	$(DOCKER_ENV) $(HOST_ENV) docker compose up -d trigger
-	$(DOCKER_ENV) docker compose run --rm $(addprefix -e ,$(ISOLATED_ENV)) orchestra run
+	$(DOCKER_ENV) docker compose --profile demo run --rm $(addprefix -e ,$(ISOLATED_ENV)) orchestra demo
 
 docker-llm-isolated:
 	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile llm up -d trigger
-	$(DOCKER_ENV) docker compose --profile llm run --rm $(addprefix -e ,$(ISOLATED_ENV)) orchestra-llm run
+	$(DOCKER_ENV) docker compose --profile llm run --rm $(addprefix -e ,$(ISOLATED_ENV)) orchestra-llm demo
 
 docker-isolated-down:
 	$(DOCKER_ENV) docker compose --profile llm down
@@ -127,7 +127,7 @@ docker-isolated-down:
 # only). This target writes the same pages as files instead, for a machine where
 # publishing a port is not wanted.
 docker-export:
-	$(DOCKER_ENV) docker compose run --rm orchestra export --out /workspace/console
+	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra export --out /workspace/console
 
 clean:
 	rm -rf workspace/runs workspace/skills .ruff_cache .mypy_cache

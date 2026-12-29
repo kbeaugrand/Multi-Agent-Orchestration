@@ -129,8 +129,8 @@ guarantees, and what it does not, is spelled out in [registry.md](registry.md).
   10001), repair just its ownership once, then check the history:
 
   ```sh
-  docker compose run --rm --no-deps --cap-add CHOWN --entrypoint chown orchestra --no-dereference --from=10001 0:0 /workspace/catalog.sqlite
-  docker compose run --rm --no-deps orchestra catalog
+  docker compose --profile demo run --rm --no-deps --cap-add CHOWN --entrypoint chown orchestra --no-dereference --from=10001 0:0 /workspace/catalog.sqlite
+  docker compose --profile demo run --rm --no-deps orchestra catalog
   ```
 
   Opening the catalog sets mode `0600`. If the chain is **BROKEN**, restore a
