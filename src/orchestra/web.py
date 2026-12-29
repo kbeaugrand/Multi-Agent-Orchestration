@@ -930,7 +930,8 @@ old one stays readable.</p>
             for relation in relations
         )
         entity_rows = "".join(
-            f"<tr><td>{esc(entity.name)}</td><td>{esc(entity.kind)}</td><td>{esc(entity.scope)}</td>"
+            f"<tr><td>{esc(entity.name)}</td><td>{esc(entity.kind)}</td>"
+            f"<td>{esc(', '.join(entity.aliases) or '-')}</td><td>{esc(entity.scope)}</td>"
             f"<td><span class=\"mono\">{esc(entity.source)}</span></td><td>{esc(entity.ts)}</td></tr>"
             for entity in entities
         )
@@ -938,8 +939,10 @@ old one stays readable.</p>
 <table><thead><tr><th>theme</th><th>entities</th></tr></thead>
 <tbody>{theme_rows or '<tr><td colspan="2" class="muted">no theme yet</td></tr>'}</tbody></table>
 <h2>Entities</h2>
-<table><thead><tr><th>name</th><th>kind</th><th>scope</th><th>source</th><th>when</th></tr></thead>
-<tbody>{entity_rows or '<tr><td colspan="5" class="muted">no entity yet</td></tr>'}</tbody></table>
+<p class="muted">A merged entity keeps the names it absorbed, so a relation that pointed at a
+duplicate still answers.</p>
+<table><thead><tr><th>name</th><th>kind</th><th>absorbed</th><th>scope</th><th>source</th><th>when</th></tr></thead>
+<tbody>{entity_rows or '<tr><td colspan="6" class="muted">no entity yet</td></tr>'}</tbody></table>
 <h2>Relations</h2>
 <p class="muted">A relation is a statement with two ends, sourced like an entry:
 the predicate is on the arrow; the sentence, the source and the state are in the table.</p>
