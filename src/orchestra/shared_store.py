@@ -87,7 +87,13 @@ class Identity:
 
 
 def unit_grant(run_id: str, unit_id: str, inputs: list[str]) -> Grant:
-    """A unit writes its own prefix and reads the shared area and what its inputs name.
+    """A unit writes its own prefix and the shared area, and reads what its inputs name.
+
+    The shared area is written by units - it exists for the artefacts one unit produces and
+    another reads - so a grant that only let them read it would be a grant no real unit could
+    work with. The real store proved that: the first version of this function granted reading
+    the shared area and writing only the unit's own prefix, and the job answered 403 on the
+    first artefact a unit tried to publish for its siblings.
 
     ``inputs`` are unit ids the contract declared as its inputs, so a unit reads the artefacts
     of exactly those units - not the whole run, and not a path someone typed into a payload.
@@ -97,7 +103,7 @@ def unit_grant(run_id: str, unit_id: str, inputs: list[str]) -> Grant:
         prefix = unit_prefix(run_id, other)
         if prefix not in reads and prefix != unit_prefix(run_id, unit_id):
             reads.append(prefix)
-    return Grant(write=(unit_prefix(run_id, unit_id),), read=tuple(reads))
+    return Grant(write=(unit_prefix(run_id, unit_id), shared_prefix(run_id)), read=tuple(reads))
 
 
 def lead_grant(run_id: str) -> Grant:

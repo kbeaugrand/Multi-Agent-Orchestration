@@ -80,7 +80,9 @@ class KeyTests(unittest.TestCase):
 class GrantTests(unittest.TestCase):
     def test_a_unit_reads_the_shared_area_and_the_units_its_inputs_name(self):
         grant = unit_grant("run-1", "summary", ["audit-mod_01", "audit-mod_02"])
-        self.assertEqual(grant.write, ("runs/run-1/units/summary/",))
+        self.assertEqual(
+            grant.write, ("runs/run-1/units/summary/", "runs/run-1/shared/")
+        )
         self.assertEqual(
             grant.read,
             (
