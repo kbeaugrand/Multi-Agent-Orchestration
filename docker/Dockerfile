@@ -24,6 +24,9 @@ RUN groupadd --gid 10001 orchestra \
 WORKDIR /app
 COPY --chown=root:root src ./src
 COPY --chown=root:root pyproject.toml README.md ./
+# The MCP fixture server: a sibling container runs it in the CI proof, so it has to
+# be in the image, root-owned and read-only like the rest.
+COPY --chown=root:root docker/mcp ./docker/mcp
 
 # The only writable directory in the image. Everything else stays root-owned and
 # read-only once the root filesystem is mounted read-only at run time.

@@ -316,6 +316,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             install_dir=install_dir,
             queue_dir=queue_dir,
             unit_id=args.unit,
+            agent=args.agent,
             timeout_s=args.timeout,
             image=config.launcher_image,
         )
@@ -325,6 +326,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             exit_code=int(outcome["exit_code"]),
             duration_ms=int(float(outcome["duration_s"]) * 1000),
             manifest_sha256=str(outcome.get("manifest_sha256", "")),
+            agent=args.agent,
         )
     except mcp.McpError as exc:
         print(f"refused: {exc}", file=sys.stderr)
