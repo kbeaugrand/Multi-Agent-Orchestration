@@ -135,10 +135,12 @@ make export     # the same pages as static HTML, for a machine with no port
 ```
 
 `make docker-up` starts the scheduler, the trigger, one demo run and a `console`
-service that serves `./workspace` read-only. That service is the only container in
-this repo that publishes a port, and the port is bound to `127.0.0.1`: nothing off
-the machine can reach it. It holds no Docker socket, joins no agent network, cannot
-write the workspace and cannot change a run - it only shows one. A published port
+service that serves `./workspace`. That service is the only container in this repo
+that publishes a port, and the port is bound to `127.0.0.1`: nothing off the machine
+can reach it. It holds no Docker socket, joins no agent network, opens the catalog
+read-only and cannot change a run - it only shows one. Its workspace mount is
+read-write because SQLite's WAL needs a shared-memory file next to the database; the
+process itself never appends. A published port
 needs an ordinary bridge network, so the container does have a route in principle;
 nothing in it needs one, and `docs/security-model.md` states the trade-off instead
 of claiming "no container publishes a port".

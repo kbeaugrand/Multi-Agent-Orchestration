@@ -32,8 +32,16 @@ class ConsoleServiceTest(unittest.TestCase):
 
     def test_it_serves_the_workspace_on_the_console_port(self) -> None:
         self.assertIn('command: ["serve", "--host", "0.0.0.0", "--port", "8080"]', self.console)
-        self.assertIn("- ./workspace:/workspace:ro", self.console)
         self.assertIn("- ./data:/data:ro", self.console)
+
+    def test_the_workspace_mount_is_writable_for_one_reason(self) -> None:
+        # Not `:ro`: the catalog is a WAL database and SQLite needs a shared-memory
+        # file next to it, which a read-only mount refuses ("unable to open database
+        # file"). The process still opens the catalog read-only, and the reason is
+        # written at the mount rather than left to be guessed.
+        self.assertIn("- ./workspace:/workspace\n", self.console)
+        self.assertNotIn("./workspace:/workspace:ro", self.console)
+        self.assertIn("WAL", self.console)
 
     def test_the_port_is_bound_to_the_loopback_interface(self) -> None:
         self.assertIn('"127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"', self.console)

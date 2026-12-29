@@ -84,8 +84,14 @@ starts. There is no shell tool in the list at all.
 port, and this page used to claim there were none - so here is exactly what changed.
 
 Kept: no Docker socket, no `queue`, `schedule` or `fired` volume, no agent network, a
-read-only root, `cap_drop: ALL`, a read-only workspace mount, and a server that opens
-the catalog read-only and never appends. It cannot change a run; it can only show one.
+read-only root, `cap_drop: ALL`, and a server that opens the catalog read-only and
+never appends. It cannot change a run through its API; it can only show one.
+
+Not kept: the workspace mount is read-write. The catalog is a WAL database, so SQLite
+needs a shared-memory file next to it, and a read-only mount answers "unable to open
+database file" - the first version of this service failed exactly that way in CI. The
+write access exists for that file; the process opens the catalog read-only. Saying
+"read-only mount" would have been a nicer sentence and a false one.
 
 Changed: the port binding is `127.0.0.1:8080`, so only the machine can reach it, and
 `ORCH_CONSOLE_PORT` moves it. What is **not** a guarantee: a published port needs an
