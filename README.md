@@ -262,7 +262,8 @@ by reading the destination from `ORCH_BASE_URL` once at start-up. That is a prop
 the relay, not of the network. What `orchestra-llm` can reach beyond the relay depends
 on your Docker version and firewall, not on a promise in this file - which is exactly why `orchestra netcheck` exists: it probes
 the model endpoint (expected reachable) and three external endpoints (expected
-refused), and exits non-zero if the answer contradicts the design. The filesystem
+refused), and exits non-zero if the answer contradicts the design. The CI job `llm profile` runs that check against a stub upstream behind the relay, so
+the path is proven on Linux Docker Engine too, not only by hand. The filesystem
 isolation is identical in both services; the default service keeps the stronger
 claim of no network at all.
 
