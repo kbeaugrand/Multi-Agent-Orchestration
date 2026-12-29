@@ -230,10 +230,56 @@ class SessionCommandTest(unittest.TestCase):
         with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
             "orchestra.cli._compose", return_value=0
         ) as compose, mock.patch("subprocess.call", return_value=0) as call:
-            code = _cmd_chat(_args(start=True))
+            code = _cmd_chat(_args(start=True, mock=True))
         self.assertEqual(code, 0)
-        compose.assert_called_once_with(["up", "-d", "trigger", "scheduler", "console"])
-        self.assertEqual(call.call_args.args[0][:6], ["docker", "compose", "run", "--rm", "-it", "orchestra"])
+        # build first: a stale image would run the previous code in the container.
+        self.assertEqual(
+            compose.call_args_list,
+            [mock.call(["build"]), mock.call(["up", "-d", "trigger", "scheduler", "console"])],
+        )
+        self.assertEqual(
+            call.call_args.args[0][:6], ["docker", "compose", "run", "--rm", "-it", "orchestra"]
+        )
+
+    def test_start_uses_the_llm_profile_when_asked(self) -> None:
+        with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
+            "orchestra.cli._compose", return_value=0
+        ) as compose, mock.patch("subprocess.call", return_value=0) as call:
+            code = _cmd_chat(_args(start=True, llm=True))
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            compose.call_args_list,
+            [
+                mock.call(["build"]),
+                mock.call(["--profile", "llm", "up", "-d", "trigger", "scheduler", "console"]),
+            ],
+        )
+        self.assertIn("orchestra-llm", call.call_args.args[0])
+
+    def test_start_reads_the_provider_from_the_env_file(self) -> None:
+        (self.workspace / ".env").write_text("ORCH_PROVIDER=lmstudio\nORCH_MODEL_LEAD=x\n", encoding="utf-8")
+        cwd = os.getcwd()
+        os.chdir(self.workspace)
+        try:
+            with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
+                "orchestra.cli._compose", return_value=0
+            ) as compose, mock.patch("subprocess.call", return_value=0) as call:
+                code = _cmd_chat(_args(start=True))
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0)
+        self.assertEqual(compose.call_args_list[1], mock.call(
+            ["--profile", "llm", "up", "-d", "trigger", "scheduler", "console"]
+        ))
+        self.assertIn("orchestra-llm", call.call_args.args[0])
+
+    def test_start_skips_the_build_when_asked(self) -> None:
+        with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
+            "orchestra.cli._compose", return_value=0
+        ) as compose, mock.patch("subprocess.call", return_value=0):
+            code = _cmd_chat(_args(start=True, mock=True, no_build=True))
+        self.assertEqual(code, 0)
+        self.assertEqual(compose.call_args_list, [mock.call(["up", "-d", "trigger", "scheduler", "console"])])
 
     def test_start_local_runs_the_session_on_the_host(self) -> None:
         with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
@@ -243,6 +289,15 @@ class SessionCommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         session.assert_called_once()
         compose.assert_not_called()
+
+
+class SessionCiProofTest(unittest.TestCase):
+    def test_the_container_job_runs_the_conversation_path(self) -> None:
+        # `chat --start` talks to the run from inside a container; without this the
+        # path that matters on Windows and macOS is only asserted, never started.
+        workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("orchestra session --wait", workflow)
+        self.assertIn('grep -q "attached to chat-"', workflow)
 
 
 def _session_args(**kwargs: object) -> object:
@@ -259,6 +314,9 @@ def _args(**kwargs: object) -> object:
         "list": list_only,
         "start": False,
         "local": False,
+        "llm": False,
+        "mock": False,
+        "no_build": False,
         "wait": 30.0,
     }
     defaults.update(kwargs)

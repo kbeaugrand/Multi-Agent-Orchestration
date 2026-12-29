@@ -42,5 +42,11 @@ def build_provider(config: Config) -> Provider:
             max_tokens=config.max_tokens,
             timeout_s=config.http_timeout_s,
             allowed_hosts=config.allowed_hosts,
+            reasoning_by_tag={
+                "plan": config.reasoning_lead,
+                "verify": config.reasoning_verifier,
+                "skill": config.reasoning_skill,
+                "classify": config.reasoning_worker,
+            },
         )
     raise ProviderError(f"unknown provider: {name!r}")
