@@ -56,6 +56,7 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid #2c313c; }
 .ok { color: #6ee7a8; border-color: #1f4d36; background: #10251a; }
 .bad { color: #ff9b9b; border-color: #4d2121; background: #2a1212; }
+tr.refused td { color: #ffb4b4; }
 .warn { color: #ffd479; border-color: #4d3d1f; background: #251f10; }
 .live { color: #7dd3fc; border-color: #1d3f52; background: #0d2230; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
@@ -205,6 +206,7 @@ class Console:
             ("/skills", "Skills", "skills"),
             ("/schedules", "Schedules", "schedules"),
             ("/mcp", "MCP", "mcp"),
+            ("/web", "Web", "web"),
             ("/chain", "Chain", "chain"),
         ]
         links = "".join(
@@ -697,6 +699,63 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
         rows.sort(key=lambda row: str(row["ts"]), reverse=True)
         return rows[:limit]
 
+    def _web_steps(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Proxy decisions are registry events, one set per run directory."""
+        rows: list[dict[str, Any]] = []
+        for registry_path in sorted((self.workspace / "runs").glob("*/registry.sqlite")):
+            try:
+                connection = sqlite3.connect(f"file:{registry_path}?mode=ro", uri=True)
+                connection.row_factory = sqlite3.Row
+                found = connection.execute(
+                    "SELECT ts, payload FROM events WHERE kind='web_step' ORDER BY seq DESC LIMIT ?", (limit,)
+                ).fetchall()
+                rows.extend({"ts": row["ts"], "payload": row["payload"]} for row in found)
+                connection.close()
+            except sqlite3.DatabaseError:
+                continue
+        rows.sort(key=lambda row: str(row["ts"]), reverse=True)
+        return rows[:limit]
+
+    def _screenshots(self) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        for path in sorted((self.workspace / "runs").glob("*/web/*.png")):
+            try:
+                found.append({"run": path.parent.parent.name, "name": path.name, "size": path.stat().st_size})
+            except OSError:
+                continue
+        return found
+
+    def page_web(self) -> Page:
+        """What the browser did, and what it was refused: the allowlist at work."""
+        steps = self._web_steps()
+        rows = ""
+        for row in steps:
+            payload = json.loads(str(row["payload"]))
+            allowed = bool(payload.get("allowed"))
+            verdict = '<span class="ok">allowed</span>' if allowed else '<span class="bad">refused</span>'
+            rows += (
+                f"<tr class=\"{'refused' if not allowed else ''}\"><td>{esc(str(row['ts']))}</td>"
+                f"<td>{verdict}</td><td>{esc(str(payload.get('method', '')))}</td>"
+                f"<td>{esc(str(payload.get('host', '')))}:{payload.get('port', '')}</td>"
+                f"<td>{esc(str(payload.get('reason', '')))}</td></tr>"
+            )
+        shots = self._screenshots()
+        shot_rows = "".join(
+            f"<tr><td>{esc(shot['run'])}</td><td>{esc(shot['name'])}</td><td>{shot['size']} B</td></tr>"
+            for shot in shots
+        )
+        refusals = sum(1 for row in steps if not json.loads(str(row["payload"])).get("allowed"))
+        body = f"""<h1>Web</h1>
+<p class="muted">Every navigation, fill and refusal the allowlist proxy decided.
+{len(steps)} step(s), {refusals} refused. A refusal is recorded with its host, so
+"what did it try to reach" is answerable.</p>
+<table><thead><tr><th>when</th><th>decision</th><th>method</th><th>host</th><th>reason</th></tr></thead>
+<tbody>{rows or '<tr><td colspan="5" class="muted">no web step yet</td></tr>'}</tbody></table>
+<h2>Screenshots</h2>
+<table><thead><tr><th>run</th><th>file</th><th>size</th></tr></thead>
+<tbody>{shot_rows or '<tr><td colspan="3" class="muted">none</td></tr>'}</tbody></table>"""
+        return Page("Web", body, "web")
+
     def page_mcp(self) -> Page:
         """Installed MCP servers, and what they were asked to do."""
         from . import mcp as mcpmod
@@ -740,6 +799,8 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
             return 200, self._shell(self.page_agents())
         if route == "/skills":
             return 200, self._shell(self.page_skills())
+        if route == "/web":
+            return 200, self._shell(self.page_web())
         if route == "/mcp":
             return 200, self._shell(self.page_mcp())
         if route == "/schedules":

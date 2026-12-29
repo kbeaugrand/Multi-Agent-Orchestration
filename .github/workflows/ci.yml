@@ -50,6 +50,107 @@ jobs:
           export PYTHONPATH=src ORCH_WORKSPACE=$PWD/workspace ORCH_INPUTS=$PWD/data
           python -m orchestra isolation-check
 
+  web:
+    name: web profile
+    runs-on: ubuntu-latest
+    # A hung browser must fail in minutes, not hold the workflow.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: run as the runner's uid so the bind mount is writable
+        run: |
+          echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
+      - name: build the image the proxy and the page server use
+        run: docker compose build
+      - name: which interpreter has playwright
+        run: |
+          # The image is pinned, but which interpreter carries the package is not
+          # something to guess: say it in the log before anything depends on it.
+          docker run --rm --entrypoint sh "${ORCH_BROWSER_IMAGE:-mcr.microsoft.com/playwright/python:v1.49.0-noble}" -c '
+            for candidate in python python3; do
+              if $candidate -c "import playwright" 2>/dev/null; then echo "$candidate has playwright"; else echo "$candidate does not"; fi
+            done
+          ' || true
+
+      - name: start the web profile, with exactly one allowlisted host
+        run: |
+          # The allowlist has to reach every compose command in this job, not just the
+          # one that starts the containers: an unset variable means "refuse everything",
+          # which is the right default and a confusing failure to debug.
+          echo "ORCH_WEB_ALLOWED_HOSTS=pages" >> "$GITHUB_ENV"
+          ORCH_WEB_ALLOWED_HOSTS=pages docker compose --profile web up -d webproxy browser pages
+          docker compose --profile web ps
+      - name: a page on the allowlisted host loads and is captured
+        run: |
+          # The runner's shell is `bash -e`: a failing command substitution aborts the
+          # step before it can print why. Capture first, then judge.
+          set +e
+          out=$(docker compose --profile web run --rm --no-TTY orchestra-web web open http://pages:8080/ 2>&1)
+          status=$?
+          echo "$out"
+          test $status -eq 0 || { echo "the CLI failed"; exit 1; }
+          echo "$out" | grep -q 'orchestra web fixture' || { echo "the page did not load"; exit 1; }
+          ls -l workspace/runs/*/web/*.png
+          test -s $(ls workspace/runs/*/web/*.png | head -1) || { echo "the screenshot is empty"; exit 1; }
+      - name: a host outside the allowlist is refused and recorded
+        run: |
+          set +e
+          out=$(docker compose --profile web run --rm --no-TTY orchestra-web web open http://example.com/ 2>&1)
+          status=$?
+          echo "$out"
+          test $status -ne 0 || { echo "the refusal did not fail the command"; exit 1; }
+          echo "$out" | grep -q 'is not in ORCH_WEB_ALLOWED_HOSTS' || { echo "no refusal reason"; exit 1; }
+
+      - name: the registry holds the allowed step and the refusal
+        run: |
+          # The registry is in the bind-mounted workspace, but the orchestrator runs as
+          # root inside the container, so the runner needs read access before it can
+          # open the file read-only.
+          sudo chmod -R a+rX workspace/runs
+          python3 - <<'PY'
+          import glob
+          import json
+          import shutil
+          import sqlite3
+          import tempfile
+          from pathlib import Path
+
+          # A copy, not the original: the container leaves a WAL behind, and opening it
+          # read-only next to a WAL sqlite cannot recover fails with "attempt to write a
+          # readonly database". Copying the database and its sidecars is honest and simple.
+          workdir = Path(tempfile.mkdtemp())
+          for source in glob.glob("workspace/runs/*/registry.sqlite*"):
+              # One directory per run: the file is always called registry.sqlite, so a
+              # flat copy would keep only the last run and silently lose the others.
+              target = workdir / Path(source).parent.name
+              target.mkdir(exist_ok=True)
+              shutil.copy2(source, target / Path(source).name)
+
+          rows = []
+          for path in glob.glob(str(workdir / "*" / "*.sqlite")):
+              db = sqlite3.connect(path)
+              rows += [json.loads(row[0]) for row in db.execute(
+                  "SELECT payload FROM events WHERE kind='web_step'")]
+          refused = [row for row in rows if not row["allowed"]]
+          print("steps", len(rows), "refused", len(refused))
+          assert any(row["host"] == "example.com" for row in refused), refused
+          assert any(row["allowed"] and row["host"] == "pages" for row in rows), rows
+          PY
+
+      - name: the browser has no route out except the proxy
+        run: |
+          set +e
+          docker compose --profile web run --rm --no-TTY --entrypoint python browser -c "import socket,sys; socket.setdefaulttimeout(5); reached = socket.socket().connect_ex(('1.1.1.1', 443)) == 0; print('reached the internet directly' if reached else 'refused as expected'); sys.exit(1 if reached else 0)"
+          status=$?
+          docker compose --profile web logs --no-color webproxy | tail -20
+          docker compose --profile web logs --no-color browser | tail -30
+          exit $status
+
+      - name: stop the profile
+        if: always()
+        run: docker compose --profile web down -v
+
   container:
     name: container isolation
     runs-on: ubuntu-latest

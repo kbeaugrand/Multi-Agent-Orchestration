@@ -21,7 +21,7 @@ from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
 from ..config import Config
-from ..contracts import ContractError, TaskContract, parse_plan, validate_plan
+from ..contracts import ContractError, TaskContract, parse_plan, tool_catalogue, validate_plan
 from ..observability import EventLog, render_report
 from ..providers import build_provider
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
@@ -38,6 +38,21 @@ class Wave:
     index: int
     units: list[str]
     duration_s: float
+
+
+def plan_system_prompt(installed_mcp: list[str]) -> str:
+    """The lead's system prompt, with the tool names it may use written into it.
+
+    The names come from the validator's own set, not from the markdown: a real model
+    that is not told them invents plausible ones (`list_dir`, `read_file`), the plan is
+    refused for a reason the prompt caused, and the repair round repeats the mistake.
+    """
+    return (
+        PROMPT_PATH.read_text(encoding="utf-8")
+        + "\n\n`allowed_tools` may only contain these names, exactly: "
+        + tool_catalogue(installed_mcp)
+        + ". Any other name rejects the whole plan.\n"
+    )
 
 
 class Lead:
@@ -73,7 +88,7 @@ class Lead:
             f"Maximum units: {self.config.max_units}\n"
             f"Team size: up to {self.config.max_workers} units run in parallel per wave.\n"
         )
-        system = PROMPT_PATH.read_text(encoding="utf-8")
+        system = plan_system_prompt(self._installed_mcp())
         completion = self.provider.complete(
             tag="plan",
             system=system,
@@ -98,7 +113,13 @@ class Lead:
         except ContractError as first_error:
             # One repair round: show the rejection and ask for a corrected plan.
             self.log.emit("warn", "plan rejected, asking for a repair", error=str(first_error))
-            repair_user = user + f"\n\nYour previous plan was rejected: {first_error}\nReturn a corrected plan."
+            repair_user = (
+                user
+                + f"\n\nYour previous plan was rejected: {first_error}\n"
+                + "`allowed_tools` may only contain these names, exactly: "
+                + tool_catalogue(self._installed_mcp())
+                + ".\nReturn a corrected plan."
+            )
             repair = self.provider.complete(
                 tag="plan",
                 system=system,
@@ -232,6 +253,14 @@ class Lead:
             else contract
             for contract in plan
         ]
+
+    def _installed_mcp(self) -> list[str]:
+        """The MCP servers on disk, as names the plan may grant."""
+        if not self.config.mcp_dir:
+            return []
+        from .. import mcp as mcpmod
+
+        return [name[len("mcp:"):] for name in mcpmod.tool_names(Path(self.config.mcp_dir))]
 
     def _acquire_mcp(self) -> list[str]:
         """Search the local index, then install or ask. A person decides by default.
