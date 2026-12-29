@@ -208,12 +208,48 @@ services:
     mem_limit: 128m
     restart: "no"
 
+  # A page inside the network, so the browser has something to load that does not
+  # depend on anyone else's uptime. Its host is what the allowlist names in the CI
+  # proof and in the README example.
+  pages:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    profiles: ["web"]
+    # The image entrypoint is `python -m orchestra`, so it has to be replaced here
+    # or the command becomes an argument to the CLI.
+    entrypoint: ["python"]
+    command: ["-m", "http.server", "8080", "--directory", "/pages"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,mode=1777
+    volumes:
+      - ./data/pages:/pages:ro
+    networks:
+      - weblan
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 128m
+    restart: "no"
+
   browser:
-    image: ${ORCH_BROWSER_IMAGE:-mcr.microsoft.com/playwright/python:v1.49.0-noble}
+    # Built here rather than pulled: the sidecar needs the python package on the
+    # interpreter it runs, and that is one line in a Dockerfile instead of a guess
+    # about which image tag ships it. This image needs the network at build time.
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    image: orchestra-browser:local
     profiles: ["web"]
     # The only container in this stack with a route out, and it goes through the
     # proxy: --proxy-server is set by the sidecar, not by the caller.
-    command: ["python", "/web/sidecar.py", "--listen", "0.0.0.0:8000", "--proxy", "webproxy:3128"]
+    # `python3` on purpose: the Playwright image installs the package for its system
+    # interpreter, and the bare `python` on PATH is not always the same one.
+    command: ["python3", "/web/sidecar.py", "--listen", "0.0.0.0:8000", "--proxy", "webproxy:3128"]
     read_only: true
     tmpfs:
       - /tmp:size=256m,noexec,nosuid,mode=1777

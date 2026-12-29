@@ -13,7 +13,7 @@ import argparse
 import base64
 import json
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 
@@ -30,7 +30,9 @@ class Sidecar:
             self._playwright = sync_playwright().start()
             self._browser = self._playwright.chromium.launch(
                 proxy={"server": f"http://{self.proxy}"} if self.proxy else None,
-                args=["--disable-dev-shm-usage"],
+                # No setuid sandbox: the container already drops every capability and
+                # runs with a read-only root, and Chromium refuses to start otherwise.
+                args=["--disable-dev-shm-usage", "--no-sandbox"],
             )
         return self._browser
 
@@ -112,7 +114,10 @@ def main(argv: list[str]) -> int:
     host, _, port = args.listen.rpartition(":")
     # Binding all interfaces is the point inside the container: the orchestrator
     # reaches this port over the internal network, and nothing else can.
-    server = ThreadingHTTPServer((host or "0.0.0.0", int(port)), make_handler(Sidecar(args.proxy)))  # noqa: S104
+    # One request at a time, on purpose: Playwright's sync API is bound to the thread
+    # that created the browser, and a threaded server would hand each request a new
+    # one ("cannot switch to a different thread"). The client is a single caller.
+    server = HTTPServer((host or "0.0.0.0", int(port)), make_handler(Sidecar(args.proxy)))  # noqa: S104
     print(f"sidecar listening on {args.listen}, proxy={args.proxy or 'none'}", flush=True)
     server.serve_forever()
     return 0

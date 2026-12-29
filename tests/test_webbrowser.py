@@ -93,6 +93,11 @@ class WebBrowserTest(unittest.TestCase):
         self.assertEqual(path, self.run_dir / "web" / "home-page.png")
         self.assertEqual(path.read_bytes(), PNG)
 
+    def test_a_bare_service_endpoint_gets_its_scheme(self) -> None:
+        browser = WebBrowser("browser:8000", rules=parse_allowlist("example.com"), proxy="webproxy:3128",
+                             run_dir=self.run_dir, record=self.steps.append)
+        self.assertEqual(browser.endpoint, "http://browser:8000")
+
     def test_only_http_and_https_are_accepted(self) -> None:
         with self.assertRaises(WebRefused):
             self._browser().navigate("file:///etc/passwd")
