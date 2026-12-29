@@ -1,0 +1,183 @@
+"""The knowledge graph: what it refuses, what it writes, and what it can read back."""
+
+import os
+import unittest
+
+from orchestra.knowledge import (
+    KINDS,
+    PREDICATES,
+    Entity,
+    KnowledgeError,
+    KnowledgeGraph,
+    check_entity,
+    check_relation,
+)
+from orchestra.neo4j_store import client_from_env
+
+CONFIGURED = client_from_env(dict(os.environ)) is not None
+
+
+class RecordingClient:
+    """A client that records statements instead of sending them."""
+
+    def __init__(self, rows=None):
+        self.statements: list[tuple[str, dict]] = []
+        self.rows = rows or []
+
+    def run(self, statement, parameters=None):
+        self.statements.append((" ".join(statement.split()), dict(parameters or {})))
+        return list(self.rows)
+
+
+class ValidationTests(unittest.TestCase):
+    def test_an_unknown_kind_is_refused(self):
+        with self.assertRaises(KnowledgeError):
+            check_entity("queue", "thingamajig", "unit:u-1", None)
+
+    def test_every_declared_kind_is_accepted(self):
+        for kind in KINDS:
+            check_entity("queue", kind, "unit:u-1", None)
+
+    def test_an_entity_without_a_source_is_refused(self):
+        with self.assertRaises(KnowledgeError):
+            check_entity("queue", "service", "   ", None)
+
+    def test_an_unknown_predicate_is_refused(self):
+        with self.assertRaises(KnowledgeError):
+            check_relation("kind_of_likes", "the queue uses the scheduler", "unit:u-1", None)
+
+    def test_every_declared_predicate_is_accepted(self):
+        for predicate in PREDICATES:
+            check_relation(predicate, "something true", "unit:u-1", None)
+
+    def test_a_relation_must_say_something(self):
+        with self.assertRaises(KnowledgeError):
+            check_relation("uses", "   ", "unit:u-1", None)
+
+    def test_a_relation_without_a_source_is_refused(self):
+        with self.assertRaises(KnowledgeError):
+            check_relation("uses", "the queue uses the scheduler", "", None)
+
+
+class WriteShapeTests(unittest.TestCase):
+    def setUp(self):
+        self.client = RecordingClient()
+        self.graph = KnowledgeGraph(self.client)
+
+    def test_a_relation_is_a_node_joined_to_both_ends(self):
+        subject = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
+        object_ = self.graph.write_entity("the scheduler", "service", "repository", "unit:u-2")
+        relation = self.graph.write_relation(
+            subject, "uses", "the queue hands work to the scheduler", object_, "unit:u-1"
+        )
+        statements = [statement for statement, _ in self.client.statements]
+        self.assertTrue(any("MERGE (r:Relation" in statement for statement in statements))
+        self.assertTrue(any("[:SUBJECT]->(r)" in statement for statement in statements))
+        self.assertTrue(any("(r)-[:OBJECT]->" in statement for statement in statements))
+        self.assertEqual(relation.subject, subject.id)
+        self.assertEqual(relation.object, object_.id)
+
+    def test_a_correction_adds_the_supersedes_edge(self):
+        subject = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
+        object_ = self.graph.write_entity("the scheduler", "service", "repository", "unit:u-2")
+        first = self.graph.write_relation(
+            subject, "uses", "the queue uses the scheduler", object_, "unit:u-1"
+        )
+        self.graph.write_relation(
+            subject, "uses", "the queue and the scheduler use each other", object_, "unit:u-2",
+            supersedes=first.id,
+        )
+        statements = [statement for statement, _ in self.client.statements]
+        self.assertTrue(any("[:SUPERSEDES]->(old)" in statement for statement in statements))
+
+    def test_linking_an_entry_to_an_entity_is_a_mentions_edge(self):
+        entity = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
+        self.graph.link("mem-abcdef123456", entity)
+        statements = [statement for statement, _ in self.client.statements]
+        self.assertTrue(any("[:MENTIONS]->" in statement for statement in statements))
+
+    def test_a_theme_is_joined_to_its_entities(self):
+        entity = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
+        theme = self.graph.write_theme("isolation", "unit:u-1")
+        self.graph.file_under(entity, theme)
+        statements = [statement for statement, _ in self.client.statements]
+        self.assertTrue(any("[:IN_THEME]->" in statement for statement in statements))
+
+    def test_the_digest_changes_when_the_statement_changes(self):
+        subject = Entity("ent-1", "the queue", "service", "repository", "unit:u-1", "2026-12-29T00:00:00Z")
+        object_ = Entity("ent-2", "the scheduler", "service", "repository", "unit:u-1", "2026-12-29T00:00:00Z")
+        first = self.graph.write_relation(subject, "uses", "one", object_, "unit:u-1")
+        second = self.graph.write_relation(subject, "uses", "two", object_, "unit:u-1")
+        self.assertNotEqual(first.sha256, second.sha256)
+
+
+@unittest.skipUnless(CONFIGURED, "no Neo4j configured (ORCH_NEO4J_URL / ORCH_NEO4J_PASSWORD)")
+class GraphTests(unittest.TestCase):
+    def setUp(self):
+        client = client_from_env(dict(os.environ))
+        assert client is not None
+        client.run("MATCH (n) WHERE n:Entity OR n:Theme OR n:Relation DETACH DELETE n")
+        self.client = client
+        self.graph = KnowledgeGraph(client)
+        self.queue = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
+        self.scheduler = self.graph.write_entity("the scheduler", "service", "repository", "unit:u-1")
+
+    def test_entities_come_back_with_their_kind_and_source(self):
+        names = {entity.name: entity for entity in self.graph.entities()}
+        self.assertIn("the queue", names)
+        self.assertEqual(names["the queue"].kind, "service")
+        self.assertEqual(names["the queue"].source, "unit:u-1")
+
+    def test_a_relation_comes_back_with_its_ends_and_statement(self):
+        relation = self.graph.write_relation(
+            self.queue, "uses", "the queue hands work to the scheduler", self.scheduler, "unit:u-1"
+        )
+        found = [item for item in self.graph.relations(self.queue.id) if item.id == relation.id]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].statement, "the queue hands work to the scheduler")
+        self.assertEqual(found[0].subject, self.queue.id)
+        self.assertEqual(found[0].object, self.scheduler.id)
+
+    def test_a_correction_supersedes_and_the_old_relation_stays(self):
+        first = self.graph.write_relation(
+            self.queue, "uses", "the queue uses the scheduler", self.scheduler, "unit:u-1"
+        )
+        second = self.graph.write_relation(
+            self.queue, "uses", "the queue and the scheduler use each other", self.scheduler, "unit:u-2",
+            supersedes=first.id,
+        )
+        current = [relation.id for relation in self.graph.current_relations()]
+        self.assertEqual(current, [second.id])
+        self.assertEqual(len(self.graph.relations()), 2)
+
+    def test_an_entry_can_be_linked_to_an_entity(self):
+        from orchestra.memory import Neo4jLongTerm
+
+        memory = Neo4jLongTerm(self.client)
+        entry = memory.write("repository", "the queue is the only channel", "unit:u-1")
+        self.graph.link(entry.id, self.queue)
+        self.assertEqual(self.graph.entities_of(entry.id), ["the queue"])
+
+    def test_a_theme_groups_entities(self):
+        theme = self.graph.write_theme("isolation", "unit:u-1")
+        self.graph.file_under(self.queue, theme)
+        self.assertEqual(self.graph.themes_of(self.queue), ["isolation"])
+
+    def test_verify_notices_a_hand_edited_relation(self):
+        relation = self.graph.write_relation(
+            self.queue, "uses", "the queue uses the scheduler", self.scheduler, "unit:u-1"
+        )
+        self.assertTrue(self.graph.verify())
+        self.client.run(
+            "MATCH (r:Relation {id: $id}) SET r.statement = 'something else'", {"id": relation.id}
+        )
+        self.assertFalse(self.graph.verify())
+
+    def test_a_theme_without_a_source_is_refused_before_the_write(self):
+        with self.assertRaises(KnowledgeError):
+            self.graph.write_theme("isolation", "  ")
+        self.assertEqual([theme.name for theme in self.graph.themes()], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
