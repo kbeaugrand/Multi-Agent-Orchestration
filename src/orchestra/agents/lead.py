@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -74,6 +75,9 @@ class Lead:
         self.catalog = open_catalog(config.workspace)
         self.waves: list[Wave] = []
         self.reused_skill: dict[str, Any] | None = None
+        #: Opened only when ORCH_CONSOLE asks for it; see _console_open.
+        self.console: Any = None
+        self.responder: Any = None
 
     # -- planning -----------------------------------------------------------
     def _modules(self) -> list[str]:
@@ -254,6 +258,60 @@ class Lead:
             for contract in plan
         ]
 
+    # -- console ------------------------------------------------------------
+    def _console_open(self) -> None:
+        """Open the two-way link when asked, and record what the person says."""
+        if not (self.config.console or self.config.console_socket):
+            return
+        from ..console_link import ConsoleServer, Responder
+
+        path = (
+            Path(self.config.console_socket)
+            if self.config.console_socket
+            else self.config.workspace / self.run_dir / "console.sock"
+        )
+        self.responder = Responder()
+        self.console = ConsoleServer(path, self._on_person).open()
+        threading.Thread(target=self.console.serve_forever, daemon=True).start()
+        self.log.emit("session", f"console listening on {path}")
+
+    def _console_close(self) -> None:
+        if getattr(self, "console", None) is not None:
+            self.console.close()
+            self.console = None
+
+    def _on_person(self, message: dict[str, Any], session: Any) -> None:
+        """A person said something: record it, and hand answers to whoever waits."""
+        self.registry.log(
+            "console_message",
+            None,
+            {"type": message.get("type"), "id": message.get("id", ""), "text": message.get("text", "")},
+        )
+        if getattr(self, "responder", None) is not None:
+            self.responder.deliver(message)
+
+    def _progress(self, unit: str, state: str, **extra: Any) -> None:
+        console = getattr(self, "console", None)
+        if console is not None:
+            console.notify({"type": "progress", "unit": unit, "state": state, **extra})
+
+    def _ask_person(self, request_id: str, what: str, details: dict[str, Any]) -> str:
+        """Send a validation and wait for the answer: approve, deny, or no answer."""
+        console = getattr(self, "console", None)
+        if console is None or console.session is None:
+            return "no-console"
+        assert self.responder is not None
+        self.responder.expect(request_id)
+        try:
+            if not console.notify({"type": "validate", "id": request_id, "what": what, "details": details}):
+                return "no-console"
+            answer = self.responder.wait(request_id, self.config.console_timeout_s)
+        finally:
+            self.responder.forget(request_id)
+        if answer is None:
+            return "timeout"
+        return "approve" if answer.get("type") == "approve" else "deny"
+
     def _installed_mcp(self) -> list[str]:
         """The MCP servers on disk, as names the plan may grant."""
         if not self.config.mcp_dir:
@@ -291,7 +349,12 @@ class Lead:
         if wanted is None:
             return []
         required = mcpmod.approval_required()
-        applied = not required
+        decision = "auto" if not required else self._ask_person(
+            f"mcp-install-{wanted.name}",
+            f"install MCP server {wanted.name}",
+            {"server": wanted.name, "sha256": wanted.digest(), "argv": [wanted.command, *wanted.args]},
+        )
+        applied = (not required) or decision == "approve"
         record: dict[str, Any] = {
             "server": wanted.name,
             "manifest_sha256": wanted.digest(),
@@ -299,14 +362,16 @@ class Lead:
             "agent": "lead",
             "approval_required": required,
             "applied": applied,
+            "decision": decision,
         }
         if applied:
             try:
                 mcpmod.install(
                     wanted,
                     install_dir=install_dir,
-                    approved=False,
-                    approver="lead",
+                    # A console approval is a person's approval, and the manifest says so.
+                    approved=decision == "approve",
+                    approver="user" if decision == "approve" else "lead",
                     require_approval=False,
                     agent="lead",
                 )
@@ -316,9 +381,10 @@ class Lead:
                 return []
         self.registry.log("mcp_install", None, record)
         if applied:
-            self.log.emit("session", f"installed MCP server {wanted.name} (approval bypassed)")
+            how = "approval bypassed" if not required else "approved on the console"
+            self.log.emit("session", f"installed MCP server {wanted.name} ({how})")
             return [f"mcp:{wanted.name}"]
-        self.log.emit("session", f"MCP server {wanted.name} proposed, waiting for a decision")
+        self.log.emit("session", f"MCP server {wanted.name} not installed: {decision}")
         return []
 
     def _attach_mcp(self, plan: list[TaskContract]) -> list[TaskContract]:
@@ -365,7 +431,9 @@ class Lead:
 
     def execute(self) -> dict[str, Any]:
         self._open_session()
+        self._console_open()
         plan = self.plan()
+        self._progress("lead", "planned", units=len(plan))
         plan = self._attach_skill(plan)
         self._acquire_mcp()
         plan = self._attach_mcp(plan)
@@ -472,17 +540,23 @@ class Lead:
                 if verdict == "ACCEPT":
                     self.registry.finish(task.id, ACCEPTED, verdict="ACCEPT")
                     self.log.emit("ok", f"{task.id}: accepted")
+                    self._progress(task.id, "accepted", verdict=verdict)
                 elif task.attempts < self.config.max_attempts:
                     self.registry.requeue(task.id)
                     self.log.emit("warn", f"{task.id}: revised, requeued", attempt=task.attempts)
+                    self._progress(task.id, "requeued", attempt=task.attempts)
                 else:
                     self.registry.finish(task.id, FAILED, verdict="REVISE", error="attempts exhausted")
                     self.log.emit("error", f"{task.id}: failed after {task.attempts} attempts")
+                    self._progress(task.id, "failed", attempt=task.attempts)
 
             self.waves.append(Wave(wave_index, [t.id for t in ready], round(time.monotonic() - wave_started, 3)))
 
         self._record_execs()
-        return self._close(status, plan, plan_markdown)
+        report = self._close(status, plan, plan_markdown)
+        self._progress("lead", "done", status=status)
+        self._console_close()
+        return report
 
     def _mark_blocked(self) -> None:
         statuses = {task.id: task.status for task in self.registry.all_tasks()}

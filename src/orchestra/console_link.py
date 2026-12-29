@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import socket
 import struct
 import threading
@@ -98,6 +99,45 @@ class Session:
         self.send({"type": "validate", "id": request_id, "what": what, "details": details})
 
 
+class Responder:
+    """Where an answer lands: the reader thread delivers, the lead waits.
+
+    A question and its answer share an id. Without this, the lead would have to poll
+    the socket while it works, which is the same as not having a console.
+    """
+
+    def __init__(self) -> None:
+        self._waiters: dict[str, queue.Queue[dict[str, Any]]] = {}
+        self._lock = threading.Lock()
+
+    def expect(self, request_id: str) -> None:
+        with self._lock:
+            self._waiters[request_id] = queue.Queue()
+
+    def forget(self, request_id: str) -> None:
+        with self._lock:
+            self._waiters.pop(request_id, None)
+
+    def deliver(self, message: dict[str, Any]) -> bool:
+        request_id = str(message.get("id", ""))
+        with self._lock:
+            waiter = self._waiters.get(request_id)
+        if waiter is None:
+            return False
+        waiter.put(message)
+        return True
+
+    def wait(self, request_id: str, timeout: float | None) -> dict[str, Any] | None:
+        with self._lock:
+            waiter = self._waiters.get(request_id)
+        if waiter is None:
+            return None
+        try:
+            return waiter.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
 class ConsoleServer:
     """Own the socket, accept one person, hand each message to a handler."""
 
@@ -114,6 +154,8 @@ class ConsoleServer:
         self._socket: socket.socket | None = None
         self._attached = False
         self._lock = threading.Lock()
+        #: The person currently attached, or None. The lead talks through this.
+        self.session: Session | None = None
 
     def open(self) -> ConsoleServer:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,6 +183,17 @@ class ConsoleServer:
         while self._socket is not None:
             self.accept_one()
 
+    def notify(self, message: dict[str, Any]) -> bool:
+        """Send to the person if one is attached. No one attached is not an error."""
+        session = self.session
+        if session is None:
+            return False
+        try:
+            session.send(message)
+        except ConsoleLinkError:
+            return False
+        return True
+
     def accept_one(self, timeout: float | None = None) -> bool:
         """Accept one person and read until they detach. Returns whether one attached."""
         if self._socket is None:
@@ -162,6 +215,7 @@ class ConsoleServer:
                 return False
             self._attached = True
         session = Session(connection, threading.Lock())
+        self.session = session
         # Read in a thread: the accept loop has to stay free, or a second person would
         # hang on a queued connection instead of being told to wait. The thread owns the
         # connection from here and closes it when the person detaches.
@@ -179,12 +233,16 @@ class ConsoleServer:
             connection.close()
             with self._lock:
                 self._attached = False
+                self.session = None
 
 
 def _lines(connection: socket.socket) -> Iterator[bytes]:
     buffer = b""
     while True:
-        chunk = connection.recv(65536)
+        try:
+            chunk = connection.recv(65536)
+        except ConnectionResetError:
+            return  # the person closed the terminal: a detach, not an error
         if not chunk:
             return
         buffer += chunk
