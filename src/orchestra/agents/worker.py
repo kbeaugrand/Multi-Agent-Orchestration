@@ -112,13 +112,29 @@ class Toolbox:
                 raise ToolDenied(f"mcp:{server} needs a configured MCP directory")
             if not self.config.queue_dir:
                 raise ToolDenied(f"mcp:{server} needs the queue: a server runs in a sibling container")
+            install_dir = Path(self.config.mcp_dir)
+            queue_dir = Path(self.config.queue_dir)
+            timeout_s = int(kwargs.get("timeout_s") or self.config.exec_timeout_s)
+            agent = f"worker:{self.unit_id}"
+            tool = kwargs.get("tool")
+            if tool:
+                return mcpmod.session(
+                    server,
+                    install_dir=install_dir,
+                    queue_dir=queue_dir,
+                    unit_id=self.unit_id,
+                    agent=agent,
+                    tool=str(tool),
+                    arguments=kwargs.get("arguments"),
+                    timeout_s=timeout_s,
+                )
             return mcpmod.spawn(
                 server,
-                install_dir=Path(self.config.mcp_dir),
-                queue_dir=Path(self.config.queue_dir),
+                install_dir=install_dir,
+                queue_dir=queue_dir,
                 unit_id=self.unit_id,
-                agent=f"worker:{self.unit_id}",
-                timeout_s=kwargs.get("timeout_s") or self.config.exec_timeout_s,
+                agent=agent,
+                timeout_s=timeout_s,
             )
 
         return call

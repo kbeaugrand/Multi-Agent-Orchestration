@@ -57,6 +57,10 @@ class LaunchRefused(PermissionError):
     """Raised when a request asks for something the launcher will not do."""
 
 
+#: A request stream is a few JSON-RPC messages, not a payload channel.
+STDIN_LIMIT_BYTES = 64_000
+
+
 @dataclass(frozen=True)
 class ContainerRequest:
     """What a caller may ask for. Nothing else is accepted."""
@@ -69,6 +73,9 @@ class ContainerRequest:
     network: str = "none"
     secrets: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+    #: Requests written to the container's stdin, one JSON-RPC message per line.
+    #: Empty means no stdin stream at all, which is what a plain command wants.
+    stdin: str = ""
 
 
 def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None:
@@ -83,6 +90,8 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
         raise LaunchRefused(f"image not in the allowlist: {request.image!r}")
     if not request.argv:
         raise LaunchRefused("empty command")
+    if len(request.stdin.encode("utf-8")) > STDIN_LIMIT_BYTES:
+        raise LaunchRefused(f"stdin is limited to {STDIN_LIMIT_BYTES} bytes")
     for token in request.argv:
         if any(token.startswith(prefix) for prefix in FORBIDDEN_PREFIXES):
             raise LaunchRefused(f"argv may not carry container flags: {token!r}")
@@ -122,6 +131,9 @@ def docker_args(
         "docker",
         "run",
         "--rm",
+        # -i only when there is something to say: a command with no stdin should not
+        # wait on a stream nobody will close.
+        *(["-i"] if request.stdin else []),
         "--name",
         name,
         "--network",
@@ -200,7 +212,12 @@ def execute(
     timed_out = False
     try:
         completed = runner(
-            args, capture_output=True, timeout=request.timeout_s, check=False, text=True
+            args,
+            capture_output=True,
+            timeout=request.timeout_s,
+            check=False,
+            text=True,
+            **({"input": request.stdin} if request.stdin else {}),
         )
         code = int(completed.returncode)
         out, err = completed.stdout or "", completed.stderr or ""

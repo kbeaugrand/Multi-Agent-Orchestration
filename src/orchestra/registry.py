@@ -218,6 +218,8 @@ class Registry:
         duration_ms: int,
         manifest_sha256: str,
         agent: str = "",
+        tool: str = "",
+        requests: int = 0,
     ) -> None:
         """One row per MCP call: which agent, which server, which approved manifest."""
         self.log(
@@ -230,6 +232,8 @@ class Registry:
                 "exit_code": exit_code,
                 "duration_ms": duration_ms,
                 "manifest_sha256": manifest_sha256,
+                "tool": tool,
+                "requests": requests,
             },
         )
 

@@ -311,15 +311,33 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     # call
     registry = Registry(config.workspace / "runs" / config.run_id / "registry.sqlite", config.run_id)
     try:
-        outcome = mcp.spawn(
-            args.name,
-            install_dir=install_dir,
-            queue_dir=queue_dir,
-            unit_id=args.unit,
-            agent=args.agent,
-            timeout_s=args.timeout,
-            image=config.launcher_image,
-        )
+        if args.tool:
+            try:
+                arguments = json.loads(args.arguments)
+            except ValueError as exc:
+                print(f"--arguments must be JSON: {exc}", file=sys.stderr)
+                return 2
+            outcome = mcp.session(
+                args.name,
+                install_dir=install_dir,
+                queue_dir=queue_dir,
+                unit_id=args.unit,
+                agent=args.agent,
+                tool=args.tool,
+                arguments=arguments,
+                timeout_s=args.timeout,
+                image=config.launcher_image,
+            )
+        else:
+            outcome = mcp.spawn(
+                args.name,
+                install_dir=install_dir,
+                queue_dir=queue_dir,
+                unit_id=args.unit,
+                agent=args.agent,
+                timeout_s=args.timeout,
+                image=config.launcher_image,
+            )
         registry.record_mcp_call(
             server=args.name,
             unit_id=args.unit,
@@ -327,6 +345,8 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             duration_ms=int(float(outcome["duration_s"]) * 1000),
             manifest_sha256=str(outcome.get("manifest_sha256", "")),
             agent=args.agent,
+            tool=str(outcome.get("tool", "")),
+            requests=int(outcome.get("requests", 0)),
         )
     except mcp.McpError as exc:
         print(f"refused: {exc}", file=sys.stderr)
@@ -693,6 +713,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_parser.add_argument("--query", default="")
     mcp_parser.add_argument("--unit", default="mcp")
     mcp_parser.add_argument("--agent", default="user", help="who is calling; recorded in the registry")
+    mcp_parser.add_argument("--tool", default="", help="call this tool in a session instead of just spawning")
+    mcp_parser.add_argument("--arguments", default="{}", help="JSON arguments for --tool")
     mcp_parser.add_argument("--timeout", type=int, default=60)
     mcp_parser.add_argument("--dir", default="/workspace/mcp")
     mcp_parser.add_argument("--queue", default="/queue")
