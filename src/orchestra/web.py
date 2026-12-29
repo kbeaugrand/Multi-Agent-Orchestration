@@ -20,6 +20,7 @@ import html
 import json
 import re
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -142,12 +143,18 @@ class Node:
     y: int
 
 
+DASH = '<span class="muted">-</span>'
+
+
 class Console:
     """Renders the catalog as HTML. Read-only by construction."""
 
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, schedule_dir: Path | None = None, fired_dir: Path | None = None) -> None:
         self.workspace = Path(workspace)
         self.catalog_path = self.workspace / "catalog.sqlite"
+        # The console reads the schedule directories; it never writes them.
+        self.schedule_dir = schedule_dir
+        self.fired_dir = fired_dir
 
     # -- data ---------------------------------------------------------------
     def _catalog(self) -> Catalog:
@@ -189,6 +196,7 @@ class Console:
             ("/live", "Live", "live"),
             ("/agents", "Agents", "agents"),
             ("/skills", "Skills", "skills"),
+            ("/schedules", "Schedules", "schedules"),
             ("/chain", "Chain", "chain"),
         ]
         links = "".join(
@@ -628,6 +636,42 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
 <tbody>{rows or '<tr><td colspan="6" class="muted">empty chain</td></tr>'}</tbody></table>"""
         return Page("Chain", body, "chain")
 
+    def page_schedules(self) -> Page:
+        """What the scheduler will fire, read from the files it watches.
+
+        Read-only on purpose: the schedule directory has exactly one writer, the
+        orchestrator, and a console form would be a second one.
+        """
+        from . import scheduler as sched
+
+        schedule_dir = Path(self.schedule_dir) if self.schedule_dir else None
+        fired_dir = Path(self.fired_dir) if self.fired_dir else None
+        schedules = sched.load_all(schedule_dir) if schedule_dir else []
+        rows = ""
+        for schedule in schedules:
+            fired = sched.last_fired(fired_dir, schedule.id) if fired_dir else 0.0
+            when = "never" if not fired else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(fired))
+            error = ""
+            if fired_dir:
+                marker = fired_dir / f"{schedule.id}.json"
+                if marker.is_file():
+                    try:
+                        error = str(json.loads(marker.read_text(encoding="utf-8")).get("last_error", ""))
+                    except ValueError:
+                        error = "unreadable marker"
+            rows += (
+                f"<tr><td>{esc(schedule.id)}</td><td>{schedule.every_s}s</td>"
+                f"<td>{esc(schedule.unit_id)}</td><td>{esc(schedule.image)}</td>"
+                f"<td>{esc(when)}</td><td>{esc(error) or DASH}</td></tr>"
+            )
+        body = f"""<h1>Schedules</h1>
+<p class="muted">Written by the orchestrator only: the scheduler mounts this directory
+read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
+<table><thead><tr><th>id</th><th>every</th><th>unit</th><th>image</th>
+<th>last fired</th><th>last error</th></tr></thead>
+<tbody>{rows or '<tr><td colspan="6" class="muted">no schedules</td></tr>'}</tbody></table>"""
+        return Page("Schedules", body, "schedules")
+
     # -- routing ------------------------------------------------------------
     def render(self, path: str) -> tuple[int, str]:
         route = unquote(urlparse(path).path).rstrip("/") or "/"
@@ -639,6 +683,8 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
             return 200, self._shell(self.page_agents())
         if route == "/skills":
             return 200, self._shell(self.page_skills())
+        if route == "/schedules":
+            return 200, self._shell(self.page_schedules())
         if route == "/chain":
             return 200, self._shell(self.page_chain())
         if route.startswith("/session/"):
@@ -661,6 +707,18 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
                 return catalog.skills()
             if route == "/api/chain":
                 return catalog.verify().as_dict()
+            if route == "/api/schedules":
+                from . import scheduler as sched
+
+                schedule_dir = Path(self.schedule_dir) if self.schedule_dir else None
+                fired_dir = Path(self.fired_dir) if self.fired_dir else None
+                return [
+                    {
+                        **schedule.as_dict(),
+                        "last_fired_at": sched.last_fired(fired_dir, schedule.id) if fired_dir else 0.0,
+                    }
+                    for schedule in (sched.load_all(schedule_dir) if schedule_dir else [])
+                ]
             if route.startswith("/api/session/"):
                 session_id = route.split("/", 3)[3]
                 return {
@@ -731,7 +789,15 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def serve(workspace: Path, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
-    console = Console(workspace)
+    import os as _os
+
+    schedule_dir = _os.environ.get("ORCH_SCHEDULE_DIR", "").strip()
+    fired_dir = _os.environ.get("ORCH_SCHEDULE_FIRED_DIR", "").strip()
+    console = Console(
+        workspace,
+        schedule_dir=Path(schedule_dir) if schedule_dir else None,
+        fired_dir=Path(fired_dir) if fired_dir else None,
+    )
     if not console.catalog_path.is_file():
         raise FileNotFoundError(f"no catalog at {console.catalog_path}: run the demo first, then open the console")
     handler = type("ConsoleHandler", (_Handler,), {"console": console})
