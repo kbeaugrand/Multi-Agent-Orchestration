@@ -305,6 +305,38 @@ class Lead:
                                      "source": entry.source}
         )
 
+    def _memory_proposals(self, unit_id: str, proposals: list[Any]) -> None:
+        """Accept or reject what a unit wants remembered, and record which.
+
+        A worker never writes memory: it proposes, and the lead decides. Otherwise
+        agent-run code could plant a fact that later runs believe.
+        """
+        store = self._long_term()
+        for proposal in proposals:
+            if not isinstance(proposal, dict):
+                continue
+            scope = str(proposal.get("scope", "task"))
+            text = str(proposal.get("text", "")).strip()
+            if not text:
+                continue
+            self.registry.log("memory_proposed", None, {"unit": unit_id, "scope": scope, "text": text[:500]})
+            if store is None:
+                self.registry.log(
+                    "memory_rejected", None, {"unit": unit_id, "text": text[:200], "reason": "memory is off"}
+                )
+                continue
+            try:
+                entry = store.write(scope, text, source=f"unit:{unit_id}")
+            except Exception as exc:
+                self.registry.log(
+                    "memory_rejected", None, {"unit": unit_id, "text": text[:200], "reason": str(exc)}
+                )
+                self.log.emit("warn", f"{unit_id}: memory proposal rejected: {exc}")
+                continue
+            self.registry.log(
+                "memory_accepted", None, {"unit": unit_id, "id": entry.id, "sha256": entry.sha256}
+            )
+
     # -- console ------------------------------------------------------------
     def _console_open(self) -> None:
         """Open the two-way link when asked, and record what the person says."""
@@ -554,6 +586,8 @@ class Lead:
                     self.registry.finish(task.id, FAILED, error=str(payload.get("error", "worker failed")))
                     self.log.emit("error", f"{task.id}: worker failed", error=payload.get("error"))
                     continue
+                # A unit may propose what it learned; the lead decides, not the worker.
+                self._memory_proposals(task.id, payload.get("memory_proposals") or [])
                 verdict_path = f"{self.run_dir}/verdicts/{task.id}.attempt{task.attempts}.json"
                 verdict_jobs.append(
                     (
