@@ -318,7 +318,11 @@ jobs:
           # `-it` cannot be used here (no TTY on a runner): the non-interactive form
           # proves everything except the terminal attachment itself.
           set +e
-          docker compose run --rm --no-TTY orchestra session --wait 120 > /tmp/session.log 2>&1
+          # `session` asks what to do and runs nothing until it is asked; the task here
+          # is the one a person would type at the prompt.
+          docker compose --profile demo run --rm --no-TTY orchestra session \
+            --task "Audit the Python modules of data/sample_repo against the six static rules R001-R006." \
+            --wait 120 > /tmp/session.log 2>&1
           status=$?
           cat /tmp/session.log
           test $status -eq 0 || { echo "session exited $status"; exit 1; }

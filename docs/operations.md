@@ -9,7 +9,7 @@
 | `make lint` / `make typecheck` | ruff and mypy |
 | `make isolation` | Sandbox assertions on the host |
 | `make docker-build` | Build the hardened image |
-| `make docker-demo` | Run the demo in the container |
+| `make docker-demo` | Run the demo in the container (`--profile demo`; `docker compose up` runs no task) |
 | `make docker-check` | Prove the container isolation from inside |
 | `make docker-llm` | Run against the model configured in `.env` (LM Studio profile) |
 | `make docker-netcheck` | Show what the container can actually reach |

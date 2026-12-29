@@ -127,7 +127,8 @@ class ComposeWebProfileTest(unittest.TestCase):
         orchestra = _block(self.text, "orchestra")
         self.assertIn("network_mode: none", orchestra)
         self.assertNotIn("\n    networks:", orchestra)
-        self.assertNotIn("profiles:", orchestra)
+        # The demo carries its own profile, so `docker compose up` runs no task.
+        self.assertIn('profiles: ["demo"]', orchestra)
 
     def test_the_web_profile_declares_a_browser_and_a_proxy(self) -> None:
         for name in ("browser", "webproxy", "orchestra-web"):

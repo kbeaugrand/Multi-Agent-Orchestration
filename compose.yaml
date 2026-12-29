@@ -118,8 +118,12 @@ services:
     mem_limit: 256m
     restart: "no"
 
+  # The demo. Not in the default profile on purpose: `docker compose up` brings the
+  # stack up and stops there, so nothing runs a task nobody asked for. Reach it with
+  # `docker compose --profile demo run --rm orchestra demo` (make docker-demo).
   orchestra:
     <<: *orchestra
+    profiles: ["demo"]
     network_mode: none
     environment:
       ORCH_PROVIDER: mock

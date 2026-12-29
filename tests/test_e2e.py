@@ -41,7 +41,7 @@ class EndToEndTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_demo_run_completes_and_produces_evidence(self):
-        exit_code = main(["run"])
+        exit_code = main(["demo"])
         self.assertEqual(exit_code, 0)
 
         run_dir = self.workspace / "runs" / "run-e2e-0001"
@@ -70,7 +70,7 @@ class EndToEndTests(unittest.TestCase):
     def test_catalog_records_the_session_and_stays_intact(self):
         from orchestra.catalog import open_catalog
 
-        self.assertEqual(main(["run"]), 0)
+        self.assertEqual(main(["demo"]), 0)
         catalog = open_catalog(self.workspace)
         try:
             chain = catalog.verify()
@@ -89,9 +89,9 @@ class EndToEndTests(unittest.TestCase):
     def test_a_second_session_reuses_the_registered_skill(self):
         from orchestra.catalog import open_catalog
 
-        self.assertEqual(main(["run"]), 0)
+        self.assertEqual(main(["demo"]), 0)
         os.environ["ORCH_RUN_ID"] = "run-e2e-0002"
-        self.assertEqual(main(["run"]), 0)
+        self.assertEqual(main(["demo"]), 0)
         catalog = open_catalog(self.workspace)
         try:
             second = catalog.session("run-e2e-0002")
@@ -104,7 +104,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertLessEqual(len(versions), 2)
 
     def test_report_command_prints_the_report(self):
-        self.assertEqual(main(["run"]), 0)
+        self.assertEqual(main(["demo"]), 0)
         self.assertEqual(main(["report", "--run-id", "run-e2e-0001"]), 0)
 
     def test_isolation_check_passes_on_the_host(self):

@@ -45,7 +45,7 @@ help:
 	@echo "make clean         remove run artifacts and caches"
 
 demo:
-	$(ENV) $(RUN_ENV) $(PYTHON) -m orchestra run
+	$(ENV) $(RUN_ENV) $(PYTHON) -m orchestra demo
 
 test:
 	$(PYTHON) -m unittest discover -s tests -t . -v
@@ -91,14 +91,14 @@ docker-up:
 	@echo "console: http://127.0.0.1:$${ORCH_CONSOLE_PORT:-8080}  (docker compose logs -f console)"
 
 docker-demo:
-	$(DOCKER_ENV) docker compose run --rm orchestra run
+	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra demo
 
 docker-check:
 	$(DOCKER_ENV) docker compose run --rm orchestra isolation-check --container
 
 # Real model on the host (LM Studio). Reads .env; see .env.example.
 docker-llm:
-	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm run
+	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm demo
 
 docker-netcheck:
 	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm netcheck

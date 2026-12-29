@@ -27,15 +27,42 @@ DEMO_TASK = (
 )
 
 
+def _task_from_stdin() -> str:
+    """The task on stdin when there is one: `echo "..." | orchestra run`."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return ""
+        return sys.stdin.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from .agents.lead import Lead
 
+    task = str(getattr(args, "task", "") or "").strip() or _task_from_stdin()
+    if not task:
+        print(
+            'run: no task. Pass --task "...", pipe one on stdin, or run the demo with `orchestra demo`.',
+            file=sys.stderr,
+        )
+        return 2
     config = Config.from_env()
-    lead = Lead(config, args.task or DEMO_TASK)
+    lead = Lead(config, task)
     result = lead.execute()
     _hand_back_artifacts(config)
     print(json.dumps(result, indent=2))
     return 0 if result["status"] == "accepted" else 1
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    """The canned demo, on purpose.
+
+    It used to be what `orchestra run` did with no task, which meant `chat --start`
+    launched the demo instead of asking what to do. A demo is now something a person
+    asks for by name.
+    """
+    return _cmd_run(argparse.Namespace(task=DEMO_TASK))
 
 
 def _hand_back_artifacts(config: Config) -> None:
@@ -561,13 +588,42 @@ def _compose(arguments: list[str]) -> int:
 
 
 def _cmd_session(args: argparse.Namespace) -> int:
-    """Start a run and talk to it, in this process.
+    """Ask what the orchestrator should do, run it, show it, ask again.
+
+    Nothing runs until the person types a request: `chat --start` brings the stack up
+    and then waits for a task, which is what a chat means. `--task` runs exactly one
+    request and exits, which is what scripts and CI use.
 
     The console socket lives in the workspace, so this works inside a container as
     well as on the host. That is the point of the command: on Docker Desktop a Unix
     socket inside a bind mount is not reliable, so `chat --start` runs this *inside*
     the container and the socket never crosses the mount.
     """
+    task = str(getattr(args, "task", "") or "").strip()
+    if task:
+        return _session_run(args, task)
+    print(
+        "What should the orchestrator do? An empty line or Ctrl-D quits.",
+        file=sys.stderr,
+        flush=True,
+    )
+    index = 0
+    while True:
+        try:
+            request = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print(file=sys.stderr)
+            return 0
+        if not request:
+            return 0
+        index += 1
+        code = _session_run(args, request, index=index)
+        if code:
+            print(f"that run exited {code}; ask again, or Ctrl-D to stop", file=sys.stderr, flush=True)
+
+
+def _session_run(args: argparse.Namespace, task: str, index: int = 1) -> int:
+    """One request: start its run, attach, and return when the console closes."""
     import collections
     import subprocess
     import threading
@@ -575,9 +631,10 @@ def _cmd_session(args: argparse.Namespace) -> int:
     from .console_link import ConsoleClient, ConsoleLinkError, probe
 
     config = Config.from_env()
-    run_id = args.run or f"chat-{time.strftime('%Y%m%d-%H%M%S')}"
+    suffix = f"-{index}" if index > 1 else ""
+    run_id = args.run or f"chat-{time.strftime('%Y%m%d-%H%M%S')}{suffix}"
     socket_path = config.workspace / "runs" / run_id / "console.sock"
-    command = args.command or f"{sys.executable} -m orchestra run"
+    command = args.command or f"{sys.executable} -m orchestra run --task {shlex.quote(task)}"
     env = dict(os.environ)
     env.update({"ORCH_CONSOLE": "1", "ORCH_RUN_ID": run_id})
 
@@ -700,6 +757,9 @@ def _start_and_attach(args: argparse.Namespace) -> int:
         return _cmd_session(argparse.Namespace(run=args.run, command="", wait=args.wait))
     profile = _start_profile(args)
     service = "orchestra-llm" if profile else "orchestra"
+    # The demo service carries the `demo` profile, so `docker compose up` does not run
+    # it. `run` still needs the profile named to reach the service at all.
+    run_profile = profile or ["--profile", "demo"]
     # A stale image is the quiet failure here: the container would run the previous
     # code and the person would report a bug that was already fixed.
     if not getattr(args, "no_build", False) and _compose(["build"]) != 0:
@@ -709,7 +769,7 @@ def _start_and_attach(args: argparse.Namespace) -> int:
     if started != 0:
         print("chat: docker compose could not start the stack", file=sys.stderr)
         return started
-    command = ["docker", "compose", *profile, "run", "--rm", "-it", service, "session"]
+    command = ["docker", "compose", *run_profile, "run", "--rm", "-it", service, "session"]
     if args.run:
         command += ["--run", args.run]
     print("+ " + " ".join(command), file=sys.stderr, flush=True)
@@ -1070,7 +1130,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="plan and execute the demo task")
-    run.add_argument("--task", default=None, help="task description (defaults to the demo task)")
+    run.add_argument("--task", default=None, help='the task to run; omit to read it from stdin')
     run.set_defaults(func=_cmd_run)
 
     report = sub.add_parser("report", help="print the report of a finished run")
@@ -1170,8 +1230,12 @@ def build_parser() -> argparse.ArgumentParser:
     session_parser = sub.add_parser("session", help="start a run and talk to it, in this process")
     session_parser.add_argument("--run", default="", help="run id (default: chat-<timestamp>)")
     session_parser.add_argument("--command", default="", help="the run command (default: this interpreter)")
+    session_parser.add_argument("--task", default="", help="one request to run, then exit (default: ask)")
     session_parser.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the console")
     session_parser.set_defaults(func=_cmd_session)
+
+    demo_parser = sub.add_parser("demo", help="run the canned demo task")
+    demo_parser.set_defaults(func=_cmd_demo)
 
     web_parser = sub.add_parser("web", help="open a page in the browser sidecar")
     web_parser.add_argument("action", choices=["open"])
