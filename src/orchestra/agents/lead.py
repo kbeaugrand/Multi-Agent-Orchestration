@@ -34,6 +34,7 @@ from ..contracts import (
 )
 from ..observability import EventLog, render_report
 from ..providers import build_provider
+from ..reconcile import LOCK_NAME, RunLock, reconcile_runs
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
 from ..sandbox import Sandbox
 from ..session_history import SessionHistory
@@ -111,6 +112,8 @@ class Lead:
         self.catalog = open_catalog(config.workspace)
         self.waves: list[Wave] = []
         self.reused_skill: dict[str, Any] | None = None
+        #: Taken when the session opens; the kernel drops it if this process dies.
+        self._run_lock: RunLock | None = None
         #: Opened only when ORCH_CONSOLE asks for it; see _console_open.
         self.console: Any = None
         #: Children still alive, so a stop can end them instead of orphaning them.
@@ -286,11 +289,21 @@ class Lead:
     # -- session bookkeeping ------------------------------------------------
     def _open_session(self) -> None:
         """Open the session in the catalog and register the agent definitions."""
+        # Before opening ours: close the rows a killed process left `running`. A run
+        # whose lock we can take is dead, so it can never be a live one, and the age
+        # fallback only speaks for runs that predate the lock.
+        closed = reconcile_runs(self.catalog, self.config.workspace / "runs")
+        for run_id in closed:
+            self.log.emit("session", "reconciled a run left running by a killed process", session=run_id)
         if self.catalog.session(self.config.run_id) is not None:
             raise RuntimeError(
                 f"run id {self.config.run_id!r} was already used in the catalog: "
                 "set a new ORCH_RUN_ID"
             )
+        # Held for the life of the process: the kernel drops it however we die, which
+        # is what lets the next run tell a live session from a leftover row.
+        self._run_lock = RunLock(self.config.workspace / self.run_dir / LOCK_NAME)
+        self._run_lock.acquire()
         self.catalog.append(
             session_id=self.config.run_id,
             actor="orchestrator",
