@@ -77,6 +77,14 @@ class WriteShapeTests(unittest.TestCase):
         self.assertEqual(relation.subject, subject.id)
         self.assertEqual(relation.object, object_.id)
 
+    def test_the_filter_comes_before_the_projection(self):
+        # Cypher rejects a WHERE after RETURN, and only a real database says so: this
+        # keeps the clause order honest without one.
+        self.graph.relations("ent-1")
+        statement = [text for text, _ in self.client.statements][-1]
+        self.assertLess(statement.index("WHERE"), statement.index("RETURN"))
+        self.assertLess(statement.index("RETURN"), statement.index("ORDER BY"))
+
     def test_a_correction_adds_the_supersedes_edge(self):
         subject = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
         object_ = self.graph.write_entity("the scheduler", "service", "repository", "unit:u-2")

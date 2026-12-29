@@ -383,17 +383,19 @@ class KnowledgeGraph:
         return [Theme(**{key: str(row.get(key, "")) for key in Theme.__dataclass_fields__}) for row in rows]
 
     def relations(self, entity_id: str = "") -> list[Relation]:
-        statement = (
-            "MATCH (s:Entity)-[:SUBJECT]->(r:Relation)-[:OBJECT]->(o:Entity)"
+        statement = "MATCH (s:Entity)-[:SUBJECT]->(r:Relation)-[:OBJECT]->(o:Entity)"
+        parameters: dict[str, Any] = {}
+        if entity_id:
+            # Cypher wants WHERE before RETURN, and a filter appended after it is a
+            # syntax error the database reports at run time, not at import.
+            statement += " WHERE s.id = $entity OR o.id = $entity"
+            parameters["entity"] = entity_id
+        statement += (
             " RETURN r.id AS id, r.predicate AS predicate, r.statement AS statement,"
             " s.id AS subject, o.id AS object, r.source AS source, r.ts AS ts,"
             " coalesce(r.supersedes, '') AS supersedes, coalesce(r.sha256, '') AS sha256"
+            " ORDER BY r.ts"
         )
-        parameters: dict[str, Any] = {}
-        if entity_id:
-            statement += " WHERE s.id = $entity OR o.id = $entity"
-            parameters["entity"] = entity_id
-        statement += " ORDER BY r.ts"
         rows = self.client.run(statement, parameters)
         return [
             Relation(
