@@ -348,13 +348,24 @@ guarantee is exact:
   recorded, and everything that did not need that secret carries on - the same posture
   as memory.
 
-What this does not claim, said plainly: dev mode is the demo posture. The store is in
-memory and the server starts unsealed, because a real init and unseal need a human
-holding the keys and this stack has to start with one command. The named volume is what
-a non-dev server would keep. Either way, a secret still ends up in the memory of the
-container that uses it, and the host's `.env` still holds the token and the fallback
-password - the vault narrows who can read a secret and gives one place to audit, it does
-not make a compromised host safe.
+Persistence, and what it costs. The vault runs on file storage in a named volume
+(`docker/openbao.hcl`), so a restart keeps every secret. The server therefore starts
+sealed, and someone holding the unseal keys must unseal it - `orchestra chat --start` says
+so plainly, with the command, when that is the case. Auto-unseal was rejected on purpose: it
+would put the key next to the data it protects, which is the posture the `.env` had before
+this component existed. The keys are printed once, at init, in the operator's terminal; the
+repository, the image and the logs hold neither the keys nor a root token.
+
+Least privilege, not the root token. The stack's token carries
+`docker/openbao-policy.hcl`: read on `secret/data/ORCH_*`, list and read on its metadata, and
+nothing else. It cannot mint tokens, write policy, read the audit device or touch another
+path, so a compromised orchestrator can read the secrets it already needed and cannot widen
+its own access.
+
+What this does not claim: a secret still ends up in the memory of the container that uses
+it, and the host's `.env` still holds the application token and the fallback password. The
+vault narrows who can read a secret, gives one place to audit and survives a restart; it
+does not make a compromised host safe.
 
 What the graph changes about authority, and what it does not:
 

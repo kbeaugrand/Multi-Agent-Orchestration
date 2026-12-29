@@ -411,18 +411,24 @@ services:
   # because a real init/unseal needs a human holding the keys and this stack has to start
   # with one command. The named volume is what a non-dev server would keep, and
   # docs/security-model.md says exactly what dev mode does and does not protect.
+  # The vault. A security component of its own: no published port, an internal network
+  # whose only other members are the orchestrator and the console.
+  #
+  # File storage in a named volume, so a restart keeps every secret. The server therefore
+  # starts *sealed*: someone holding the unseal keys must unseal it, and `orchestra chat
+  # --start` says so plainly when it is. There is no dev mode here and no root token in
+  # this file: the application gets a token carrying docker/openbao-policy.hcl, which can
+  # read its own secrets and nothing else.
   openbao:
     image: quay.io/openbao/openbao:2.7.4
     restart: "no"
-    command:
-      - server
-      - -dev
-      - -dev-listen-address=0.0.0.0:8200
-      - -dev-root-token-id=${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}
+    command: ["server", "-config=/openbao/config/openbao.hcl"]
     environment:
-      BAO_DEV_ROOT_TOKEN_ID: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
+      BAO_ADDR: "http://127.0.0.1:8200"
     volumes:
       - openbao:/openbao/file
+      - ./docker/openbao.hcl:/openbao/config/openbao.hcl:ro
+      - ./docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro
     networks: [secrets]
     cap_add:
       - IPC_LOCK

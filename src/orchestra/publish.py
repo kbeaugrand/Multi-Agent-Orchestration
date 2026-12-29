@@ -141,7 +141,9 @@ class S3Client:
             with self._open(request, timeout=self.config.timeout_s) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
-            raise PublishError(f"the store refused {method} {key}: HTTP {exc.code}") from None
+            raise PublishError(
+                f"the store refused {method} {key}: HTTP {exc.code}{self._reason(exc)}"
+            ) from None
         except (urllib.error.URLError, OSError) as exc:
             raise StoreUnavailable(f"the store did not answer at {self.config.endpoint}: {exc}") from None
 
@@ -172,6 +174,26 @@ class S3Client:
             # A bucket that already exists, or a store that refuses the call, is not a
             # reason to stop: the PUT that follows says what actually went wrong.
             return
+
+    @staticmethod
+    def _reason(exc: urllib.error.HTTPError) -> str:
+        """The store's own code and message, when it sent one.
+
+        "HTTP 403" alone sends a person looking in the wrong place: the difference between
+        AccessDenied and SignatureDoesNotMatch is the whole diagnosis.
+        """
+        import re as _re
+
+        try:
+            body = exc.read().decode("utf-8", "replace")[:2000]
+        except OSError:
+            return ""
+        code = _re.search(r"<Code>([^<]{1,80})</Code>", body)
+        message = _re.search(r"<Message>([^<]{1,200})</Message>", body)
+        if not code and not message:
+            return ""
+        parts = [part.group(1).strip() for part in (code, message) if part]
+        return " " + " - ".join(parts)
 
     def put(self, key: str, data: bytes, content_type: str = "text/html; charset=utf-8") -> str:
         self._request("PUT", key, data, content_type=content_type)

@@ -843,6 +843,38 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     return 1
 
 
+def _report_vault_state() -> None:
+    """Say plainly when the vault is sealed, because a sealed vault reads nothing.
+
+    A vault on file storage starts sealed after every restart: that is the price of not
+    keeping an unseal key next to the data it protects. The run still works - the memory
+    password falls back to the environment - but the person should know why, and how to
+    fix it, without reading a log.
+    """
+    from .vault_client import OpenBaoClient, VaultError_, config_from_env
+
+    try:
+        config = config_from_env(dict(os.environ))
+    except VaultError_:
+        return
+    if config is None:
+        return
+    try:
+        sealed = OpenBaoClient(config).sealed()
+    except VaultError_:
+        return
+    if not sealed:
+        return
+    print(
+        "chat: the vault is sealed, so no secret can be read until you unseal it:\n"
+        "      docker compose exec openbao bao operator unseal\n"
+        "      (paste an unseal key; repeat until the threshold is met)\n"
+        "      The run continues and the memory password falls back to .env until then.",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _start_and_attach(args: argparse.Namespace) -> int:
     """Bring up what is missing, then talk to it.
 
@@ -871,6 +903,7 @@ def _start_and_attach(args: argparse.Namespace) -> int:
     if started != 0:
         print("chat: docker compose could not start the stack", file=sys.stderr)
         return started
+    _report_vault_state()
     command = ["docker", "compose", *run_profile, "run", "--rm", "-it", service, "session"]
     if args.run:
         command += ["--run", args.run]
