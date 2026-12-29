@@ -8,6 +8,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,6 +106,22 @@ class EndToEndTests(unittest.TestCase):
         # Same text as v1 would be confirmed, not re-versioned; the injected fault is
         # gone on the second run, so the gotchas differ and v2 is a real new text.
         self.assertLessEqual(len(versions), 2)
+
+    def test_changing_subject_after_an_audit_does_not_run_the_demo_again(self):
+        from orchestra.catalog import open_catalog
+
+        os.environ["ORCH_CHAT_SESSION"] = "chat-test"
+        command = [sys.executable, "-m", "orchestra", "run", "--task"]
+        first = json.loads(subprocess.check_output([*command, "Audite sample_repo"]))
+        self.assertEqual(first["skill"]["gate"], "passed")
+
+        os.environ["ORCH_RUN_ID"] = "run-e2e-0002"
+        result = json.loads(subprocess.check_output([*command, "tu sais faire quoi ?"]))
+        self.assertEqual(result["metrics"]["units_total"], 1)
+        self.assertIn("tu sais faire quoi ?", result["answer"])
+        self.assertIsNone(result["skill"])
+        with open_catalog(self.workspace) as catalog:
+            self.assertIsNone(catalog.session(result["run_id"])["reused_skill"])
 
     def test_report_command_prints_the_report(self):
         self.assertEqual(main(["demo"]), 0)

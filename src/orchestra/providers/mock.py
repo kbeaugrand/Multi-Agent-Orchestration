@@ -8,6 +8,7 @@ also makes the end-to-end test reproducible.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .base import Completion, Provider, ProviderError
@@ -76,9 +77,9 @@ class MockProvider(Provider):
     def _plan(self, metadata: dict[str, Any]) -> str:
         modules: list[str] = list(metadata.get("modules", []))
         run_prefix: str = metadata.get("run_prefix", "runs/run")
-        if not modules:
-            # No demo repository: one generic unit, so the generic worker path runs offline.
-            task = " ".join(str(metadata.get("task") or "the request").split())
+        task = " ".join(str(metadata.get("task") or "the request").split())
+        # The mock cannot infer intent. Only an explicit command runs the full audit.
+        if not modules or not re.match(r"(?:please )?audit(?:e|er|ez)?\b", task, re.IGNORECASE):
             unit = {
                 "id": "answer",
                 "objective": f"Answer this request from the read-only inputs: {task}"[:600],

@@ -20,6 +20,7 @@ from unittest import mock
 from orchestra.agents.lead import Lead, plan_after_question
 from orchestra.config import Config
 from orchestra.contracts import ContractError, LeadQuestion, TaskContract, extract_question, parse_plan_or_reply
+from orchestra.providers import MockProvider
 from orchestra.registry import Registry
 
 UNIT = {
@@ -185,6 +186,7 @@ class AskTest(_Base):
         self.assertEqual([item["type"] for item in console.sent], ["ask"])
 
     def test_the_answer_is_recorded_and_used_to_replan(self) -> None:
+        self.lead.task = "Audit the project."
         self._attach({"type": "answer", "id": "lead-question-1", "text": "the sample_repo"})
         provider = _Provider(QUESTION, PLAN)
         self.lead.provider = provider
@@ -194,6 +196,8 @@ class AskTest(_Base):
         assert not isinstance(plan, str)
         self.assertEqual([contract.id for contract in plan], ["audit-mod_01"])
         self.assertEqual(len(provider.prompts), 2)
+        self.assertNotIn("- audit:", provider.prompts[0])
+        self.assertIn("- audit:", provider.prompts[1])
         self.assertIn("which repository should I audit?", provider.prompts[1])
         self.assertIn("the sample_repo", provider.prompts[1])
         record = self._events("lead_question")[0]
@@ -280,6 +284,45 @@ class RuntimeContextTest(_Base):
         self.assertIn("`inputs.read` args", context)
         self.assertNotIn("audit.scan", context)
         self.assertIn("- audit:", self.lead._runtime_context(["mod_01_config.py"], []))  # noqa: SLF001
+
+    def test_the_demo_kinds_are_offered_only_to_a_request_that_names_the_demo(self) -> None:
+        self.lead.sandbox.listdir.side_effect = lambda rel, where: {
+            ".": ["sample_repo"],
+            "sample_repo": ["mod_01_config.py"],
+        }[rel]
+        cases = {
+            "tu sais faire quoi ?": False,
+            "Bonjour, comment vas-tu ?": False,
+            "Résume ce texte en trois points": False,
+            "Summarise sample_report.txt": False,
+            "audite sample_repo": True,
+            "Audit the Python modules of data/sample_repo": True,
+            "que fait mod_01_config.py ?": True,
+            "quels modules violent R005 ?": True,
+        }
+        for task, offered in cases.items():
+            with self.subTest(task=task):
+                self.lead.task = task
+                provider = _Provider('{"reply":"ok"}')
+                self.lead.provider = provider
+                self.lead.plan()
+                self.assertEqual("- audit:" in provider.prompts[0], offered)
+                self.assertEqual("sample_repo/mod_01_config.py" in provider.prompts[0], offered)
+
+    def test_mentioning_a_file_is_not_an_order_to_audit_the_repository_offline(self) -> None:
+        self.lead.provider = MockProvider()
+        for task in ("Que fait mod_01_config.py ?", "Explique R005", "Liste les fichiers de sample_repo"):
+            with self.subTest(task=task):
+                self.lead.task = task
+                plan = self.lead.plan()
+                assert not isinstance(plan, str)
+                self.assertEqual([unit.kind for unit in plan], ["generic"])
+
+    def test_an_unsolicited_demo_plan_is_rejected_even_if_the_model_proposes_it(self) -> None:
+        self.lead.task = "Bonjour"
+        audit = json.dumps({"units": [{**UNIT, "kind": "audit", "payload": {"module": "mod_01_config.py"}}]})
+        self.lead.provider = _Provider(audit, '{"reply":"Bonjour !"}')
+        self.assertEqual(self.lead.plan(), "Bonjour !")
 
 
 class FinalAnswerTest(_Base):
