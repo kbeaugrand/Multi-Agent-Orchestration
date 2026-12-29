@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from orchestra.contracts import ContractError, TaskContract, parse_plan, validate_plan
@@ -35,13 +36,34 @@ class ContractTests(unittest.TestCase):
                 TaskContract.from_dict({**VALID, "deliverable": path})
 
     def test_deliverable_cannot_overwrite_what_the_run_keeps(self):
-        for path in ("runs/run-1/report.md", "runs/run-1/metrics.json", "runs/run-1/verdicts/a.json"):
+        for path in (
+            "runs/run-1/report.md",
+            "runs/run-1/metrics.json",
+            "runs/run-1/verdicts/a.json",
+            "runs/run-1/Plan.md",
+            "runs/run-1/Contracts/a.json",
+            "runs/run-1/./report.md",
+            "runs/run-1//plan.md",
+            "runs/run-1/contracts./a.json",
+            "runs/run-1/CONTRA~1/a.json",
+            "runs/run-1/contracts:$I30:$INDEX_ALLOCATION/a.json",
+            "runs/run-1/contracts::$INDEX_ALLOCATION/a.json",
+            "runs/run-1\\contracts\\a.json",
+        ):
             with self.subTest(path=path), self.assertRaises(ContractError):
                 TaskContract.from_dict({**VALID, "deliverable": path})
         self.assertEqual(
             TaskContract.from_dict({**VALID, "deliverable": "runs/run-1/answer.md"}).deliverable,
             "runs/run-1/answer.md",
         )
+
+    def test_with_a_run_id_the_deliverable_must_belong_to_that_run(self):
+        with self.assertRaises(ContractError) as ctx:
+            TaskContract.from_dict({**VALID, "deliverable": "runs/run-0/artifacts/answer.md"}, run_id="run-1")
+        self.assertIn("runs/run-1/", str(ctx.exception))
+        with self.assertRaises(ContractError):
+            parse_plan('{"units": [' + json.dumps({**VALID, "deliverable": "runs/run-0/a.md"}) + "]}", run_id="run-1")
+        self.assertEqual(TaskContract.from_dict(VALID, run_id="run-1").deliverable, VALID["deliverable"])
 
     def test_unknown_tool_is_rejected(self):
         with self.assertRaises(ContractError) as ctx:

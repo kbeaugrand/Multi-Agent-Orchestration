@@ -275,12 +275,17 @@ class Lead:
             prompt = plan_after_question(prompt, question, answer)
 
         def decision(text: str) -> list[TaskContract] | str:
-            result = parse_plan_or_reply(text, installed_mcp=installed)
+            run_id = self.config.run_id
+            result = parse_plan_or_reply(text, installed_mcp=installed, run_id=run_id)
             if isinstance(result, str):
                 return result
+            # Both checks, in this order: the demo gate from main, then the contract
+            # validation with the run this plan belongs to.
             if not modules and any(unit.kind in {"audit", "synthesis"} for unit in result):
                 raise ContractError("Use only unit kinds offered for the current request, or reply directly.")
-            return validate_plan(result, self.config.max_units, installed_mcp=installed)
+            return validate_plan(
+                result, self.config.max_units, installed_mcp=installed, run_id=run_id
+            )
 
         try:
             return decision(raw)
@@ -1151,7 +1156,9 @@ class Lead:
                 # without this the lead rejected its own grant here and the run died
                 # after the tasks had already been claimed.
                 try:
-                    contract = TaskContract.from_dict(task.contract, installed_mcp=self._installed_mcp())
+                    contract = TaskContract.from_dict(
+                        task.contract, installed_mcp=self._installed_mcp(), run_id=self.config.run_id
+                    )
                 except RunStopped:
                     raise
                 except ContractError as exc:
