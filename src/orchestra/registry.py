@@ -210,6 +210,21 @@ class Registry:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def record_schedule_fired(self, schedule_id: str, fired_at: float, unit_id: str) -> bool:
+        """Record a firing once. Returns False when it was already recorded."""
+        marker = f"schedule_fired:{schedule_id}:{int(fired_at)}"
+        row = self._conn.execute(
+            "SELECT 1 FROM events WHERE kind=? AND payload LIKE ? LIMIT 1", ("schedule_fired", f"%{marker}%")
+        ).fetchone()
+        if row:
+            return False
+        self.log(
+            "schedule_fired",
+            None,
+            {"schedule": schedule_id, "fired_at": fired_at, "unit": unit_id, "marker": marker},
+        )
+        return True
+
     def log(self, kind: str, task_id: str | None, payload: Mapping[str, Any]) -> None:
         self._conn.execute(
             "INSERT INTO events (ts, task_id, kind, payload) VALUES (?,?,?,?)",

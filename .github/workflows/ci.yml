@@ -80,6 +80,15 @@ jobs:
           echo "== queue volume =="
           docker compose run --rm --no-TTY --entrypoint sh orchestra -c 'ls -la /queue /queue/requests /queue/results 2>&1' || true
           exit $status
+      - name: the scheduler cannot plan, and has no way out
+        run: |
+          docker compose run --rm --no-TTY --entrypoint sh scheduler -c '
+            touch /schedule/probe && echo "WRITTEN: the schedule directory is writable" && exit 1
+          ' || echo "refused as expected"
+          docker compose run --rm --no-TTY --entrypoint sh scheduler -c '
+            test -S /var/run/docker.sock && echo "SOCKET: the scheduler can reach Docker" && exit 1
+            echo "no socket, as expected"
+          '
       - name: keep the run report
         if: always()
         uses: actions/upload-artifact@v4

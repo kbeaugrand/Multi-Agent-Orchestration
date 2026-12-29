@@ -26,6 +26,9 @@ x-orchestra: &orchestra
     # The request queue, never the Docker socket. Set ORCH_QUEUE_DIR=/queue to run
     # agent code in sibling containers.
     - queue:/queue
+    # Schedules: read-write here, read-only in the scheduler - that is the barrier.
+    - schedule:/schedule
+    - fired:/fired:ro
   # The orchestrator runs as root, and keeps exactly two capabilities: SETUID and
   # SETGID. That is the price of the barrier that matters - agent-run code drops
   # to ORCH_AGENT_UID, so it cannot write the catalog or the registry, whatever
@@ -52,6 +55,32 @@ x-orchestra: &orchestra
   stop_grace_period: 10s
 
 services:
+  # The scheduler fires work, it does not plan it: the schedule directory is mounted
+  # read-only here, so a write from this container fails with EROFS instead of being
+  # refused by a check that someone could remove. No socket, no network.
+  scheduler:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    command: ["scheduler", "--dir", "/schedule", "--fired", "/fired", "--queue", "/queue"]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,mode=1777
+    volumes:
+      - ./workspace:/workspace:ro
+      - schedule:/schedule:ro
+      - fired:/fired
+      - queue:/queue
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    restart: "no"
+
   # The trigger is the only process that holds the Docker socket, and that makes it
   # the most privileged part of this stack: whoever holds the socket holds the host.
   # It is kept as small as possible - no network at all, read-only root, no
@@ -142,6 +171,8 @@ services:
 
 volumes:
   queue:
+  schedule:
+  fired:
 
 networks:
   # internal: no route off the Docker host network. The host gateway entry above

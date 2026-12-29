@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -254,6 +255,80 @@ def _assert_the_store_resists_agent_code(config: Config) -> bool:
         registry.close()
         catalog.close()
     return ok
+
+
+def _cmd_schedule(args: argparse.Namespace) -> int:
+    """Create, list, remove schedules - and reconcile what the scheduler fired."""
+    from . import scheduler as sched
+
+    config = Config.from_env()
+    schedule_dir = Path(args.dir)
+    fired_dir = Path(args.fired)
+    store = config.workspace / "catalog.sqlite"
+
+    if args.action == "add":
+        schedule = sched.Schedule(
+            id=args.id,
+            every_s=args.every,
+            unit_id=args.unit,
+            image=args.image,
+            argv=args.command,
+            timeout_s=args.timeout,
+            network=args.network,
+        )
+        try:
+            path = sched.add(schedule_dir, schedule, workspace=config.workspace, store=store)
+        except sched.ScheduleError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        print(f"scheduled {schedule.id} every {schedule.every_s}s -> {path}")
+        return 0
+
+    if args.action == "remove":
+        print("removed" if sched.remove(schedule_dir, args.id) else "no such schedule")
+        return 0
+
+    if args.action == "list":
+        schedules = sched.load_all(schedule_dir)
+        if not schedules:
+            print("no schedules")
+            return 0
+        for schedule in schedules:
+            fired = sched.last_fired(fired_dir, schedule.id)
+            when = "never" if not fired else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(fired))
+            print(f"{schedule.id}\tevery {schedule.every_s}s\t{schedule.unit_id}\tlast fired: {when}")
+        return 0
+
+    # sync: write what the scheduler fired into the registry, which only we may write.
+    from .registry import Registry
+
+    registry = Registry(config.workspace / "runs" / config.run_id / "registry.sqlite", config.run_id)
+    recorded = 0
+    try:
+        for schedule in sched.load_all(schedule_dir):
+            fired = sched.last_fired(fired_dir, schedule.id)
+            if fired and registry.record_schedule_fired(schedule.id, fired, str(schedule.unit_id)):
+                recorded += 1
+    finally:
+        registry.close()
+    print(f"recorded {recorded} firing(s)")
+    return 0
+
+
+def _cmd_scheduler(args: argparse.Namespace) -> int:
+    """Run the scheduler loop: no socket, no network, only files."""
+    from . import scheduler as sched
+
+    config = Config.from_env()
+    print(f"scheduler watching {args.dir} (read-only) -> {args.queue}", flush=True)
+    sched.serve(
+        Path(args.dir),
+        Path(args.fired),
+        Path(args.queue),
+        workspace=config.workspace,
+        store=config.workspace / "catalog.sqlite",
+    )
+    return 0
 
 
 def _cmd_trigger(args: argparse.Namespace) -> int:
@@ -529,6 +604,25 @@ def build_parser() -> argparse.ArgumentParser:
     exec_parser.add_argument("--unit", default="manual", help="unit id this execution belongs to")
     exec_parser.add_argument("--timeout", type=int, default=None, help="seconds before the run is killed")
     exec_parser.set_defaults(func=_cmd_exec)
+
+    schedule_parser = sub.add_parser("schedule", help="manage scheduled requests")
+    schedule_parser.add_argument("action", choices=["add", "list", "remove", "sync"])
+    schedule_parser.add_argument("--dir", default="/schedule")
+    schedule_parser.add_argument("--fired", default="/fired")
+    schedule_parser.add_argument("--id", default="")
+    schedule_parser.add_argument("--every", type=int, default=0)
+    schedule_parser.add_argument("--unit", default="")
+    schedule_parser.add_argument("--image", default="orchestra-demo:local")
+    schedule_parser.add_argument("--command", nargs="+", default=["python", "-I", "-S", "main.py"])
+    schedule_parser.add_argument("--timeout", type=int, default=30)
+    schedule_parser.add_argument("--network", default="none")
+    schedule_parser.set_defaults(func=_cmd_schedule)
+
+    scheduler_parser = sub.add_parser("scheduler", help="run the scheduler loop")
+    scheduler_parser.add_argument("--dir", default="/schedule")
+    scheduler_parser.add_argument("--fired", default="/fired")
+    scheduler_parser.add_argument("--queue", default="/queue")
+    scheduler_parser.set_defaults(func=_cmd_scheduler)
 
     trigger_parser = sub.add_parser("trigger", help="run the container trigger")
     trigger_parser.add_argument("--queue", default="/queue")

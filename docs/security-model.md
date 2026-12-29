@@ -162,6 +162,13 @@ What this reduces, and what it does not:
   runtime like sysbox/gVisor (a real boundary, a host dependency). Naming them is not
   the same as doing them. Run this on a VM or a machine you are willing to lose.
 
+## The scheduler
+
+A fourth container, with no socket and no network. It reads `schedule/` **read-only**
+and writes `fired/` and the queue. "Only the orchestrator can create or change a
+schedule" is therefore a mount fact: the scheduler's write fails with `EROFS`. The
+details are in [scheduler.md](scheduler.md).
+
 ## Switching to a real provider
 
 `ORCH_PROVIDER=openai` or `lmstudio` removes the offline guarantee: the container
