@@ -137,6 +137,20 @@ class WorkflowRunsTheProofTest(unittest.TestCase):
                 f"line {number} starts at column 0 inside a block scalar: {line!r}",
             )
 
+    def test_every_job_keeps_its_steps(self) -> None:
+        # A block scalar indented one level too far swallows the steps that follow it:
+        # the workflow still parses, and the job then runs YAML as shell ("-: command
+        # not found"). Steps live at exactly six spaces; anything deeper is a script.
+        for step in (
+            "which interpreter has playwright",
+            "start the web profile, with exactly one allowlisted host",
+            "the browser has no route out except the proxy",
+            "prove it from inside a sibling container",
+            "the relay refuses a base URL it cannot read",
+            "stop the profile",
+        ):
+            self.assertIn(f"\n      - name: {step}\n", self.text, step)
+
 
 if __name__ == "__main__":
     unittest.main()
