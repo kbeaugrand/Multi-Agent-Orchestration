@@ -21,17 +21,25 @@ mkdir -p "$KEYS_DIR"
 export BAO_ADDR="${BAO_ADDR:-http://127.0.0.1:8200}"
 
 # The server runs in the background so this script can talk to it, and the container's exit
-# code is the server's.
-bao server -config="$CONFIG" &
+# code is the server's. Its own output is kept, so a server that dies on the way up says why.
+SERVER_LOG="${ORCH_VAULT_SERVER_LOG:-/tmp/openbao-server.log}"
+bao server -config="$CONFIG" > "$SERVER_LOG" 2>&1 &
 server_pid=$!
 trap 'kill -TERM "$server_pid" 2>/dev/null || true' TERM INT
 
-# Wait for the API: 200 (unsealed) and 503 (sealed) both mean it is up.
+# Wait for the API with the vault's own client: `bao status` is 0 unsealed, 2 sealed, anything
+# else means it is not listening yet. Curl would be one more thing to assume inside the image.
 attempts=0
-until code=$(curl -s -o /dev/null -w '%{http_code}' "$BAO_ADDR/v1/sys/health" 2>/dev/null) && [ "$code" != "000" ]; do
+while :; do
+    rc=0
+    bao status > /dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]; then
+        break
+    fi
     attempts=$((attempts + 1))
     if [ "$attempts" -gt 60 ]; then
         echo "openbao: the server never answered" >&2
+        tail -n 20 "$SERVER_LOG" >&2 || true
         exit 1
     fi
     sleep 1

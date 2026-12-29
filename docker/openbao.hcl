@@ -6,6 +6,9 @@
 #
 # No UI: nothing in this stack needs a browser to talk to the vault, and a UI is one more
 # surface on a service that holds every secret.
+#
+# Memory locking stays on (this OpenBao no longer takes `disable_mlock`), so the container
+# needs the IPC_LOCK capability: compose grants it and drops every other one.
 
 storage "file" {
   path = "/openbao/file"
@@ -15,8 +18,5 @@ listener "tcp" {
   address     = "0.0.0.0:8200"
   tls_disable = true
 }
-
-# The container drops every capability except IPC_LOCK, which needs mlock disabled here.
-disable_mlock = true
 
 ui = false
