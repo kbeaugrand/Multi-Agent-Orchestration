@@ -286,7 +286,7 @@ reports a hand-edited one.
 
 ## The vault: one token in .env, nothing to initialise
 
-Secrets live in OpenBao, on file storage in a Docker volume, so a restart keeps them. The
+Secrets live in OpenBao, on PebbleDB storage in a Docker volume, so a restart keeps them. The
 container initialises and unseals itself on start, so the only thing you fill in is `.env`:
 
 ```sh

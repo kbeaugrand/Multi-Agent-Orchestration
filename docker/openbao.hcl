@@ -1,4 +1,10 @@
-# OpenBao for this stack: file storage in a named volume, sealed at every start.
+# OpenBao for this stack: PebbleDB storage in a named volume, sealed at every start.
+#
+# PebbleDB, not `file`: OpenBao 2.7.0 removed the file storage backend, and a 2.7 image with
+# `storage "file"` exits at once with "unknown storage type file". PebbleDB is the embedded
+# single-node store the file backend was replaced by, so this is a rename and not a new
+# dependency. A stack already holding data in a file volume needs a one-time
+# `bao operator migrate`, which the README says.
 #
 # The store lives in the volume, so a restart keeps every secret. The price is that the
 # server comes up sealed: someone holding the unseal keys must unseal it, and that is
@@ -10,7 +16,7 @@
 # Memory locking stays on (this OpenBao no longer takes `disable_mlock`), so the container
 # needs the IPC_LOCK capability: compose grants it and drops every other one.
 
-storage "file" {
+storage "pebbledb" {
   path = "/openbao/file"
 }
 

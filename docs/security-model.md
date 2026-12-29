@@ -323,7 +323,7 @@ guarantee is exact:
   recorded, and everything that did not need that secret carries on - the same posture
   as memory.
 
-Persistence, and what it costs. The vault runs on file storage in a named volume
+Persistence, and what it costs. The vault runs on PebbleDB storage in a named volume
 (`docker/openbao.hcl`), so a restart keeps every secret, and an entrypoint
 (`docker/openbao-entrypoint.sh`) initialises it once and unseals it on every start. A person
 fills `.env` and starts the stack; there is no manual step.

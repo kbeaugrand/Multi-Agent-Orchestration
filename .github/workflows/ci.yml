@@ -335,7 +335,7 @@ jobs:
         run: pip install -e .
       - name: start openbao the way the stack does
         run: |
-          # The real posture, not a dev fixture: the repo's own entrypoint, file storage in a
+          # The real posture, not a dev fixture: the repo's own entrypoint, PebbleDB storage in a
           # volume, and the unseal key in a second volume. If this does not come up unsealed
           # by itself, a person's first start would not either.
           # The same capability the stack grants: memory locking is on, so without IPC_LOCK
