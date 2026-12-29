@@ -408,12 +408,28 @@ class Lead:
         """The long-term store, or None when memory is off."""
         if not self.config.memory:
             return None
-        from ..memory import LongTerm
+        from ..memory import open_long_term
         from ..vault import Vault
 
         store = Path(self.config.memory_dir) if self.config.memory_dir else self.config.workspace / "memory"
         vault = Vault(Path(self.config.vault_file)) if self.config.vault_file else None
-        return LongTerm(store, vault)
+        # The graph when the environment configures one, the JSON file otherwise: the
+        # caller gets the same three methods either way, and nothing here decides.
+        return open_long_term(store, vault)
+
+    def _knowledge(self) -> Any:
+        """The knowledge graph, or None when no database is configured."""
+        if not self.config.memory:
+            return None
+        from ..knowledge import KnowledgeGraph
+        from ..neo4j_store import client_from_env
+        from ..vault import Vault
+
+        client = client_from_env(dict(os.environ))
+        if client is None:
+            return None
+        vault = Vault(Path(self.config.vault_file)) if self.config.vault_file else None
+        return KnowledgeGraph(client, vault)
 
     def _memory_retrieve(self) -> list[Any]:
         """What the store already knows, and a record that it was used."""
@@ -480,6 +496,89 @@ class Lead:
                 continue
             self.registry.log(
                 "memory_accepted", None, {"unit": unit_id, "id": entry.id, "sha256": entry.sha256}
+            )
+
+    def _knowledge_proposals(self, unit_id: str, payload: dict[str, Any]) -> None:
+        """Accept or reject the entities and relations a unit proposes.
+
+        A worker never writes the graph: it proposes, and the lead decides - the same
+        rule as memory, for the same reason. Every decision is recorded, accepted or
+        rejected, with the reason.
+        """
+        entities = payload.get("entity_proposals") or []
+        relations = payload.get("relation_proposals") or []
+        if not entities and not relations:
+            return
+        graph = self._knowledge()
+        by_name: dict[str, Any] = {}
+        if graph is not None:
+            try:
+                by_name = {entity.name: entity for entity in graph.entities()}
+            except Exception as exc:  # a graph that cannot be read must not fail a run
+                self.registry.log("knowledge_rejected", None, {"unit": unit_id, "reason": str(exc)})
+                self.log.emit("warn", f"{unit_id}: knowledge unavailable: {exc}")
+                return
+        for proposal in entities:
+            if not isinstance(proposal, dict):
+                continue
+            name = str(proposal.get("name", "")).strip()
+            kind = str(proposal.get("kind", "concept")).strip() or "concept"
+            if not name:
+                continue
+            self.registry.log("entity_proposed", None, {"unit": unit_id, "name": name, "kind": kind})
+            if graph is None:
+                self.registry.log(
+                    "entity_rejected", None, {"unit": unit_id, "name": name, "reason": "no knowledge database"}
+                )
+                continue
+            try:
+                entity = graph.write_entity(name, kind, str(proposal.get("scope", "repository")), f"unit:{unit_id}")
+            except Exception as exc:
+                self.registry.log(
+                    "entity_rejected", None, {"unit": unit_id, "name": name, "reason": str(exc)}
+                )
+                self.log.emit("warn", f"{unit_id}: entity proposal rejected: {exc}")
+                continue
+            by_name[name] = entity
+            self.registry.log("entity_accepted", None, {"unit": unit_id, "id": entity.id, "name": entity.name})
+        for proposal in relations:
+            if not isinstance(proposal, dict):
+                continue
+            subject = str(proposal.get("subject", "")).strip()
+            object_ = str(proposal.get("object", "")).strip()
+            predicate = str(proposal.get("predicate", "")).strip()
+            statement = str(proposal.get("statement", "")).strip()
+            if not (subject and object_ and predicate and statement):
+                continue
+            self.registry.log(
+                "relation_proposed", None,
+                {"unit": unit_id, "subject": subject, "predicate": predicate, "object": object_,
+                 "statement": statement[:500]},
+            )
+            if graph is None:
+                self.registry.log(
+                    "relation_rejected", None,
+                    {"unit": unit_id, "statement": statement[:200], "reason": "no knowledge database"},
+                )
+                continue
+            try:
+                for name in (subject, object_):
+                    if name not in by_name:
+                        by_name[name] = graph.write_entity(name, "concept", "repository", f"unit:{unit_id}")
+                relation = graph.write_relation(
+                    by_name[subject], predicate, statement, by_name[object_], f"unit:{unit_id}"
+                )
+            except Exception as exc:
+                self.registry.log(
+                    "relation_rejected", None,
+                    {"unit": unit_id, "statement": statement[:200], "reason": str(exc)},
+                )
+                self.log.emit("warn", f"{unit_id}: relation proposal rejected: {exc}")
+                continue
+            self.registry.log(
+                "relation_accepted", None,
+                {"unit": unit_id, "id": relation.id, "predicate": relation.predicate,
+                 "sha256": relation.sha256},
             )
 
     # -- console ------------------------------------------------------------
@@ -874,6 +973,7 @@ class Lead:
                     continue
                 # A unit may propose what it learned; the lead decides, not the worker.
                 self._memory_proposals(task.id, payload.get("memory_proposals") or [])
+                self._knowledge_proposals(task.id, payload)
                 verdict_path = f"{self.run_dir}/verdicts/{task.id}.attempt{task.attempts}.json"
                 verdict_jobs.append(
                     (
