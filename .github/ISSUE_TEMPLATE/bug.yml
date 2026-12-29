@@ -1,0 +1,46 @@
+name: Bug
+description: Something does not behave as the documentation says it does.
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The observed behaviour, with the exact command and output. Paste the error, do not paraphrase it.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should have happened
+      description: Quote the README, the docs or the specification line this contradicts.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The shortest sequence that shows the bug, and the run id if the demo produced one.
+      placeholder: |
+        1. docker compose run --rm orchestra run
+        2. python -m orchestra catalog --run run-...
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: One per line, each checkable. A bug is fixed when these pass, not when the symptom disappears.
+    validations:
+      required: true
+  - type: dropdown
+    id: isolation
+    attributes:
+      label: Does this touch the isolation guarantees?
+      description: Anything in docker/, compose.yaml, sandbox.py or the network allowlist.
+      options:
+        - "No"
+        - "Yes - the change weakens or tightens what the container can do"
+    validations:
+      required: true
