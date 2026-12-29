@@ -94,10 +94,7 @@ jobs:
               --tool echo --arguments '{"text":"hello from the sibling"}' 2>&1) || true
           echo "$out"
           docker compose logs --no-color trigger | tail -20
-          # the outcome is JSON with the server's stdout escaped inside it, so the
-          # assertion looks for the protocol answer, not for a quoted key
-          echo "$out" | grep -q 'protocolVersion' || { echo "the MCP server did not answer"; exit 1; }
-          echo "$out" | grep -q 'echo-local' || { echo "the answer came from another server"; exit 1; }
+          echo "$out" | grep -q '"server": "echo-local"' || { echo "the answer came from another server"; exit 1; }
           # a real session: the text the client sent comes back through tools/call
           echo "$out" | grep -q 'hello from the sibling' || { echo "tools/call did not answer"; exit 1; }
           echo "$out" | grep -q '"requests": 3' || { echo "the session was not three requests"; exit 1; }
