@@ -54,6 +54,7 @@ class Toolbox:
         unit_id: str = "",
         config: Config | None = None,
         deliverable: str = "",
+        run_dir: str = "",
     ) -> None:
         self.allowed = frozenset(allowed)
         self.sandbox = sandbox
@@ -62,6 +63,7 @@ class Toolbox:
         self.unit_id = unit_id
         self.config = config
         self.deliverable = deliverable
+        self.run_dir = run_dir.rstrip("/")
         self.calls: list[str] = []
         self.written: list[str] = []
         self.tokens_in = 0
@@ -158,7 +160,8 @@ class Toolbox:
         if self.deliverable:
             # A worker writes its own deliverable and work files, never the run's
             # registry, contracts, verdicts or another run.
-            artifacts = "/".join(self.deliverable.split("/")[:2]) + "/artifacts/"
+            run_dir = self.run_dir or "/".join(self.deliverable.split("/")[:2])
+            artifacts = f"{run_dir}/artifacts/"
             target = posixpath.normpath(str(relative).replace("\\", "/"))
             if target != self.deliverable and not target.startswith(artifacts):
                 raise ToolDenied(f"workspace.write is limited to {self.deliverable} and {artifacts}")
@@ -534,6 +537,12 @@ def _guarded(provider: Any) -> Any:
     return GuardedProvider(provider, vault) if vault.names() else provider
 
 
+def _run_of(contract_path: str) -> str:
+    """The run id in ``runs/<run-id>/contracts/<unit>.json``, or "" for any other path."""
+    parts = str(contract_path).replace("\\", "/").split("/")
+    return parts[1] if len(parts) > 2 and parts[0] == "runs" and parts[1] not in {"", ".", ".."} else ""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Execute one task contract")
     parser.add_argument("--contract", required=True)
@@ -542,13 +551,16 @@ def main(argv: list[str] | None = None) -> int:
 
     config = Config.from_env()
     contract_path = config.workspace / args.contract
+    # The lead writes the contract to runs/<run-id>/contracts/, so its location names
+    # the run this unit may write to, whatever the deliverable inside claims.
+    run_id = _run_of(args.contract)
     installed = []
     if config.mcp_dir:
         from .. import mcp as mcpmod
 
         installed = mcpmod.installed_names(Path(config.mcp_dir))
     contract = TaskContract.from_dict(
-        json.loads(contract_path.read_text(encoding="utf-8")), installed_mcp=installed
+        json.loads(contract_path.read_text(encoding="utf-8")), installed_mcp=installed, run_id=run_id
     )
     sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
     provider = build_provider(config)
@@ -569,6 +581,7 @@ def main(argv: list[str] | None = None) -> int:
         unit_id=contract.id,
         config=config,
         deliverable=contract.deliverable,
+        run_dir=f"runs/{run_id}" if run_id else "",
     )
 
     started = time.monotonic()
