@@ -1,0 +1,144 @@
+"""Filesystem sandbox.
+
+Two roots, nothing else:
+
+* ``workspace`` - writable, and the only writable place in the container.
+* ``inputs``    - read-only corpus the agents may consult.
+
+Every path an agent handles goes through :class:`Sandbox`, which resolves it,
+follows symlinks, and refuses anything that escapes a root. The container also
+mounts the workspace read-write and everything else read-only, so this class is
+the second line of defence, not the only one.
+"""
+
+from __future__ import annotations
+
+import os
+import posixpath
+import shutil
+from pathlib import Path
+
+MAX_PATH_LEN = 240
+
+
+class SandboxError(RuntimeError):
+    """Base class for sandbox violations."""
+
+
+class PathEscape(SandboxError):
+    """Raised when a path would leave its root."""
+
+
+class ReadOnlyViolation(SandboxError):
+    """Raised when a write targets a read-only root."""
+
+
+class QuotaExceeded(SandboxError):
+    """Raised when the write quota for a run is exhausted."""
+
+
+def _clean(relative: str) -> str:
+    if not isinstance(relative, str) or not relative.strip():
+        raise PathEscape("empty path")
+    if "\x00" in relative:
+        raise PathEscape("path contains a NUL byte")
+    if len(relative) > MAX_PATH_LEN:
+        raise PathEscape(f"path longer than {MAX_PATH_LEN} characters")
+    if relative.startswith(("/", "\\")) or os.path.isabs(relative):
+        raise PathEscape(f"absolute paths are not allowed: {relative!r}")
+    normalised = posixpath.normpath(relative.replace("\\", "/"))
+    if normalised in (".", "") or normalised.startswith("../") or normalised == "..":
+        raise PathEscape(f"path escapes its root: {relative!r}")
+    return normalised
+
+
+class Sandbox:
+    """Resolves and guards every filesystem access made by an agent."""
+
+    def __init__(self, workspace_root: Path, inputs_root: Path, write_quota_bytes: int) -> None:
+        self.workspace_root = Path(workspace_root).resolve()
+        self.inputs_root = Path(inputs_root).resolve()
+        if not self.workspace_root.is_dir():
+            raise SandboxError(f"workspace root does not exist: {self.workspace_root}")
+        if not self.inputs_root.is_dir():
+            raise SandboxError(f"inputs root does not exist: {self.inputs_root}")
+        self.write_quota_bytes = write_quota_bytes
+        self.bytes_written = 0
+
+    # -- resolution ---------------------------------------------------------
+    def _resolve(self, root: Path, relative: str, *, write: bool) -> Path:
+        cleaned = _clean(relative)
+        candidate = root / cleaned
+        # resolve() follows symlinks; the result must stay inside the root.
+        resolved = candidate.resolve()
+        if resolved != root and root not in resolved.parents:
+            raise PathEscape(f"path escapes its root: {relative!r} -> {resolved}")
+        if write:
+            parent = resolved.parent
+            if parent != root and root not in parent.parents:
+                raise PathEscape(f"parent escapes its root: {relative!r}")
+        return resolved
+
+    def wpath(self, relative: str, *, write: bool = False) -> Path:
+        return self._resolve(self.workspace_root, relative, write=write)
+
+    def ipath(self, relative: str) -> Path:
+        return self._resolve(self.inputs_root, relative, write=False)
+
+    # -- reads --------------------------------------------------------------
+    def read_text(self, relative: str, *, where: str = "workspace", max_bytes: int = 1_000_000) -> str:
+        path = self.ipath(relative) if where == "inputs" else self.wpath(relative)
+        if not path.is_file():
+            raise SandboxError(f"not a file: {relative}")
+        data = path.read_bytes()
+        if len(data) > max_bytes:
+            raise SandboxError(f"file too large to read: {relative} ({len(data)} bytes)")
+        return data.decode("utf-8", errors="replace")
+
+    def exists(self, relative: str, *, where: str = "workspace") -> bool:
+        try:
+            path = self.ipath(relative) if where == "inputs" else self.wpath(relative)
+        except PathEscape:
+            return False
+        return path.exists()
+
+    def listdir(self, relative: str = ".", *, where: str = "inputs") -> list[str]:
+        root = self.inputs_root if where == "inputs" else self.workspace_root
+        path = self._resolve(root, relative, write=False)
+        if not path.is_dir():
+            raise SandboxError(f"not a directory: {relative}")
+        return sorted(p.name for p in path.iterdir() if not p.name.startswith("."))
+
+    # -- writes -------------------------------------------------------------
+    def write_text(self, relative: str, text: str) -> Path:
+        if isinstance(self.inputs_root, Path) and str(relative).startswith("data/"):
+            raise ReadOnlyViolation("the inputs tree is read-only")
+        payload = text.encode("utf-8")
+        if self.bytes_written + len(payload) > self.write_quota_bytes:
+            raise QuotaExceeded(
+                f"write quota exceeded: {self.bytes_written + len(payload)} > {self.write_quota_bytes} bytes"
+            )
+        path = self.wpath(relative, write=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)  # atomic: a reader never sees a half-written file
+        self.bytes_written += len(payload)
+        return path
+
+    def remove_tree(self, relative: str) -> None:
+        path = self.wpath(relative, write=True)
+        if path == self.workspace_root:
+            raise SandboxError("refusing to delete the workspace root")
+        if path.exists():
+            shutil.rmtree(path)
+
+    # -- helpers ------------------------------------------------------------
+    def relative(self, path: Path) -> str:
+        resolved = Path(path).resolve()
+        if resolved != self.workspace_root and self.workspace_root not in resolved.parents:
+            raise PathEscape(f"path is outside the workspace: {path}")
+        return resolved.relative_to(self.workspace_root).as_posix()
+
+    def writable_bytes_left(self) -> int:
+        return max(0, self.write_quota_bytes - self.bytes_written)

@@ -1,0 +1,267 @@
+"""Worker agent: one process, one contract, one deliverable.
+
+Run as ``python -m orchestra.agents.worker --contract <file> --result <file>``.
+The lead never imports this module in-process: each unit gets its own OS process
+with a fresh context and a small environment.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Callable
+
+from ..artifacts import ArtifactStore
+from ..config import Config
+from ..contracts import KNOWN_TOOLS, TaskContract
+from ..demo import audit
+from ..providers import build_provider
+from ..sandbox import Sandbox
+
+PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "worker.md"
+
+
+class ToolDenied(PermissionError):
+    """Raised when a worker calls a tool its contract did not grant."""
+
+
+class Toolbox:
+    """Only the tools named in the contract exist for this worker."""
+
+    def __init__(self, allowed: tuple[str, ...], sandbox: Sandbox, provider: Any) -> None:
+        self.allowed = frozenset(allowed)
+        self.sandbox = sandbox
+        self.provider = provider
+        self.calls: list[str] = []
+        self.tokens_in = 0
+        self.tokens_out = 0
+        self._registry: dict[str, Callable[..., Any]] = {
+            "inputs.list": self._inputs_list,
+            "inputs.read": self._inputs_read,
+            "workspace.read": self._workspace_read,
+            "workspace.write": self._workspace_write,
+            "audit.scan": self._audit_scan,
+            "audit.classify": self._audit_classify,
+        }
+        unknown = self.allowed - KNOWN_TOOLS
+        if unknown:
+            raise ToolDenied(f"contract grants unknown tools: {sorted(unknown)}")
+
+    def call(self, name: str, **kwargs: Any) -> Any:
+        if name not in self.allowed:
+            raise ToolDenied(f"tool {name!r} is not granted by the contract")
+        handler = self._registry.get(name)
+        if handler is None:  # pragma: no cover - KNOWN_TOOLS keeps this in sync
+            raise ToolDenied(f"tool {name!r} does not exist")
+        self.calls.append(name)
+        return handler(**kwargs)
+
+    # -- tools --------------------------------------------------------------
+    def _inputs_list(self, relative: str = ".") -> list[str]:
+        return self.sandbox.listdir(relative, where="inputs")
+
+    def _inputs_read(self, relative: str) -> str:
+        return self.sandbox.read_text(relative, where="inputs")
+
+    def _workspace_read(self, relative: str) -> str:
+        return self.sandbox.read_text(relative, where="workspace")
+
+    def _workspace_write(self, relative: str, text: str) -> str:
+        self.sandbox.write_text(relative, text)
+        return relative
+
+    def _audit_scan(self, source: str, filename: str) -> list[dict[str, Any]]:
+        return [finding.as_dict() for finding in audit.scan_source(source, filename=filename)]
+
+    def _audit_classify(self, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        completion = self.provider.complete(
+            tag="classify",
+            system="Classify each static-analysis finding: severity, one-line rationale, one-line fix.",
+            user=json.dumps({"findings": findings}, indent=2),
+            metadata={"findings": findings},
+        )
+        self.tokens_in += completion.tokens_in
+        self.tokens_out += completion.tokens_out
+        payload = json.loads(completion.text)
+        return payload.get("findings", [])
+
+
+def _merge(findings: list[dict[str, Any]], classified: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach the model's judgement to the deterministic detections."""
+    by_key = {(item.get("rule"), item.get("line")): item for item in classified}
+    merged = []
+    for finding in findings:
+        judgement = by_key.get((finding["rule"], finding["line"]), {})
+        merged.append(
+            {
+                "rule": finding["rule"],
+                "line": finding["line"],
+                "severity": judgement.get("severity", finding["severity"]),
+                "evidence": finding["evidence"],
+                "rationale": judgement.get("rationale", audit.RULES[finding["rule"]]["detail"]),
+                "fix": judgement.get("fix", "Review manually."),
+            }
+        )
+    return merged
+
+
+def run_audit_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbox, *, inject_fault: bool) -> tuple[str, dict[str, Any]]:
+    # The scripted fault only happens on a first attempt: it exists to show the
+    # verifier catching it, not to make the demo fail forever.
+    first_attempt = "previous_verdict" not in contract.payload
+    module = contract.payload["module"]
+    source = toolbox.call("inputs.read", relative=f"sample_repo/{module}")
+    detections = toolbox.call("audit.scan", source=source, filename=module)
+    classified = toolbox.call("audit.classify", findings=detections)
+    findings = _merge(detections, classified)
+
+    injected = False
+    if inject_fault and first_attempt and module == "mod_04_runner.py" and len(findings) > 1:
+        # Scripted fault: the worker drops one real hit. The verifier must catch it,
+        # because it recomputes the ground truth instead of trusting this file.
+        dropped = findings.pop()
+        injected = True
+        findings_note = f"dropped {dropped['rule']} line {dropped['line']} (injected fault)"
+    else:
+        findings_note = "none"
+
+    payload = {
+        "module": module,
+        "findings": findings,
+        "counts": {
+            severity: sum(1 for f in findings if f["severity"] == severity)
+            for severity in audit.SEVERITIES
+        },
+        "producer": contract.id,
+        "injected_fault": injected,
+    }
+    toolbox.call("workspace.write", relative=contract.deliverable, text=json.dumps(payload, indent=2) + "\n")
+
+    summary = "\n".join(
+        [
+            f"module: {module}",
+            f"findings: {len(findings)}",
+            f"blocking: {payload['counts']['blocking']}, major: {payload['counts']['major']}, minor: {payload['counts']['minor']}",
+            f"injected fault: {findings_note}",
+            f"deliverable: {contract.deliverable}",
+        ]
+    )
+    return summary, payload
+
+
+def run_synthesis_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbox) -> tuple[str, dict[str, Any]]:
+    modules: list[str] = list(contract.payload.get("modules", []))
+    collected: dict[str, dict[str, Any]] = {}
+    prefix = contract.deliverable.rsplit("/artifacts/", 1)[0]
+    for module in modules:
+        stem = module.replace(".py", "")
+        path = f"{prefix}/artifacts/findings/{stem}.json"
+        payload = json.loads(toolbox.call("workspace.read", relative=path))
+        collected[module] = payload
+
+    totals = {severity: 0 for severity in audit.SEVERITIES}
+    rows: list[tuple[str, int, str, str]] = []
+    for module, payload in collected.items():
+        for finding in payload.get("findings", []):
+            totals[finding["severity"]] = totals.get(finding["severity"], 0) + 1
+            rows.append((module, finding["line"], finding["rule"], finding["severity"]))
+
+    order = {"blocking": 0, "major": 1, "minor": 2}
+    rows.sort(key=lambda row: (order.get(row[3], 9), row[0], row[1]))
+
+    lines = [
+        "# Repository audit",
+        "",
+        f"Modules audited: {len(collected)}. Findings: {sum(totals.values())}.",
+        "",
+        "| severity | count |",
+        "| --- | --- |",
+    ]
+    for severity in ("blocking", "major", "minor"):
+        lines.append(f"| {severity} | {totals[severity]} |")
+    lines += ["", "## Top defects", ""]
+    for index, (module, line, rule, severity) in enumerate(rows[:3], start=1):
+        lines.append(f"{index}. `{module}` line {line}: {rule} ({severity})")
+    lines += ["", "## Modules", ""]
+    for module, payload in sorted(collected.items()):
+        lines.append(f"### {module}")
+        lines.append("")
+        if not payload.get("findings"):
+            lines.append("- no finding")
+        for finding in payload["findings"]:
+            lines.append(
+                f"- `{finding['rule']}` line {finding['line']} ({finding['severity']}): "
+                f"{finding.get('rationale', '')} Fix: {finding.get('fix', '')}"
+            )
+        lines.append("")
+
+    toolbox.call("workspace.write", relative=contract.deliverable, text="\n".join(lines))
+    summary = "\n".join(
+        [
+            f"modules: {len(collected)}",
+            f"findings: {sum(totals.values())}",
+            f"blocking: {totals['blocking']}, major: {totals['major']}, minor: {totals['minor']}",
+            f"deliverable: {contract.deliverable}",
+        ]
+    )
+    return summary, {"totals": totals, "modules": sorted(collected)}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Execute one task contract")
+    parser.add_argument("--contract", required=True)
+    parser.add_argument("--result", required=True)
+    args = parser.parse_args(argv)
+
+    config = Config.from_env()
+    contract_path = config.workspace / args.contract
+    contract = TaskContract.from_dict(json.loads(contract_path.read_text(encoding="utf-8")))
+    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    provider = build_provider(config.provider)
+    toolbox = Toolbox(contract.allowed_tools, sandbox, provider)
+
+    started = time.monotonic()
+    result: dict[str, Any] = {"contract": contract.id, "status": "ok"}
+    try:
+        if contract.kind == "audit":
+            summary, payload = run_audit_unit(
+                contract, toolbox, sandbox, inject_fault=config.inject_fault
+            )
+        elif contract.kind == "synthesis":
+            summary, payload = run_synthesis_unit(contract, toolbox, sandbox)
+        else:
+            raise ValueError(f"no handler for unit kind {contract.kind!r}")
+        result.update(
+            {
+                "summary": summary,
+                "deliverable": contract.deliverable,
+                "tool_calls": len(toolbox.calls),
+                "tools": toolbox.calls,
+                "tokens_in": toolbox.tokens_in,
+                "tokens_out": toolbox.tokens_out,
+                "payload": payload,
+            }
+        )
+    except Exception as exc:  # a worker failure is data, not a crash of the run
+        result.update(
+            {
+                "status": "error",
+                "error": f"{type(exc).__name__}: {exc}",
+                "traceback": traceback.format_exc(limit=3),
+                "tool_calls": len(toolbox.calls),
+                "tokens_in": toolbox.tokens_in,
+                "tokens_out": toolbox.tokens_out,
+            }
+        )
+    result["duration_s"] = round(time.monotonic() - started, 3)
+
+    sandbox.write_text(args.result, json.dumps(result, indent=2) + "\n")
+    return 0 if result["status"] == "ok" else 1
+
+
+if __name__ == "__main__":  # pragma: no cover - process entry point
+    sys.exit(main())

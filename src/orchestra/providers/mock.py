@@ -1,0 +1,175 @@
+"""Deterministic offline backend.
+
+It exists so the stack can be demonstrated - and tested in CI - with no network,
+no key and no cost. Every answer is a pure function of the request metadata, which
+also makes the end-to-end test reproducible.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .base import Completion, Provider, ProviderError
+
+#: One-line rationale templates keyed by audit rule id.
+_RATIONALE: dict[str, tuple[str, str]] = {
+    "R001": ("A bare except swallows every exception, including KeyboardInterrupt.", "Catch the specific exception types you can handle."),
+    "R002": ("A mutable default argument is shared across calls.", "Use None as the default and build the container inside the function."),
+    "R003": ("eval/exec runs arbitrary code from data.", "Replace with an explicit parser or a mapping of allowed operations."),
+    "R004": ("A library module prints to stdout.", "Return a value or use a logger instead of print."),
+    "R005": ("A credential-looking literal is hardcoded in the source.", "Read the value from the environment or a secret store."),
+    "R006": ("subprocess is called with shell=True.", "Pass an argument list and keep shell=False."),
+}
+
+
+def _tokens(text: str) -> int:
+    # Rough, deterministic stand-in for a tokenizer: 4 characters per token.
+    return max(1, len(text) // 4)
+
+
+class MockProvider(Provider):
+    name = "mock"
+
+    def complete(
+        self,
+        *,
+        tag: str,
+        system: str,
+        user: str,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> Completion:
+        metadata = metadata or {}
+        if tag == "plan":
+            text = self._plan(metadata)
+        elif tag == "classify":
+            text = self._classify(metadata)
+        elif tag == "verify":
+            text = self._verify(metadata)
+        elif tag == "skill":
+            text = self._skill(metadata)
+        else:  # pragma: no cover - defensive
+            raise ProviderError(f"mock provider has no answer for tag {tag!r}")
+        return Completion(
+            text=text,
+            model=model or "mock",
+            tokens_in=_tokens(system) + _tokens(user),
+            tokens_out=_tokens(text),
+        )
+
+    # -- deterministic answers ---------------------------------------------
+    def _plan(self, metadata: dict[str, Any]) -> str:
+        modules: list[str] = list(metadata.get("modules", []))
+        run_prefix: str = metadata.get("run_prefix", "runs/run")
+        units = []
+        for index, module in enumerate(modules, start=1):
+            stem = module.replace(".py", "")
+            units.append(
+                {
+                    "id": f"audit-{stem}",
+                    "objective": (
+                        f"Audit {module} against the six static rules and produce one finding "
+                        "per detected defect, with severity, evidence line and fix hint."
+                    ),
+                    "deliverable": f"{run_prefix}/artifacts/findings/{stem}.json",
+                    "acceptance": [
+                        "every finding names a rule id from R001-R006 and a line number that exists",
+                        "the evidence string is the exact source line for that number",
+                        "each finding carries a severity in {blocking, major, minor} and a one-line fix",
+                        "no finding is reported for a line that does not contain the pattern",
+                    ],
+                    "allowed_tools": ["inputs.list", "inputs.read", "audit.scan", "audit.classify", "workspace.write"],
+                    "out_of_scope": ["editing the audited module", "auditing other modules", "scoring the repository"],
+                    "kind": "audit",
+                    "payload": {"module": module},
+                }
+            )
+        audit_ids = [unit["id"] for unit in units]
+        units.append(
+            {
+                "id": "synthesis-report",
+                "objective": (
+                    "Merge the per-module finding files into one report that ranks the defects by "
+                    "severity and states, per module, what a reviewer should fix first."
+                ),
+                "deliverable": f"{run_prefix}/artifacts/report.md",
+                "acceptance": [
+                    "the report lists every accepted module exactly once",
+                    "the totals per severity match the sum of the per-module files",
+                    "the top three defects across the repository are named with module and line",
+                ],
+                "allowed_tools": ["workspace.read", "workspace.write"],
+                "out_of_scope": ["re-auditing modules", "editing findings", "writing new rules"],
+                "depends_on": audit_ids,
+                "kind": "synthesis",
+                "payload": {"modules": modules},
+            }
+        )
+        return json.dumps({"units": units}, indent=2)
+
+    def _classify(self, metadata: dict[str, Any]) -> str:
+        findings = metadata.get("findings", [])
+        classified = []
+        for finding in findings:
+            rule = finding.get("rule", "")
+            severity, fix = _RATIONALE.get(rule, ("Unclassified rule.", "Review manually."))
+            classified.append(
+                {
+                    "rule": rule,
+                    "line": finding.get("line"),
+                    "severity": _severity(rule),
+                    "rationale": severity,
+                    "fix": fix,
+                }
+            )
+        return json.dumps({"findings": classified}, indent=2)
+
+    def _verify(self, metadata: dict[str, Any]) -> str:
+        criteria = metadata.get("acceptance", [])
+        passed = metadata.get("deterministic_passed", True)
+        verdict = "ACCEPT" if passed else "REVISE"
+        return json.dumps(
+            {
+                "verdict": verdict,
+                "criteria": [
+                    {"criterion": criterion, "result": "pass" if passed else "fail", "evidence": "deterministic check output"}
+                    for criterion in criteria
+                ],
+                "defects": metadata.get("deterministic_defects", []),
+            },
+            indent=2,
+        )
+
+    def _skill(self, metadata: dict[str, Any]) -> str:
+        modules = metadata.get("modules", [])
+        defects = metadata.get("defects", [])
+        gotchas = "\n".join(f"- {d}" for d in defects) or "- none observed in this run"
+        return (
+            "---\n"
+            "name: repository-static-audit\n"
+            "description: Use when a Python module or repository must be audited for the six static "
+            "rules R001-R006 (bare except, mutable default, eval/exec, print in library, hardcoded "
+            "secret, shell=True) and the result must be one finding per defect with evidence.\n"
+            "---\n\n"
+            "# Repository static audit\n\n"
+            "## Procedure\n\n"
+            "1. List the modules with `inputs.list`; one unit per module, never one unit per rule.\n"
+            "2. Run the deterministic scan (`scripts/scan.py`) to get rule id, line and evidence.\n"
+            "3. Classify each finding: severity, one-line rationale, one-line fix.\n"
+            "4. Write one JSON file per module, then merge; never edit the audited source.\n\n"
+            f"## Gotchas\n\n{gotchas}\n\n"
+            "## Scope\n\n"
+            f"Validated on {len(modules)} modules in this run. Do not extend to other languages.\n"
+        )
+
+
+def _severity(rule: str) -> str:
+    return {
+        "R001": "major",
+        "R002": "major",
+        "R003": "blocking",
+        "R004": "minor",
+        "R005": "blocking",
+        "R006": "blocking",
+    }.get(rule, "minor")

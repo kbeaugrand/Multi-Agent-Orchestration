@@ -1,0 +1,18 @@
+{
+  "name": "case_02_mutable_defaults",
+  "source": "\"\"\"Held-out case 2.\"\"\"\n\nimport logging\n\nlog = logging.getLogger(__name__)\n\n\ndef collect(items, bucket=[]):\n    bucket.extend(items)\n    return bucket\n\n\ndef index(names, mapping=dict()):\n    for name in names:\n        mapping[name] = True\n    return mapping\n\n\ndef announce(count):\n    print(f\"collected {count}\")\n",
+  "expected": [
+    [
+      "R002",
+      8
+    ],
+    [
+      "R002",
+      13
+    ],
+    [
+      "R004",
+      20
+    ]
+  ]
+}

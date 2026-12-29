@@ -1,0 +1,138 @@
+"""Verifier agent: fresh context, deterministic checks first, then judgement.
+
+Run as ``python -m orchestra.agents.verifier --contract <file> --attempt N --verdict <file>``.
+It receives the deliverable and the acceptance criteria - never the worker's
+reasoning - and it cannot rewrite the deliverable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from ..config import Config
+from ..contracts import TaskContract
+from ..demo import audit
+from ..providers import build_provider
+from ..sandbox import Sandbox
+
+PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "verifier.md"
+
+
+def deterministic_check(contract: TaskContract, deliverable_text: str, sandbox: Sandbox) -> dict[str, Any]:
+    """Recompute the ground truth from the inputs, never from the worker's claims."""
+    if contract.kind == "audit":
+        module = contract.payload["module"]
+        source = sandbox.read_text(f"sample_repo/{module}", where="inputs")
+        try:
+            payload = json.loads(deliverable_text)
+        except json.JSONDecodeError as exc:
+            return {
+                "passed": False,
+                "total": 0,
+                "passed_count": 0,
+                "missing": [],
+                "extra": [],
+                "bad_evidence": [],
+                "defects": [
+                    {"severity": "blocking", "detail": f"deliverable is not JSON: {exc}", "fix": "write valid JSON"}
+                ],
+            }
+        return audit.verify_findings(source, payload, filename=module)
+
+    if contract.kind == "synthesis":
+        findings_by_module: dict[str, Any] = {}
+        for module in contract.payload.get("modules", []):
+            stem = module.replace(".py", "")
+            prefix = contract.deliverable.rsplit("/artifacts/", 1)[0]
+            path = f"{prefix}/artifacts/findings/{stem}.json"
+            try:
+                findings_by_module[module] = json.loads(sandbox.read_text(path, where="workspace"))
+            except Exception:
+                findings_by_module[module] = {"findings": []}
+        return audit.verify_report(deliverable_text, findings_by_module)
+
+    return {"passed": True, "total": 0, "passed_count": 0, "missing": [], "extra": [], "bad_evidence": [], "defects": []}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify one deliverable")
+    parser.add_argument("--contract", required=True)
+    parser.add_argument("--attempt", type=int, default=1)
+    parser.add_argument("--verdict", required=True)
+    args = parser.parse_args(argv)
+
+    config = Config.from_env()
+    contract_path = config.workspace / args.contract
+    contract = TaskContract.from_dict(json.loads(contract_path.read_text(encoding="utf-8")))
+    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    provider = build_provider(config.provider)
+
+    verdict: dict[str, Any] = {
+        "task_id": contract.id,
+        "attempt": args.attempt,
+        "verdict": "REVISE",
+        "criteria": [],
+        "defects": [],
+        "deterministic": {},
+    }
+    try:
+        deliverable_text = sandbox.read_text(contract.deliverable, where="workspace")
+    except Exception as exc:
+        verdict.update(
+            {
+                "verdict": "REVISE",
+                "defects": [
+                    {"severity": "blocking", "detail": f"deliverable unreadable: {exc}", "fix": "write the deliverable"}
+                ],
+            }
+        )
+        sandbox.write_text(args.verdict, json.dumps(verdict, indent=2) + "\n")
+        return 0
+
+    deterministic = deterministic_check(contract, deliverable_text, sandbox)
+    completion = provider.complete(
+        tag="verify",
+        system=PROMPT_PATH.read_text(encoding="utf-8"),
+        user=json.dumps(
+            {
+                "unit": contract.to_dict(),
+                "deliverable": deliverable_text[:20_000],
+                "deterministic_checks": deterministic,
+            },
+            indent=2,
+        ),
+        metadata={
+            "acceptance": list(contract.acceptance),
+            "deterministic_passed": deterministic["passed"],
+            "deterministic_defects": deterministic["defects"],
+        },
+    )
+    try:
+        judgement = json.loads(completion.text)
+    except json.JSONDecodeError:
+        judgement = {"verdict": "REVISE", "criteria": [], "defects": [{"severity": "major", "detail": "verifier returned invalid JSON", "fix": "re-run the verifier"}]}
+
+    # A deliverable is accepted only if the deterministic checks and the reviewer agree.
+    accepted = bool(deterministic["passed"]) and judgement.get("verdict") == "ACCEPT"
+    verdict.update(
+        {
+            "verdict": "ACCEPT" if accepted else "REVISE",
+            "criteria": judgement.get("criteria", []),
+            "defects": deterministic["defects"] + [
+                defect for defect in judgement.get("defects", []) if defect not in deterministic["defects"]
+            ],
+            "deterministic": deterministic,
+            "tokens_in": completion.tokens_in,
+            "tokens_out": completion.tokens_out,
+        }
+    )
+    sandbox.write_text(args.verdict, json.dumps(verdict, indent=2) + "\n")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - process entry point
+    sys.exit(main())

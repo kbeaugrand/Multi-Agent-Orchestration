@@ -1,0 +1,382 @@
+"""The lead agent.
+
+It plans, it spawns, it reads artifacts and verdicts, and it stops. It never does
+the work itself and it never reads a worker's reasoning: its context holds
+contracts, references and summaries, which is what lets one lead drive a large team
+without its own window collapsing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ..artifacts import ArtifactStore
+from ..budget import Budget, BudgetExceeded
+from ..config import Config
+from ..contracts import ContractError, TaskContract, parse_plan, validate_plan
+from ..observability import EventLog, render_report
+from ..providers import build_provider
+from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, REVISE, Registry, summarise
+from ..sandbox import Sandbox
+from ..skills.store import SkillStore
+from . import skill_writer
+
+PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "lead.md"
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+@dataclass
+class Wave:
+    index: int
+    units: list[str]
+    duration_s: float
+
+
+class Lead:
+    def __init__(self, config: Config, task: str) -> None:
+        self.config = config
+        self.task = task
+        self.sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+        self.artifacts = ArtifactStore(self.sandbox)
+        self.provider = build_provider(config.provider)
+        self.budget = Budget(
+            token_limit=config.token_budget,
+            wallclock_limit_s=config.wallclock_budget_s,
+            unit_limit=config.max_units,
+        )
+        self.run_dir = f"runs/{config.run_id}"
+        self.log = EventLog(self.config.workspace / self.run_dir / "events.jsonl", level=config.log_level)
+        self.registry = Registry(self.config.workspace / self.run_dir / "registry.sqlite", config.run_id)
+        self.skill_store = SkillStore(config.workspace / "skills")
+        self.waves: list[Wave] = []
+
+    # -- planning -----------------------------------------------------------
+    def _modules(self) -> list[str]:
+        return [name for name in self.sandbox.listdir("sample_repo", where="inputs") if name.endswith(".py")]
+
+    def plan(self) -> list[TaskContract]:
+        modules = self._modules()
+        user = (
+            f"Task: {self.task}\n\n"
+            f"Inputs available (read-only): {', '.join(modules)}\n"
+            f"Run prefix for deliverables: {self.run_dir}\n"
+            f"Maximum units: {self.config.max_units}\n"
+            f"Team size: up to {self.config.max_workers} units run in parallel per wave.\n"
+        )
+        completion = self.provider.complete(
+            tag="plan",
+            system=PROMPT_PATH.read_text(encoding="utf-8"),
+            user=user,
+            model=self.config.model_lead,
+            metadata={"modules": modules, "run_prefix": self.run_dir},
+        )
+        self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+
+        try:
+            plan = validate_plan(parse_plan(completion.text), self.config.max_units)
+        except ContractError as first_error:
+            # One repair round: show the rejection and ask for a corrected plan.
+            self.log.emit("warn", "plan rejected, asking for a repair", error=str(first_error))
+            repair = self.provider.complete(
+                tag="plan",
+                system=PROMPT_PATH.read_text(encoding="utf-8"),
+                user=user + f"\n\nYour previous plan was rejected: {first_error}\nReturn a corrected plan.",
+                model=self.config.model_lead,
+                metadata={"modules": modules, "run_prefix": self.run_dir},
+            )
+            self.budget.charge_tokens(repair.tokens_in, repair.tokens_out)
+            plan = validate_plan(parse_plan(repair.text), self.config.max_units)
+        return plan
+
+    # -- execution ----------------------------------------------------------
+    def _child(self, module: str, *args: str) -> list[str]:
+        return [sys.executable, "-m", module, *args]
+
+    def _spawn(self, jobs: list[tuple[str, list[str], str]], *, phase: str = "unit") -> dict[str, dict[str, Any]]:
+        """Run independent jobs in parallel OS processes."""
+        started = time.monotonic()
+        processes: dict[str, tuple[subprocess.Popen[str], str, str]] = {}
+        for name, argv, result_path in jobs:
+            self.budget.check_wallclock()
+            stdout_path = self.config.workspace / self.run_dir / "logs" / f"{phase}-{name}.log"
+            stdout_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = stdout_path.open("w", encoding="utf-8")
+            process = subprocess.Popen(
+                argv,
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                cwd=str(PROJECT_ROOT),
+                env=self.config.child_env(),
+                text=True,
+            )
+            processes[name] = (process, str(stdout_path), result_path)
+
+        results: dict[str, dict[str, Any]] = {}
+        for name, (process, log_path, result_path) in processes.items():
+            timeout = max(1.0, self.config.unit_timeout_s - (time.monotonic() - started))
+            try:
+                code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                code = 124
+            payload: dict[str, Any] = {}
+            path = Path(result_path)
+            if path.is_file():
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                except json.JSONDecodeError:
+                    payload = {}
+            payload.setdefault("status", "ok" if code == 0 else "error")
+            if code == 124:
+                payload["status"] = "error"
+                payload["error"] = f"timeout after {self.config.unit_timeout_s}s"
+            payload["returncode"] = code
+            payload["log"] = self.sandbox.relative(Path(log_path))
+            results[name] = payload
+        return results
+
+    def _contract_path(self, contract_id: str) -> str:
+        return f"{self.run_dir}/contracts/{contract_id}.json"
+
+    def _write_contract(self, contract: TaskContract, attempt: int) -> str:
+        payload = contract.to_dict()
+        if attempt > 1:
+            history = [
+                verdict["report"]
+                for verdict in self.registry.verdicts(contract.id)
+                if verdict["attempt"] == attempt - 1
+            ]
+            payload["payload"] = {**payload.get("payload", {}), "previous_verdict": history[-1] if history else {}}
+        relative = self._contract_path(contract.id)
+        self.sandbox.write_text(relative, json.dumps(payload, indent=2) + "\n")
+        return relative
+
+    def execute(self) -> dict[str, Any]:
+        plan = self.plan()
+        plan_markdown = "# Plan\n\n" + "\n\n".join(contract.to_markdown() for contract in plan)
+        self.artifacts.put(f"{self.run_dir}/plan.md", plan_markdown, producer="lead")
+        for contract in plan:
+            self.registry.add(contract.to_dict())
+        self.log.emit("plan", f"{len(plan)} units planned", units=[c.id for c in plan])
+
+        status = "incomplete"
+        wave_index = 0
+        while True:
+            try:
+                self.budget.check_wallclock()
+            except BudgetExceeded as exc:
+                self.log.emit("error", "wall-clock budget exhausted", detail=str(exc))
+                break
+
+            counts = self.registry.counts()
+            if not counts.get(PENDING) and not counts.get("running"):
+                status = "accepted" if counts.get(ACCEPTED) == len(plan) else "incomplete"
+                break
+
+            ready = self.registry.claim(self.config.max_workers)
+            if not ready:
+                self._mark_blocked()
+                status = "blocked"
+                self.log.emit("error", "no unit can run: dependencies failed")
+                break
+
+            wave_index += 1
+            wave_started = time.monotonic()
+            self.log.emit("wave", f"wave {wave_index}: {len(ready)} units", units=[t.id for t in ready])
+
+            jobs: list[tuple[str, list[str], str]] = []
+            for task in ready:
+                try:
+                    self.budget.reserve_unit()
+                except BudgetExceeded as exc:
+                    self.log.emit("error", "unit budget exhausted", detail=str(exc))
+                    self.registry.finish(task.id, FAILED, error=str(exc))
+                    continue
+                contract = TaskContract.from_dict(task.contract)
+                relative = self._write_contract(contract, task.attempts)
+                result_path = f"{self.run_dir}/results/{task.id}.attempt{task.attempts}.json"
+                jobs.append(
+                    (
+                        task.id,
+                        self._child(
+                            "orchestra.agents.worker",
+                            "--contract",
+                            relative,
+                            "--result",
+                            result_path,
+                        ),
+                        str(self.config.workspace / result_path),
+                    )
+                )
+
+            worker_results = self._spawn(jobs, phase="worker") if jobs else {}
+
+            verdict_jobs: list[tuple[str, list[str], str]] = []
+            for task in ready:
+                payload = worker_results.get(task.id)
+                if payload is None:
+                    continue
+                self.budget.charge_tokens(int(payload.get("tokens_in", 0)), int(payload.get("tokens_out", 0)))
+                if payload.get("status") != "ok":
+                    self.registry.finish(task.id, FAILED, error=str(payload.get("error", "worker failed")))
+                    self.log.emit("error", f"{task.id}: worker failed", error=payload.get("error"))
+                    continue
+                verdict_path = f"{self.run_dir}/verdicts/{task.id}.attempt{task.attempts}.json"
+                verdict_jobs.append(
+                    (
+                        task.id,
+                        self._child(
+                            "orchestra.agents.verifier",
+                            "--contract",
+                            self._contract_path(task.id),
+                            "--attempt",
+                            str(task.attempts),
+                            "--verdict",
+                            verdict_path,
+                        ),
+                        str(self.config.workspace / verdict_path),
+                    )
+                )
+
+            verdict_results = self._spawn(verdict_jobs, phase="verifier") if verdict_jobs else {}
+
+            for task in ready:
+                payload = worker_results.get(task.id)
+                if payload is None or payload.get("status") != "ok":
+                    continue
+                verdict_payload = verdict_results.get(task.id, {})
+                self.budget.charge_tokens(int(verdict_payload.get("tokens_in", 0)), int(verdict_payload.get("tokens_out", 0)))
+                self.budget.usage.units_verified += 1
+                verdict = verdict_payload.get("verdict", "REVISE")
+                self.registry.record_verdict(task.id, task.attempts, verdict, verdict_payload)
+                if verdict == "ACCEPT":
+                    self.registry.finish(task.id, ACCEPTED, verdict="ACCEPT")
+                    self.log.emit("ok", f"{task.id}: accepted")
+                elif task.attempts < self.config.max_attempts:
+                    self.registry.requeue(task.id)
+                    self.log.emit("warn", f"{task.id}: revised, requeued", attempt=task.attempts)
+                else:
+                    self.registry.finish(task.id, FAILED, verdict="REVISE", error="attempts exhausted")
+                    self.log.emit("error", f"{task.id}: failed after {task.attempts} attempts")
+
+            self.waves.append(Wave(wave_index, [t.id for t in ready], round(time.monotonic() - wave_started, 3)))
+
+        return self._close(status, plan, plan_markdown)
+
+    def _mark_blocked(self) -> None:
+        statuses = {task.id: task.status for task in self.registry.all_tasks()}
+        for task in self.registry.all_tasks():
+            if task.status != PENDING:
+                continue
+            deps = task.contract.get("depends_on", [])
+            if any(statuses.get(dep) in {FAILED, BLOCKED} for dep in deps):
+                self.registry.finish(task.id, BLOCKED, error="dependency failed")
+
+    # -- closing ------------------------------------------------------------
+    def _close(self, status: str, plan: list[TaskContract], plan_markdown: str) -> dict[str, Any]:
+        tasks = self.registry.all_tasks()
+        verdicts = self.registry.verdicts()
+        counts = self.registry.counts()
+
+        metrics = {
+            **self.budget.snapshot(),
+            "units_total": len(plan),
+            "units_accepted": counts.get(ACCEPTED, 0),
+            "units_failed": counts.get(FAILED, 0) + counts.get(BLOCKED, 0),
+            "attempts": sum(task.attempts for task in tasks),
+            "waves": [{"index": w.index, "units": w.units, "duration_s": w.duration_s} for w in self.waves],
+        }
+        # Sum every unit attempt, so a retry is not silently free.
+        results_dir = self.config.workspace / self.run_dir / "results"
+        unit_seconds = 0.0
+        for path in sorted(results_dir.glob("*.json")) if results_dir.is_dir() else []:
+            try:
+                unit_seconds += float(json.loads(path.read_text(encoding="utf-8")).get("duration_s", 0))
+            except (json.JSONDecodeError, ValueError):
+                continue
+
+        wave_seconds = sum(w.duration_s for w in self.waves) or 0.001
+        metrics.update(
+            {
+                "unit_seconds": round(unit_seconds, 3),
+                "wave_seconds": round(wave_seconds, 3),
+                "waves_count": len(self.waves),
+                "max_workers": self.config.max_workers,
+            }
+        )
+
+        skill: dict[str, Any] | None = None
+        if os.environ.get("ORCH_GENERATE_SKILL", "1") not in {"0", "false", "no"}:
+            defects = [
+                defect["detail"]
+                for verdict in verdicts
+                for defect in verdict["report"].get("defects", [])
+                if defect.get("detail")
+            ]
+            modules = [c.payload.get("module") for c in plan if c.kind == "audit" and c.payload.get("module")]
+            try:
+                skill = skill_writer.generate(
+                    sandbox=self.sandbox,
+                    store=self.skill_store,
+                    cases_dir=self.config.inputs / "evals" / "cases",
+                    modules=list(modules),
+                    defects=list(dict.fromkeys(defects)),
+                )
+                self.budget.charge_tokens(skill.get("tokens_in", 0), skill.get("tokens_out", 0))
+                self.log.emit("skill", f"skill {skill['name']}: {skill['gate']}", path=skill["path"])
+            except Exception as exc:  # a failed skill must not fail the run
+                skill = {"name": "repository-static-audit", "gate": "error", "reason": f"{type(exc).__name__}: {exc}"}
+                self.log.emit("error", "skill generation failed", error=str(exc))
+
+        metrics = {**metrics, "tokens": self.budget.usage.tokens, "tokens_in": self.budget.usage.tokens_in, "tokens_out": self.budget.usage.tokens_out}
+        task_rows = [
+            {
+                "id": t.id,
+                "status": t.status,
+                "attempts": t.attempts,
+                "verdict": t.verdict,
+                "deliverable": t.deliverable,
+            }
+            for t in tasks
+        ]
+        report = render_report(
+            run_id=self.config.run_id,
+            task=self.task,
+            status=status,
+            plan_markdown=plan_markdown,
+            tasks=task_rows,
+            verdicts=verdicts,
+            metrics=metrics,
+            skill=skill,
+        )
+        self.sandbox.write_text(f"{self.run_dir}/report.md", report)
+        self.sandbox.write_text(f"{self.run_dir}/metrics.json", json.dumps(metrics, indent=2) + "\n")
+        self.registry.export(self.config.workspace / self.run_dir / "registry.json")
+        manifest = {
+            "run_id": self.config.run_id,
+            "task": self.task,
+            "provider": self.config.provider,
+            "max_workers": self.config.max_workers,
+            "max_attempts": self.config.max_attempts,
+            "fault_injection": self.config.inject_fault,
+            "counts": counts,
+            "summary": summarise(counts),
+        }
+        self.sandbox.write_text(f"{self.run_dir}/manifest.json", json.dumps(manifest, indent=2) + "\n")
+        self.log.emit("done", f"run {status}: {summarise(counts)}")
+
+        return {
+            "run_id": self.config.run_id,
+            "status": status,
+            "counts": counts,
+            "metrics": metrics,
+            "skill": skill,
+            "report": f"{self.run_dir}/report.md",
+        }

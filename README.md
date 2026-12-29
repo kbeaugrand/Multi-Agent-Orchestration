@@ -1,0 +1,223 @@
+# multi-agent-orchestration-demo
+
+A runnable demo of a multi-agent orchestration stack: one lead agent decomposes a
+task into independent units, spawns workers that each execute one contract, has the
+result verified by an agent that did not write it, and turns what worked into a
+skill that has to pass a validation gate before it is kept.
+
+Everything runs inside a hardened Docker container: read-only root filesystem, a
+single writable volume, no network, no capabilities, non-root user. The demo is
+offline by default - no API key, no cost, deterministic output - and the same code
+path accepts any OpenAI-compatible endpoint.
+
+```sh
+docker compose run --rm orchestra run
+```
+
+## The principle
+
+The point of the repo is not "many agents". It is that a team of agents is only
+worth its cost when the work can be **decomposed into units that are verifiable on
+their own**. Six rules carry that idea, and each one is enforced in code here:
+
+1. **One contract per unit.** Objective, deliverable, acceptance criteria, out of
+   scope. A unit missing one of the four is rejected before anything is spawned.
+2. **Independent units, scheduled in waves.** A unit declares its dependencies; the
+   registry hands it out only when they are accepted. No message passing, no
+   "phone game" between agents.
+3. **Results travel through files, not context.** Workers write artifacts; the lead
+   sees a path, a summary and a verdict. That is what keeps one lead able to drive a
+   large team.
+4. **Verification is separate and fresh.** The verifier gets the deliverable and the
+   criteria, never the author's reasoning, and it recomputes the ground truth where
+   it can. An agent that grades its own homework always passes.
+5. **Budgets are hard.** Tokens, wall clock, unit count. A run that cannot stop on
+   cost is not production ready.
+6. **Skills are generated, then gated.** A skill is kept only if it passes held-out
+   cases without regressing an existing one. Writing a skill is not the same as
+   having one.
+
+The counterpoint is part of the design: on current models a single well-tuned agent
+often beats a multi-agent system, and multi-agent pays off mainly when the work
+really does split into independent, checkable pieces. This repo is the shape of the
+system for the cases where it does - not an argument for spawning agents everywhere.
+
+## What one run looks like
+
+`orchestra run` audits the six Python modules in `data/sample_repo/` against six
+static rules (bare except, mutable default argument, eval/exec, print in a library,
+hardcoded credential, `shell=True`) and merges the findings into one report.
+
+```
+[   0.18s] plan             7 units planned
+[   0.18s] wave             wave 1: 4 units
+[   0.91s] ok               audit-mod_01_config: accepted
+[   0.91s] ok               audit-mod_02_loader: accepted
+[   0.91s] ok               audit-mod_03_rules: accepted
+[   0.92s] warn             audit-mod_04_runner: revised, requeued
+[   0.92s] wave             wave 2: 3 units
+[   1.18s] ok               audit-mod_04_runner: accepted
+[   1.19s] ok               audit-mod_06_utils: accepted
+[   1.19s] wave             wave 3: 1 units
+[   1.32s] ok               synthesis-report: accepted
+[   1.84s] skill            skill repository-static-audit: passed
+[   1.85s] done             run accepted: accepted=7
+```
+
+That `revised, requeued` line is the demo's most important output. On its first
+attempt the worker for `mod_04_runner.py` drops one real finding - a deliberate,
+documented fault injection (`ORCH_DEMO_INJECT_FAULT=1`) - and the verifier catches
+it, because it recomputes the six rules from the source instead of trusting the
+deliverable:
+
+```
+- `audit-mod_04_runner` attempt 1: REVISE (deterministic checks: 1/2 passed)
+  - [blocking] R006 at line 8 was not reported
+- `audit-mod_04_runner` attempt 2: ACCEPT (deterministic checks: 2/2 passed)
+```
+
+Set `ORCH_DEMO_INJECT_FAULT=0` for a clean run; the verifier still runs, it just has
+nothing to catch.
+
+Every run writes its own evidence under `workspace/runs/<run-id>/`: `plan.md`,
+`report.md`, `metrics.json`, `registry.json`, `events.jsonl`, the per-attempt worker
+results and verifier verdicts, and the artifacts themselves.
+
+## Layout
+
+```
+src/orchestra/
+  cli.py              run | report | skills | isolation-check
+  config.py           environment only, no config file
+  contracts.py        the four-field contract and its validation
+  registry.py         SQLite task registry, the only shared state
+  sandbox.py          path jail, write quota, atomic writes
+  budget.py           tokens / wallclock / units
+  artifacts.py        content-addressed references
+  observability.py    JSONL events, the human report
+  agents/lead.py      plan, waves, retries, stop conditions
+  agents/worker.py    one process, one contract, one deliverable
+  agents/verifier.py  fresh context, deterministic checks, verdict
+  agents/skill_writer.py  traces -> skill folder -> gate
+  prompts/            the four prompts, as files, not strings in code
+  demo/audit.py       the demo task: rules R001-R006 and their verifier
+  skills/             skill store and acceptance gate
+data/sample_repo/     the audited corpus (read-only at run time)
+data/evals/cases/     held-out cases for the skill gate
+tests/                46 tests, including an end-to-end run in subprocesses
+docs/                 architecture, contracts, security model, skills, operations
+docker/               Dockerfile, isolation check
+compose.yaml          the hardened runtime
+```
+
+## Quickstart
+
+Docker (the intended way):
+
+```sh
+make docker-build
+make docker-demo          # the demo, in the container
+make docker-check         # build + prove the isolation from inside
+
+# the make targets export ORCH_UID/ORCH_GID so the container can write to the
+# bind-mounted ./workspace; with plain docker compose, do the same:
+ORCH_UID=$(id -u) ORCH_GID=$(id -g) docker compose run --rm orchestra run
+```
+
+Local, no Docker:
+
+```sh
+python3 --version                            # 3.10+
+make demo                                    # PYTHONPATH=src, mock provider
+make test                                    # 46 tests
+make isolation                               # sandbox assertions
+```
+
+Then read `workspace/runs/<run-id>/report.md`.
+
+## Isolation
+
+The claim is enforced at run time, and proved by a command rather than a paragraph:
+
+| Layer | Setting | Stops |
+| --- | --- | --- |
+| Root filesystem | `read_only: true` | Writing anywhere in the image |
+| Writable | only `./workspace` | Results landing outside the run directory |
+| Inputs | `./data:/data:ro` | An agent editing the corpus it audits |
+| Network | `network_mode: none` | Exfiltration, downloads, callbacks |
+| Capabilities | `cap_drop: ALL`, `no-new-privileges` | Privilege escalation |
+| Identity and limits | non-root (uid 10001, or yours on the bind mount), `pids_limit`, `mem_limit`, `cpus` | Fork bombs, memory or CPU exhaustion |
+
+Inside that container, `sandbox.py` refuses absolute paths, `..`, NUL bytes, symlink
+escapes and writes over `ORCH_WRITE_QUOTA_MB`, and a worker can only call the tools
+its contract granted. Details, including what is deliberately out of scope:
+[docs/security-model.md](docs/security-model.md).
+
+## Verification, in two halves
+
+The verifier does not just "review". It first recomputes the truth:
+
+- **deterministic**: re-scan the source, compare rule id and line sets, check that
+  every `evidence` string is the exact source line, check the schema and the
+  severities;
+- **review**: for each acceptance criterion, pass or fail with evidence, then
+  defects by severity, then ACCEPT or REVISE.
+
+A deliverable is accepted only if both halves agree. The verifier cannot rewrite the
+deliverable, and it never sees the worker's reasoning - which is exactly why it
+finds what the author missed.
+
+## Configuration
+
+Everything is an environment variable; there is no config file to drift. The ones
+that matter: `ORCH_PROVIDER` (`mock` or `openai`), `ORCH_MAX_WORKERS`,
+`ORCH_MAX_ATTEMPTS`, `ORCH_TOKEN_BUDGET`, `ORCH_WALLCLOCK_BUDGET_S`,
+`ORCH_WRITE_QUOTA_MB`, `ORCH_DEMO_INJECT_FAULT`. Full table:
+[docs/operations.md](docs/operations.md).
+
+## Tests and CI
+
+`make test` runs 46 tests: contract validation, path jail (including a symlink
+escape), registry dependencies and retries, budgets, every audit rule, the skill
+gate (including a deliberately regressed skill that must be rejected), and an
+end-to-end run in real subprocesses that asserts the injected fault is caught, the
+retry is bounded, the merged totals are right and the skill passes its gate.
+
+CI runs lint, types and tests on Python 3.11 and 3.12, then builds the image and
+runs the isolation check inside the container.
+
+## What this demo does not claim
+
+- **The mock provider is not a model.** It produces deterministic answers so the
+  stack can be run and tested with no network and no key. It exercises the protocol,
+  not model quality. Point `ORCH_PROVIDER=openai` at a real endpoint to see the
+  prompts do real work.
+- **The task is small on purpose.** Six modules, seven units. The timings in the
+  report are auditability, not a scaling claim: at this size process startup
+  dominates.
+- **The rules are simple on purpose.** They are a pretext for a task with a
+  checkable answer. The value demonstrated is the protocol around the work, not the
+  audit.
+- **Docker's isolation is Docker's.** If the runtime is compromised, everything above
+  it is too.
+
+## Where the design comes from
+
+The rules above follow the published evidence on multi-agent systems, not taste:
+
+- Anthropic, *How we built our multi-agent research system* (June 2025): orchestrator
+  plus workers, heavy results passed as files, explicit boundaries per sub-agent,
+  roughly 15x the tokens of a chat.
+- Anthropic, *Evidence from scaling agents at Anthropic* (December 2026): team
+  scaling factor below 1, and a fixed start-up cost that more agents do not remove.
+- *Why do multi-agent LLM systems fail?* (MAST, NeurIPS 2025): 14 failure modes, and
+  the two cheapest interventions - clearer roles, and a final-objective check.
+- arXiv 2612.28759 (December 2026) and Cognition's *Don't build multi-agents*: the
+  counterpoint that keeps this honest.
+- Voyager, Agent Workflow Memory, AFlow, MUSE, GRASP, Skill∞: skills as executable,
+  validated procedures rather than prose, with an acceptance gate and a regression
+  budget.
+
+## License
+
+MIT - see [LICENSE](LICENSE).

@@ -1,0 +1,14 @@
+{
+  "name": "case_01_bare_except_and_eval",
+  "source": "\"\"\"Held-out case 1.\"\"\"\n\n\ndef parse(payload):\n    try:\n        return eval(payload)\n    except:\n        return None\n",
+  "expected": [
+    [
+      "R003",
+      6
+    ],
+    [
+      "R001",
+      7
+    ]
+  ]
+}

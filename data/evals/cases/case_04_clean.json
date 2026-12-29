@@ -1,0 +1,5 @@
+{
+  "name": "case_04_clean",
+  "source": "\"\"\"Held-out case 4: a module with no R001-R006 hit.\"\"\"\n\nimport logging\n\nlog = logging.getLogger(__name__)\n\n\ndef add(left: int, right: int) -> int:\n    log.debug(\"adding %s and %s\", left, right)\n    return left + right\n",
+  "expected": []
+}

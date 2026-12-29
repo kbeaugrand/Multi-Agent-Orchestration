@@ -1,0 +1,60 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests (python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: install dev tools
+        run: pip install "ruff>=0.6" "mypy>=1.10"
+      - name: lint
+        run: ruff check src tests
+      - name: types
+        run: mypy src
+      - name: tests
+        run: |
+          export PYTHONPATH=src
+          python -m unittest discover -s tests -t . -v
+      - name: sandbox guarantees (host)
+        run: |
+          export PYTHONPATH=src ORCH_WORKSPACE=$PWD/workspace ORCH_INPUTS=$PWD/data
+          python -m orchestra isolation-check
+
+  container:
+    name: container isolation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run as the runner's uid so the bind mount is writable
+        run: |
+          echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
+      - name: build
+        run: docker compose build
+      - name: run the demo in the container
+        run: docker compose run --rm --no-TTY orchestra run
+      - name: prove the isolation from inside
+        run: docker compose run --rm --no-TTY orchestra isolation-check --container
+      - name: keep the run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-report
+          path: workspace/runs/**/report.md
+          if-no-files-found: warn

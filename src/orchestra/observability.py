@@ -1,0 +1,130 @@
+"""Structured logs, per-run events and the human report."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+LEVELS = {"debug": 10, "info": 20, "warn": 30, "error": 40}
+
+
+@dataclass
+class EventLog:
+    """Append-only JSONL log plus a compact console rendering."""
+
+    path: Path
+    level: str = "info"
+    _started: float = field(default_factory=time.monotonic)
+
+    def emit(self, kind: str, message: str, **fields: Any) -> None:
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "t": round(time.monotonic() - self._started, 3),
+            "kind": kind,
+            "message": message,
+            **fields,
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        if LEVELS.get(self.level, 20) <= LEVELS.get(kind, 20):
+            print(self._render(record), file=sys.stderr, flush=True)
+
+    @staticmethod
+    def _render(record: Mapping[str, Any]) -> str:
+        head = f"[{record['t']:>7.2f}s] {record['kind']:<16}"
+        extras = {
+            k: v
+            for k, v in record.items()
+            if k not in {"ts", "t", "kind", "message"}
+        }
+        tail = f" {extras}" if extras else ""
+        return f"{head} {record['message']}{tail}"
+
+
+def render_report(
+    *,
+    run_id: str,
+    task: str,
+    status: str,
+    plan_markdown: str,
+    tasks: list[Mapping[str, Any]],
+    verdicts: list[Mapping[str, Any]],
+    metrics: Mapping[str, Any],
+    skill: Mapping[str, Any] | None,
+) -> str:
+    """Render the run report that a human actually reads."""
+    lines = [
+        f"# Run `{run_id}`",
+        "",
+        f"- **Task**: {task}",
+        f"- **Status**: `{status}`",
+        f"- **Units**: {metrics.get('units_total', 0)} planned, "
+        f"{metrics.get('units_accepted', 0)} accepted, "
+        f"{metrics.get('units_failed', 0)} failed",
+        f"- **Attempts**: {metrics.get('attempts', 0)}",
+        f"- **Tokens**: {metrics.get('tokens', 0)} "
+        f"({metrics.get('tokens_in', 0)} in / {metrics.get('tokens_out', 0)} out)",
+        f"- **Wall clock**: {metrics.get('elapsed_s', 0)} s over {metrics.get('waves_count', 0)} waves "
+        f"({metrics.get('wave_seconds', 0)} s of wave time for {metrics.get('unit_seconds', 0)} s of unit work, "
+        f"up to {metrics.get('max_workers', 1)} units in parallel)",
+        "",
+        "## Units",
+        "",
+        "| unit | status | attempts | verdict | deliverable |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for task_row in tasks:
+        lines.append(
+            "| `{id}` | {status} | {attempts} | {verdict} | `{deliverable}` |".format(
+                id=task_row["id"],
+                status=task_row["status"],
+                attempts=task_row["attempts"],
+                verdict=task_row.get("verdict") or "-",
+                deliverable=task_row["deliverable"],
+            )
+        )
+
+    if verdicts:
+        lines += ["", "## Verification", ""]
+        for verdict in verdicts:
+            report = verdict["report"]
+            deterministic = report.get("deterministic", {})
+            lines.append(
+                f"- `{verdict['task_id']}` attempt {verdict['attempt']}: "
+                f"**{verdict['verdict']}** "
+                f"(deterministic checks: {deterministic.get('passed_count', '?')}/"
+                f"{deterministic.get('total', '?')} passed)"
+            )
+            for defect in report.get("defects", []):
+                lines.append(
+                    f"  - [{defect.get('severity', 'minor')}] {defect.get('detail', '')}"
+                )
+
+    if skill:
+        lines += ["", "## Generated skill", ""]
+        lines.append(f"- Name: `{skill.get('name')}`")
+        lines.append(f"- Gate: **{skill.get('gate', 'not run')}**")
+        if skill.get("reason"):
+            lines.append(f"- Reason: {skill['reason']}")
+        if skill.get("path"):
+            lines.append(f"- Path: `{skill['path']}`")
+
+    lines += [
+        "",
+        "## Plan",
+        "",
+        plan_markdown.strip(),
+        "",
+        "---",
+        "",
+        "Artifacts live under this run directory; `metrics.json` and `events.jsonl` hold the",
+        "machine-readable trace.",
+        "",
+    ]
+    return "\n".join(lines)

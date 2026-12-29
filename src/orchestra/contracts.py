@@ -1,0 +1,193 @@
+"""Task contracts: the unit of delegation.
+
+Every worker receives exactly one contract. The four mandatory fields come straight
+from the field reports: objective, deliverable, acceptance criteria, out of scope.
+A contract that misses one of them is rejected before anything is spawned, because
+a vague unit is the most common cause of duplicated work and scope creep.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Mapping
+
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,48}$")
+
+#: Tools a worker may be granted. A contract can only name tools from this list,
+#: and the worker refuses to call anything else at runtime.
+KNOWN_TOOLS: frozenset[str] = frozenset(
+    {
+        "inputs.list",
+        "inputs.read",
+        "workspace.read",
+        "workspace.write",
+        "audit.scan",
+        "audit.classify",
+    }
+)
+
+MANDATORY_FIELDS = ("id", "objective", "deliverable", "acceptance", "allowed_tools", "out_of_scope")
+
+
+class ContractError(ValueError):
+    """Raised when a contract is not acceptable."""
+
+
+@dataclass(frozen=True)
+class TaskContract:
+    id: str
+    objective: str
+    deliverable: str
+    acceptance: tuple[str, ...]
+    allowed_tools: tuple[str, ...]
+    out_of_scope: tuple[str, ...]
+    depends_on: tuple[str, ...] = ()
+    kind: str = "generic"
+    payload: Mapping[str, Any] = field(default_factory=dict)
+
+    # -- validation ---------------------------------------------------------
+    def validate(self) -> None:
+        problems: list[str] = []
+
+        if not ID_RE.match(self.id or ""):
+            problems.append(
+                "id must match ^[a-z0-9][a-z0-9._-]{1,48}$ (lowercase, no spaces)"
+            )
+        if len(self.objective.strip()) < 20:
+            problems.append("objective must be at least 20 characters and state the goal")
+        if len(self.objective) > 600:
+            problems.append("objective must stay under 600 characters")
+        if not self.deliverable:
+            problems.append("deliverable must name the file the worker writes")
+        else:
+            if self.deliverable.startswith("/") or ".." in self.deliverable.split("/"):
+                problems.append("deliverable must be a relative path inside the run directory")
+            if not self.deliverable.startswith("runs/"):
+                problems.append("deliverable must live under runs/<run-id>/")
+            if not self.deliverable.endswith((".json", ".md")):
+                problems.append("deliverable must be a .json or .md file")
+        if not self.acceptance:
+            problems.append("acceptance needs at least one checkable criterion")
+        if len(self.acceptance) > 8:
+            problems.append("acceptance is limited to 8 criteria; split the unit instead")
+        for criterion in self.acceptance:
+            if len(criterion.strip()) < 8:
+                problems.append(f"acceptance criterion too vague: {criterion!r}")
+        if not self.allowed_tools:
+            problems.append("allowed_tools must list the tools the worker may use")
+        unknown = sorted(set(self.allowed_tools) - KNOWN_TOOLS)
+        if unknown:
+            problems.append(f"unknown tools: {', '.join(unknown)}")
+        if not self.out_of_scope:
+            problems.append("out_of_scope must say what the worker must not do")
+        if self.id in self.depends_on:
+            problems.append("a unit cannot depend on itself")
+        if self.kind not in {"generic", "audit", "synthesis"}:
+            problems.append(f"unknown unit kind: {self.kind!r}")
+
+        if problems:
+            raise ContractError("; ".join(problems))
+
+    # -- (de)serialisation --------------------------------------------------
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> "TaskContract":
+        missing = [name for name in MANDATORY_FIELDS if name not in raw]
+        if missing:
+            raise ContractError(f"missing mandatory field(s): {', '.join(missing)}")
+        try:
+            contract = cls(
+                id=str(raw["id"]).strip(),
+                objective=str(raw["objective"]).strip(),
+                deliverable=str(raw["deliverable"]).strip(),
+                acceptance=tuple(str(x).strip() for x in raw["acceptance"]),
+                allowed_tools=tuple(str(x).strip() for x in raw["allowed_tools"]),
+                out_of_scope=tuple(str(x).strip() for x in raw["out_of_scope"]),
+                depends_on=tuple(str(x).strip() for x in raw.get("depends_on", ())),
+                kind=str(raw.get("kind", "generic")),
+                payload=dict(raw.get("payload", {})),
+            )
+        except TypeError as exc:
+            raise ContractError(f"malformed contract: {exc}") from exc
+        contract.validate()
+        return contract
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "objective": self.objective,
+            "deliverable": self.deliverable,
+            "acceptance": list(self.acceptance),
+            "allowed_tools": list(self.allowed_tools),
+            "out_of_scope": list(self.out_of_scope),
+            "depends_on": list(self.depends_on),
+            "kind": self.kind,
+            "payload": dict(self.payload),
+        }
+
+    def to_markdown(self) -> str:
+        lines = [
+            f"### {self.id}",
+            "",
+            f"- **Objective**: {self.objective}",
+            f"- **Deliverable**: `{self.deliverable}`",
+            f"- **Kind**: `{self.kind}`",
+            f"- **Allowed tools**: {', '.join(f'`{t}`' for t in self.allowed_tools)}",
+            f"- **Out of scope**: {'; '.join(self.out_of_scope)}",
+        ]
+        if self.depends_on:
+            lines.append(f"- **Depends on**: {', '.join(f'`{d}`' for d in self.depends_on)}")
+        lines.append("- **Acceptance**:")
+        lines.extend(f"  - {c}" for c in self.acceptance)
+        return "\n".join(lines)
+
+
+def validate_plan(contracts: Iterable[TaskContract], max_units: int) -> list[TaskContract]:
+    """Validate a whole plan: unique ids, known dependencies, no cycles."""
+    plan = list(contracts)
+    if not plan:
+        raise ContractError("the plan is empty")
+    if len(plan) > max_units:
+        raise ContractError(f"plan has {len(plan)} units, limit is {max_units}")
+
+    seen: dict[str, TaskContract] = {}
+    for contract in plan:
+        contract.validate()
+        if contract.id in seen:
+            raise ContractError(f"duplicate unit id: {contract.id}")
+        seen[contract.id] = contract
+
+    for contract in plan:
+        for dep in contract.depends_on:
+            if dep not in seen:
+                raise ContractError(f"{contract.id} depends on unknown unit {dep}")
+
+    # Depth-first cycle detection.
+    state: dict[str, int] = {}
+
+    def visit(node: str, trail: list[str]) -> None:
+        if state.get(node) == 1:
+            raise ContractError("dependency cycle: " + " -> ".join(trail + [node]))
+        if state.get(node) == 2:
+            return
+        state[node] = 1
+        for dep in seen[node].depends_on:
+            visit(dep, trail + [node])
+        state[node] = 2
+
+    for contract in plan:
+        visit(contract.id, [])
+    return plan
+
+
+def parse_plan(raw: str) -> list[TaskContract]:
+    """Parse the lead agent's JSON plan into validated contracts."""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ContractError(f"plan is not valid JSON: {exc}") from exc
+    units = data.get("units") if isinstance(data, dict) else data
+    if not isinstance(units, list):
+        raise ContractError("plan must be a JSON object with a 'units' array")
+    return [TaskContract.from_dict(unit) for unit in units]

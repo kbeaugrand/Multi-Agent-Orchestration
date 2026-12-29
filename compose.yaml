@@ -1,0 +1,48 @@
+# Hardened runtime for the demo stack.
+#
+# The isolation claim is made of six independent layers, all enforced here rather
+# than promised in a README:
+#   1. read_only: true          the root filesystem cannot be written
+#   2. one writable volume      ./workspace, nothing else is mounted read-write
+#   3. inputs mounted :ro       the audited corpus cannot be modified
+#   4. network_mode: none       no egress, no ingress, no DNS
+#   5. cap_drop: ALL            no Linux capability survives
+#   6. non-root user + limits   uid 10001, no new privileges, capped cpu/mem/pids
+name: multi-agent-orchestration-demo
+
+services:
+  orchestra:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,mode=1777
+    volumes:
+      - ./workspace:/workspace
+      - ./data:/data:ro
+    environment:
+      ORCH_PROVIDER: mock
+      ORCH_MAX_WORKERS: "4"
+      ORCH_MAX_ATTEMPTS: "2"
+      ORCH_TOKEN_BUDGET: "200000"
+      ORCH_WALLCLOCK_BUDGET_S: "900"
+      ORCH_WRITE_QUOTA_MB: "64"
+      ORCH_UNIT_TIMEOUT_S: "120"
+      ORCH_DEMO_INJECT_FAULT: "1"
+      ORCH_LOG_LEVEL: info
+    # Run as the host user so the bind-mounted workspace is writable without a
+    # chown. Still non-root as long as the host user is not root; the image's own
+    # default is 10001, used when ORCH_UID is not set.
+    user: "${ORCH_UID:-10001}:${ORCH_GID:-10001}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 2.0
+    network_mode: none
+    restart: "no"
+    stop_grace_period: 10s
