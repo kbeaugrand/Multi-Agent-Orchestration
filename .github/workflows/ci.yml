@@ -14,6 +14,8 @@ permissions:
 env:
   ORCH_NEO4J_PASSWORD: ci-memory-password
   ORCH_VAULT_TOKEN: ci-vault-token
+  ORCH_S3_ACCESS_KEY: ci-pages-access
+  ORCH_S3_SECRET_KEY: ci-pages-secret
 
 jobs:
   test:
@@ -391,6 +393,63 @@ jobs:
           print(f"read after the restart: {value}")
           sys.exit(0 if value == "kept-across-a-restart" else 1)
           PY
+
+  pages:
+    name: pages (seaweedfs)
+    runs-on: ubuntu-latest
+    # A real store, because the thing under test is a signed S3 request: a stub would
+    # prove the signature arithmetic and nothing about whether the store accepts it.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install
+        run: pip install -e .
+      - name: start seaweedfs
+        run: |
+          # The image entrypoint runs `weed mini`, which takes its credentials and the
+          # bucket from these variables. Naming the subcommand ourselves lost them and
+          # the gateway answered 403.
+          docker run -d --name seaweedfs -p 8333:8333 \
+            -e AWS_ACCESS_KEY_ID=ci-pages-access \
+            -e AWS_SECRET_ACCESS_KEY=ci-pages-secret \
+            -e S3_BUCKET=pages \
+            chrislusf/seaweedfs:4.59
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
+            if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "seaweedfs never answered"; docker logs seaweedfs; exit 1
+      - name: what a reference client sends
+        env:
+          AWS_ACCESS_KEY_ID: ci-pages-access
+          AWS_SECRET_ACCESS_KEY: ci-pages-secret
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          # The store rejected our signature; a reference client's canonical request is
+          # the shortest path to seeing what differs.
+          echo hi > /tmp/probe.txt
+          aws --endpoint-url http://localhost:8333 s3api put-object \
+            --bucket pages --key probe.txt --body /tmp/probe.txt --debug 2>&1 \
+            | grep -iE "canonical|stringtosign|signature=|signed headers|authorization" | head -40 || true
+      - name: publish against a real store
+        env:
+          PYTHONPATH: src
+          ORCH_S3_URL: http://localhost:8333
+          ORCH_S3_ACCESS_KEY: ci-pages-access
+          ORCH_S3_SECRET_KEY: ci-pages-secret
+          ORCH_S3_BUCKET: pages
+          ORCH_S3_DEBUG: "1"
+        run: |
+          # pipefail matters: a piped test run that fails must fail the step. Without it the
+          # exit status is grep's, and a red suite reads as green.
+          set -o pipefail
+          python -m unittest tests.test_publish -v 2>&1 | tee /tmp/publish.log | grep -E "S3DEBUG|FAIL:|ERROR:|Ran |OK" || true
+          grep -qE "^(OK|FAILED)" /tmp/publish.log || { echo "the test run produced no verdict"; exit 1; }
+          ! grep -q "^FAILED" /tmp/publish.log
 
   container:
     name: container isolation

@@ -131,12 +131,16 @@ services:
     # It also joins `secrets`, whose only other member is the vault: the password below
     # is what a machine without a vault falls back to, and with a vault configured the
     # client reads the value by name at the moment it needs it.
-    networks: [memory, secrets]
+    networks: [memory, secrets, storage]
     environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       ORCH_VAULT_URL: "http://openbao:8200"
       ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
+      ORCH_S3_URL: "http://seaweedfs:8333"
+      ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
+      ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+      ORCH_S3_BUCKET: pages
       ORCH_PROVIDER: mock
       ORCH_MAX_WORKERS: "4"
       ORCH_MAX_ATTEMPTS: "2"
@@ -375,6 +379,30 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # The page store. SeaweedFS speaks the S3 API through its gateway, so a run publishes a
+  # page with a signed HTTP request and the project installs no client library. No host
+  # port: it is reachable from the compose network and from nothing else, and its network
+  # has no gateway, so a published page has nowhere to call out to.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.59
+    restart: "no"
+    # The image's own entrypoint runs `weed mini`, which is the supported single-node
+    # shape: master, volume server, filer and the S3 gateway in one process, with the
+    # credentials and the bucket taken from the environment. Naming the subcommand
+    # ourselves lost the credentials and the gateway answered 403.
+    environment:
+      AWS_ACCESS_KEY_ID: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
+      AWS_SECRET_ACCESS_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+      S3_BUCKET: pages
+    volumes:
+      - seaweedfs:/data
+    networks: [storage]
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+
   # The vault. A security component of its own: no published port, an internal network
   # whose only other member is the orchestrator.
   #
@@ -441,12 +469,20 @@ services:
       # Read-only use of the graph, for the memory page. The console already reads the
       # workspace; this adds one more thing it can reach, and nothing more.
       - memory
+      # And the page store, to serve a published page on the loopback port. The store is
+      # never exposed: the person opens the console, and the console fetches the page.
+      - storage
     environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       # No vault credentials on purpose: the console never reads a secret, and the
       # application token can now write - handing it to a read-only viewer buys nothing.
-
+      # The page it serves was already rendered and checked against the vault by the
+      # orchestrator, which is the only thing that may read one.
+      ORCH_S3_URL: "http://seaweedfs:8333"
+      ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
+      ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+      ORCH_S3_BUCKET: pages
     ports:
       - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
     cap_drop:
@@ -464,6 +500,7 @@ volumes:
   neo4j:
   openbao:
   openbao-keys:
+  seaweedfs:
 
 
 networks:
@@ -475,6 +512,11 @@ networks:
   # The vault. internal: true, so the only thing the orchestrator and the console can
   # reach on it is OpenBao, and OpenBao cannot reach anything at all.
   secrets:
+    driver: bridge
+    internal: true
+  # The page store. internal: true, and its members are the orchestrator, the console and
+  # SeaweedFS: nothing on it has a gateway, so a published page cannot call out.
+  storage:
     driver: bridge
     internal: true
   # The console's own bridge. It exists because a published port needs one; no other

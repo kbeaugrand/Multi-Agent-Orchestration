@@ -45,7 +45,7 @@ system for the cases where it does - not an argument for spawning agents everywh
 
 ## What one run looks like
 
-`orchestra run` audits the six Python modules in `data/sample_repo/` against six
+`orchestra demo` audits the six Python modules in `data/sample_repo/` against six
 static rules (bare except, mutable default argument, eval/exec, print in a library,
 hardcoded credential, `shell=True`) and merges the findings into one report.
 
@@ -182,10 +182,15 @@ model-driven worker reads its contract, calls only the tools it was granted (one
 JSON action per turn, at most 12 turns), and returns the complete deliverable,
 which the runtime writes and the verifier judges. When the run ends, the lead
 answers in the chat with the accepted deliverable (and names any unit that did not
-finish); `orchestra run` prints the same text in the `answer` field. The demo's
-`audit`/`synthesis` kinds are offered to the model only when `sample_repo` is in
-the inputs, and only those runs generate a skill. Offline, the mock provider plans
-the demo when `sample_repo` exists and one generic unit otherwise.
+finish); `orchestra run` prints the same text in the `answer` field.
+
+The lead answers "what can you do?" as a general assistant, not with an
+inventory of the example files. It offers the demo's `audit` and `synthesis`
+units only when `sample_repo` is available and the **current** request or
+clarification names the repository, a module or a rule (R001-R006). An earlier
+audit stays in the chat history so you can refer to its report without running
+it again. The offline mock runs the demo for explicit commands such as
+`Audit sample_repo` or `Audite sample_repo` and plans one generic unit otherwise.
 
 Progress and questions come back on the same prompt. When a run finishes you
 get the prompt again for the next request. An empty line or Ctrl-D ends
@@ -283,6 +288,22 @@ relations as labelled arrows whose statement, source and state sit under the gra
 in the arrow's `<title>`, and the entries with the entities they mention. Inline SVG, no
 script, no external asset, read-only, with a `verify` that re-hashes every node and
 reports a hand-edited one.
+
+## Publishing a run's page
+
+A run can publish its result as one self-contained page in a local S3 store (SeaweedFS),
+and the console serves it on the loopback port:
+
+```sh
+orchestra publish <run-id>          # renders runs/<run-id>/index.html into the store
+# then open http://127.0.0.1:8080/pages/<run-id>/
+```
+
+The page carries the report, the metrics and the artifact list, with inline CSS, no script
+and no external asset: it opens offline. `ORCH_S3_URL`, `ORCH_S3_ACCESS_KEY` and
+`ORCH_S3_SECRET_KEY` in `.env` point at the store; compose refuses to start without the
+credentials, and the store publishes no host port.
+
 
 ## The vault: one token in .env, nothing to initialise
 

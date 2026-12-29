@@ -105,10 +105,7 @@ class SessionHistory:
         earlier = self.entries()[-limit:]
         if not earlier:
             return ""
-        lines = [
-            "Earlier in this chat session (the person is continuing it, so build on "
-            "these instead of starting over):",
-        ]
+        lines = ["Earlier in this chat session (for reference only):"]
         for entry in earlier:
             when = time.strftime("%H:%M", time.localtime(entry.at)) if entry.at else "earlier"
             report = f", report {entry.report}" if entry.report else ""

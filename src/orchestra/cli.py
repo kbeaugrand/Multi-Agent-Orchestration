@@ -1119,6 +1119,36 @@ def _cmd_launcher(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_publish(args: argparse.Namespace) -> int:
+    """Render one run's page and put it in the store, then say where it is."""
+    from .publish import PublishError, S3Client, config_from_env, publish_run
+
+    config = Config.from_env()
+    try:
+        store = config_from_env(dict(os.environ))
+    except PublishError as exc:
+        print(f"publish: {exc}", file=sys.stderr)
+        return 2
+    if store is None:
+        print("publish: no store configured: set ORCH_S3_URL, ORCH_S3_ACCESS_KEY and ORCH_S3_SECRET_KEY",
+              file=sys.stderr)
+        return 2
+    from .vault import Vault, VaultError
+
+    try:
+        vault = Vault(Path(config.vault_file)) if config.vault_file else None
+    except VaultError as exc:
+        print(f"publish: {exc}", file=sys.stderr)
+        return 2
+    try:
+        key = publish_run(config.workspace, args.run_id, S3Client(store), vault=vault)
+    except PublishError as exc:
+        print(f"publish: {exc}", file=sys.stderr)
+        return 1
+    print(f"published {key}")
+    return 0
+
+
 def _vault_service() -> Any:
     """The vault service the environment configures, or None when none is."""
     from .vault_client import config_from_env
@@ -1594,6 +1624,10 @@ def build_parser() -> argparse.ArgumentParser:
     launcher_parser = sub.add_parser("launcher", help="serve the container launcher")
     launcher_parser.add_argument("--socket", default="/run/launcher/launcher.sock")
     launcher_parser.set_defaults(func=_cmd_launcher)
+
+    publish_parser = sub.add_parser("publish", help="render a run's page and put it in the S3 store")
+    publish_parser.add_argument("run_id", help="the run whose page to publish")
+    publish_parser.set_defaults(func=_cmd_publish)
 
     vault_parser = sub.add_parser("vault", help="list secret names, or check for leaks")
     vault_parser.add_argument("action", choices=["list", "check", "put", "ls", "setup"])

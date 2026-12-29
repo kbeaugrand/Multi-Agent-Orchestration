@@ -130,7 +130,7 @@ class ComposeWebProfileTest(unittest.TestCase):
         orchestra = _block(self.text, "orchestra")
         # Two internal networks now, each with one peer: the memory database and the
         # vault. The orchestrator still has no route out.
-        self.assertIn("networks: [memory, secrets]", orchestra)
+        self.assertIn("networks: [memory, secrets, storage]", orchestra)
         self.assertNotIn("network_mode: none", orchestra)
         self.assertIn("memory:\n    driver: bridge\n    internal: true", self.text)
         neo4j = _block(self.text, "neo4j")
