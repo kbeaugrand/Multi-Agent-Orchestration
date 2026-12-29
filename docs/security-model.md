@@ -58,6 +58,23 @@ docker/check-isolation.sh
 It fails if the root filesystem is writable, if an outbound connection succeeds, if
 the uid is 0, or if any of the sandbox checks below stops holding.
 
+## What stays on local disk, and why
+
+Most of what a run produces can live in the object store (see the shared area in
+[#116](https://github.com/kbeaugrand/Multi-Agent-Orchestration/issues/116)). Five things
+cannot, and each for a reason of its own rather than by omission:
+
+| Stays local | Why |
+| --- | --- |
+| the console socket, `runs/<run-id>/console.sock` | a Unix socket cannot live in an object store: it is a kernel endpoint, not bytes |
+| the catalog and the registry (SQLite) | WAL needs a real filesystem with shared memory next to the database file |
+| the vault's storage | it is the vault's own volume, and secrets must not sit in the artefact store |
+| the entrypoint scripts and prompts baked into the image | they are code, not data, and a run must not be able to change them |
+| the sandbox's `tmpfs` scratch | it must die with the container, and it must be fast |
+
+That list is the boundary of the claim above: what the store holds is artefacts, and the five
+rows are everything a run still needs from a real filesystem.
+
 ## The in-process sandbox
 
 Docker restricts the filesystem; `sandbox.py` restricts the paths. Every path an
