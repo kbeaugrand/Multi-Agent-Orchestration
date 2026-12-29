@@ -404,31 +404,34 @@ services:
     mem_limit: 512m
 
   # The vault. A security component of its own: no published port, an internal network
-  # whose only other members are the orchestrator and the console, and a root token that
-  # comes from .env - compose refuses to start without it, so no literal can live here.
+  # whose only other member is the orchestrator.
   #
-  # Dev mode is the demo posture: the store is in memory and the server starts unsealed,
-  # because a real init/unseal needs a human holding the keys and this stack has to start
-  # with one command. The named volume is what a non-dev server would keep, and
-  # docs/security-model.md says exactly what dev mode does and does not protect.
-  # The vault. A security component of its own: no published port, an internal network
-  # whose only other members are the orchestrator and the console.
+  # File storage in a named volume, so a restart keeps every secret, and an entrypoint that
+  # initialises and unseals it: a person fills .env and starts the stack, nothing else. The
+  # unseal key and the root token are generated once and live in `openbao-keys`, a volume no
+  # other service mounts - so the trade-off is explicit: anyone who can read that volume can
+  # open the vault. docs/security-model.md says so in those words.
   #
-  # File storage in a named volume, so a restart keeps every secret. The server therefore
-  # starts *sealed*: someone holding the unseal keys must unseal it, and `orchestra chat
-  # --start` says so plainly when it is. There is no dev mode here and no root token in
-  # this file: the application gets a token carrying docker/openbao-policy.hcl, which can
-  # read its own secrets and nothing else.
+  # The application token comes from .env and is registered with docker/openbao-policy.hcl:
+  # create, update and read on secret/data/ORCH_*, and nothing else. No root token in .env.
   openbao:
     image: quay.io/openbao/openbao:2.7.4
     restart: "no"
-    command: ["server", "-config=/openbao/config/openbao.hcl"]
+    entrypoint: ["/bin/sh", "/openbao/config/openbao-entrypoint.sh"]
+    # Root inside its own container, because it must own the two volumes Docker creates for
+    # it; it drops every capability and mounts nothing from the host but three read-only files.
+    user: "0:0"
     environment:
       BAO_ADDR: "http://127.0.0.1:8200"
+      ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
     volumes:
-      - openbao:/openbao/file
+      # Fresh paths, not /openbao/file: a named volume seeded from the image inherits that
+      # directory's owner, and this container has no capability to write as someone else.
+      - openbao:/openbao/data
+      - openbao-keys:/openbao/keyring
       - ./docker/openbao.hcl:/openbao/config/openbao.hcl:ro
       - ./docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro
+      - ./docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro
     networks: [secrets]
     cap_add:
       - IPC_LOCK
@@ -466,17 +469,16 @@ services:
       # Read-only use of the graph, for the memory page. The console already reads the
       # workspace; this adds one more thing it can reach, and nothing more.
       - memory
-      # And the vault, for the same reason: the console reads a secret by name when it
-      # needs one, and reaches nothing else on that network.
-      - secrets
       # And the page store, to serve a published page on the loopback port. The store is
       # never exposed: the person opens the console, and the console fetches the page.
       - storage
     environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
-      ORCH_VAULT_URL: "http://openbao:8200"
-      ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
+      # No vault credentials on purpose: the console never reads a secret, and the
+      # application token can now write - handing it to a read-only viewer buys nothing.
+      # The page it serves was already rendered and checked against the vault by the
+      # orchestrator, which is the only thing that may read one.
       ORCH_S3_URL: "http://seaweedfs:8333"
       ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
       ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
@@ -497,6 +499,7 @@ volumes:
   fired:
   neo4j:
   openbao:
+  openbao-keys:
   seaweedfs:
 
 
