@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# compose interpolates every service's variables before it applies a profile, so the
+# memory password must exist for every job - including the ones that never start the
+# database. This is a throwaway CI credential; the application reads its own from .env.
+env:
+  ORCH_NEO4J_PASSWORD: ci-memory-password
+
 jobs:
   test:
     name: tests (python ${{ matrix.python }})
