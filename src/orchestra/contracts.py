@@ -82,7 +82,15 @@ class TaskContract:
                 problems.append(f"acceptance criterion too vague: {criterion!r}")
         if not self.allowed_tools:
             problems.append("allowed_tools must list the tools the worker may use")
-        granted_mcp = {f"{MCP_PREFIX}{name}" for name in installed_mcp}
+        # Bare names are the contract with the caller (`sqlite-readonly`); a caller that
+        # hands over the catalogue form (`mcp:sqlite-readonly`) is normalised here rather
+        # than producing `mcp:mcp:...`. The allowlist only ever comes from the installed
+        # manifests - never from the contract being checked.
+        granted_mcp = {
+            f"{MCP_PREFIX}{str(name).strip().removeprefix(MCP_PREFIX)}"
+            for name in installed_mcp
+            if str(name).strip()
+        }
         unknown = sorted(set(self.allowed_tools) - KNOWN_TOOLS - granted_mcp)
         if unknown:
             accepted = ", ".join(sorted(KNOWN_TOOLS | granted_mcp))
@@ -150,7 +158,9 @@ class TaskContract:
         return "\n".join(lines)
 
 
-def validate_plan(contracts: Iterable[TaskContract], max_units: int) -> list[TaskContract]:
+def validate_plan(
+    contracts: Iterable[TaskContract], max_units: int, *, installed_mcp: Iterable[str] = ()
+) -> list[TaskContract]:
     """Validate a whole plan: unique ids, known dependencies, no cycles."""
     plan = list(contracts)
     if not plan:
@@ -160,7 +170,7 @@ def validate_plan(contracts: Iterable[TaskContract], max_units: int) -> list[Tas
 
     seen: dict[str, TaskContract] = {}
     for contract in plan:
-        contract.validate()
+        contract.validate(installed_mcp=installed_mcp)
         if contract.id in seen:
             raise ContractError(f"duplicate unit id: {contract.id}")
         seen[contract.id] = contract
@@ -236,7 +246,7 @@ def extract_question(raw: str) -> LeadQuestion | None:
     return LeadQuestion(text, choices)
 
 
-def parse_plan(raw: str) -> list[TaskContract]:
+def parse_plan(raw: str, *, installed_mcp: Iterable[str] = ()) -> list[TaskContract]:
     """Parse the lead agent's JSON plan into validated contracts.
 
     Local models wrap JSON in prose or fences, so the extraction is tolerant; what
@@ -249,4 +259,4 @@ def parse_plan(raw: str) -> list[TaskContract]:
     units = data.get("units") if isinstance(data, dict) else data
     if not isinstance(units, list):
         raise ContractError("plan must be a JSON object with a 'units' array")
-    return [TaskContract.from_dict(unit) for unit in units]
+    return [TaskContract.from_dict(unit, installed_mcp=installed_mcp) for unit in units]

@@ -136,7 +136,8 @@ class Lead:
             f"Maximum units: {self.config.max_units}\n"
             f"Team size: up to {self.config.max_workers} units run in parallel per wave.\n"
         )
-        system = plan_system_prompt(self._installed_mcp())
+        installed = self._installed_mcp()
+        system = plan_system_prompt(installed)
         prompt = user
         raw = ""
         for attempt in (0, 1):
@@ -173,7 +174,9 @@ class Lead:
             prompt = plan_after_question(user, question, answer)
 
         try:
-            plan = validate_plan(parse_plan(raw), self.config.max_units)
+            plan = validate_plan(
+                parse_plan(raw, installed_mcp=installed), self.config.max_units, installed_mcp=installed
+            )
         except ContractError as first_error:
             # One repair round: show the rejection and ask for a corrected plan.
             self.log.emit("warn", "plan rejected, asking for a repair", error=str(first_error))
@@ -203,7 +206,11 @@ class Lead:
                 tokens_out=repair.tokens_out,
                 data={"rejected_because": str(first_error)},
             )
-            plan = validate_plan(parse_plan(repair.text), self.config.max_units)
+            plan = validate_plan(
+                parse_plan(repair.text, installed_mcp=installed),
+                self.config.max_units,
+                installed_mcp=installed,
+            )
         return plan
 
     # -- execution ----------------------------------------------------------
@@ -636,6 +643,7 @@ class Lead:
 
         status = "incomplete"
         wave_index = 0
+        terminal = ""
         while True:
             try:
                 self.budget.check_wallclock()
@@ -667,7 +675,20 @@ class Lead:
                     self.log.emit("error", "unit budget exhausted", detail=str(exc))
                     self.registry.finish(task.id, FAILED, error=str(exc))
                     continue
-                contract = TaskContract.from_dict(task.contract)
+                # Re-read the contract the worker will run. It may name an MCP server
+                # the lead granted, so the installed allowlist has to come with it -
+                # without this the lead rejected its own grant here and the run died
+                # after the tasks had already been claimed.
+                try:
+                    contract = TaskContract.from_dict(task.contract, installed_mcp=self._installed_mcp())
+                except ContractError as exc:
+                    # Terminal, not per-unit: a contract the lead cannot rebuild means
+                    # the rest of this wave cannot run either. The claimed tasks are
+                    # released below instead of staying `running` for ever.
+                    terminal = str(exc)
+                    self.log.emit("error", "a claimed contract cannot be rebuilt", detail=terminal)
+                    self._fail_claimed(terminal)
+                    break
                 relative = self._write_contract(contract, task.attempts)
                 result_path = f"{self.run_dir}/results/{task.id}.attempt{task.attempts}.json"
                 jobs.append(
@@ -745,12 +766,25 @@ class Lead:
 
             self.waves.append(Wave(wave_index, [t.id for t in ready], round(time.monotonic() - wave_started, 3)))
 
+        if terminal:
+            status = "failed"
+
         self._record_execs()
         self._memory_record(status, plan)
         report = self._close(status, plan, plan_markdown)
         self._progress("lead", "done", status=status)
         self._console_close()
+        if terminal:
+            # The report and the catalog say failed; the process says so too, so a
+            # caller cannot read this as a finished run.
+            raise ContractError(terminal)
         return report
+
+    def _fail_claimed(self, reason: str) -> None:
+        """Release every task this run still holds, so nothing is left `running`."""
+        for task in self.registry.all_tasks():
+            if task.status in {PENDING, "running"}:
+                self.registry.finish(task.id, FAILED, error=reason)
 
     def _mark_blocked(self) -> None:
         statuses = {task.id: task.status for task in self.registry.all_tasks()}

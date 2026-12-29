@@ -336,7 +336,14 @@ def main(argv: list[str] | None = None) -> int:
 
     config = Config.from_env()
     contract_path = config.workspace / args.contract
-    contract = TaskContract.from_dict(json.loads(contract_path.read_text(encoding="utf-8")))
+    installed = []
+    if config.mcp_dir:
+        from .. import mcp as mcpmod
+
+        installed = mcpmod.installed_names(Path(config.mcp_dir))
+    contract = TaskContract.from_dict(
+        json.loads(contract_path.read_text(encoding="utf-8")), installed_mcp=installed
+    )
     sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
     provider = build_provider(config)
     skill_scan = None
