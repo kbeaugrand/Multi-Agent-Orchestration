@@ -562,6 +562,10 @@ class ConsoleClient:
             self._socket = client
             self.send_hello(token)
             return self
+        if not hasattr(socket, "AF_UNIX"):
+            # A Unix-socket console on a platform without Unix sockets: a caller looking
+            # for a live console must hear "cannot attach", not an AttributeError.
+            raise ConsoleLinkError(f"{self.path} is a Unix socket, which this platform has no way to reach")
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             client.connect(str(self.path))
