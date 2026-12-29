@@ -108,6 +108,39 @@ class SigningTests(unittest.TestCase):
 
         self.assertEqual(headers.get("X-amz-content-sha256"), hashlib.sha256(b"<html></html>").hexdigest())
 
+    def test_the_signature_covers_the_bucket_in_the_path(self):
+        """The server signs the path it received, so the signature must cover /<bucket>/<key>.
+
+        Signing the key alone produced a real 403 SignatureDoesNotMatch from SeaweedFS: every
+        unit test agreed with itself and the store disagreed.
+        """
+        import hashlib
+        import hmac
+
+        store = StoreStub()
+        client(store).put("runs/r1/index.html", b"<html></html>")
+        headers = store.requests[0][2]
+        signature = headers["Authorization"].rsplit("Signature=", 1)[1]
+        payload_hash = hashlib.sha256(b"<html></html>").hexdigest()
+
+        def sign(canonical_uri: str) -> str:
+            canonical_request = "\n".join([
+                "PUT", canonical_uri, "",
+                f"host:seaweedfs:8333\nx-amz-content-sha256:{payload_hash}\nx-amz-date:20261229T120000Z\n",
+                "host;x-amz-content-sha256;x-amz-date", payload_hash,
+            ])
+            string_to_sign = "\n".join([
+                "AWS4-HMAC-SHA256", "20261229T120000Z", "20261229/us-east-1/s3/aws4_request",
+                hashlib.sha256(canonical_request.encode()).hexdigest(),
+            ])
+            key = ("AWS4" + SECRET).encode()
+            for part in ("20261229", "us-east-1", "s3", "aws4_request"):
+                key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+            return hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest()
+
+        self.assertEqual(signature, sign("/pages/runs/r1/index.html"))
+        self.assertNotEqual(signature, sign("/runs/r1/index.html"))
+
     def test_the_signature_depends_on_the_secret(self):
         first, second = StoreStub(), StoreStub()
         client(first).put("runs/r1/index.html", b"x")

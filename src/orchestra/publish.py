@@ -92,11 +92,6 @@ class S3Client:
         self._now = now or (lambda: datetime.now(timezone.utc))
 
     # -- signing ------------------------------------------------------------
-    def _authorization(self, method: str, key: str, payload_hash: str, amz_date: str,
-                       date: str) -> str:
-        canonical_uri = "/" + urllib.parse.quote(key.lstrip("/"), safe="/-_.~")
-        return self._authorization_for(method, canonical_uri, payload_hash, amz_date, date)
-
     def _authorization_for(self, method: str, canonical_uri: str, payload_hash: str,
                            amz_date: str, date: str) -> str:
         canonical_headers = f"host:{self._host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
@@ -144,7 +139,12 @@ class S3Client:
         # the server compute a different canonical request than the one we signed.
         request.add_header("x-amz-content-sha256", payload_hash)
         request.add_header("x-amz-date", amz_date)
-        request.add_header("Authorization", self._authorization(method, key, payload_hash, amz_date, date))
+        # The signature covers the path the request actually takes, bucket included: signing
+        # the key alone made SeaweedFS answer SignatureDoesNotMatch, because the server signs
+        # what it received (/<bucket>/<key>) and not what we meant.
+        request.add_header(
+            "Authorization", self._authorization_for(method, path, payload_hash, amz_date, date)
+        )
         if data is not None:
             request.add_header("Content-Type", content_type)
         try:
