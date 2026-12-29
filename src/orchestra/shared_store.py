@@ -22,9 +22,18 @@ makes a per-agent credential meaningful, so the shape is asserted in the tests.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
 
-from .publish import PublishError, S3Client
+from .publish import PublishError, S3Client, S3Config
 from .sandbox import QuotaExceeded, _clean
 
 SHARED = "shared"
@@ -169,3 +178,111 @@ def area_from_env(client: S3Client | None, run_id: str, *, quota_bytes: int) -> 
             "ORCH_S3_URL, ORCH_S3_ACCESS_KEY and ORCH_S3_SECRET_KEY, and start the store"
         )
     return SharedArea(client, run_id, quota_bytes=quota_bytes)
+
+
+# -- minting a credential at run time ----------------------------------------
+#
+# The identities file is read when the store starts, so a credential that only exists for one
+# run cannot come from it. SeaweedFS serves the IAM API on the S3 port, which is what lets the
+# orchestrator - holding the deployment's admin credential from .env - mint a per-unit
+# credential at the start of a run and hand it to exactly one container.
+
+IAM_VERSION = "2010-05-08"
+
+
+class CredentialError(PublishError):
+    """Raised when the store will not mint or revoke a credential."""
+
+
+def policy_document(grant: Grant, bucket: str) -> str:
+    """The AWS-shaped policy for one grant, scoped to its prefixes.
+
+    Object actions name the objects under a prefix; ``s3:ListBucket`` names the bucket with the
+    prefix as a condition, which is how S3 expresses "list this folder" and nothing else.
+    """
+    statements: list[dict[str, object]] = []
+    read_arns = [f"arn:aws:s3:::{bucket}/{prefix}*" for prefix in grant.read]
+    write_arns = [f"arn:aws:s3:::{bucket}/{prefix}*" for prefix in grant.write]
+    if read_arns:
+        statements.append({"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": read_arns})
+    if write_arns:
+        statements.append({"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": write_arns})
+    for prefix in sorted({*grant.read, *grant.write}):
+        statements.append({
+            "Effect": "Allow",
+            "Action": ["s3:ListBucket"],
+            "Resource": [f"arn:aws:s3:::{bucket}"],
+            "Condition": {"StringLike": {"s3:prefix": [f"{prefix}*"]}},
+        })
+    return json.dumps({"Version": "2012-10-17", "Statement": statements}, sort_keys=True)
+
+
+@dataclass(frozen=True)
+class Credential:
+    """One minted credential. The secret never prints itself."""
+
+    name: str
+    access_key: str
+    secret_key: str = field(repr=False)
+
+
+class IamAdmin:
+    """Mint and revoke per-unit credentials through the store's IAM API.
+
+    Every call is signed with the deployment's admin credential: an application credential that
+    could mint tokens would be able to grant itself any prefix, so the right to mint stays with
+    the orchestrator and the credential it hands out can only be used.
+    """
+
+    def __init__(self, config: S3Config, opener: Callable[..., Any] | None = None,
+                 now: Callable[[], datetime] | None = None) -> None:
+        self.config = config
+        self._open = opener or urllib.request.urlopen
+        self._now = now or (lambda: datetime.now(timezone.utc))
+
+    def _call(self, action: str, params: dict[str, str]) -> str:
+        body = urllib.parse.urlencode({"Action": action, "Version": IAM_VERSION, **params}).encode()
+        payload_hash = hashlib.sha256(body).hexdigest()
+        stamp = self._now()
+        amz_date = stamp.strftime("%Y%m%dT%H%M%SZ")
+        date = stamp.strftime("%Y%m%d")
+        url = f"{self.config.endpoint}/"
+        request = urllib.request.Request(url, data=body, method="POST")  # noqa: S310
+        request.add_header("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+        request.add_header("x-amz-content-sha256", payload_hash)
+        request.add_header("x-amz-date", amz_date)
+        signer = S3Client(self.config, opener=self._open, now=self._now)
+        request.add_header("Authorization", signer._authorization_for(  # noqa: SLF001
+            "POST", "/", payload_hash, amz_date, date, service="iam"))
+        try:
+            with self._open(request, timeout=self.config.timeout_s) as response:
+                return response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            raise CredentialError(f"the store refused {action}: HTTP {exc.code}") from None
+        except (urllib.error.URLError, OSError) as exc:
+            raise CredentialError(f"the store did not answer {action}: {exc}") from None
+
+    def create_user(self, name: str) -> None:
+        self._call("CreateUser", {"UserName": name})
+
+    def create_access_key(self, name: str) -> Credential:
+        body = self._call("CreateAccessKey", {"UserName": name})
+        access = re.search(r"<AccessKeyId>([^<]+)</AccessKeyId>", body)
+        secret = re.search(r"<SecretAccessKey>([^<]+)</SecretAccessKey>", body)
+        if not access or not secret:
+            raise CredentialError(f"the store minted no access key for {name}")
+        return Credential(name, access.group(1), secret.group(1))
+
+    def put_user_policy(self, name: str, document: str) -> None:
+        self._call("PutUserPolicy", {
+            "UserName": name,
+            "PolicyName": "shared-area",
+            "PolicyDocument": document,
+        })
+
+    def mint(self, name: str, grant: Grant, bucket: str) -> Credential:
+        """A credential for one agent: create, scope, then hand out the key."""
+        self.create_user(name)
+        credential = self.create_access_key(name)
+        self.put_user_policy(name, policy_document(grant, bucket))
+        return credential
