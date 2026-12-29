@@ -13,6 +13,7 @@ import json
 import tempfile
 import unittest
 import urllib.error
+from pathlib import Path
 from unittest import mock
 
 from orchestra.config import Config, ConfigError
@@ -45,9 +46,6 @@ def _config(**env: str) -> Config:
     }
     base.update(env)
     with mock.patch.dict("os.environ", base, clear=False):
-        for name in list(base):
-            if name not in env and name.startswith("ORCH_REASONING"):
-                continue
         return Config.from_env()
 
 
@@ -151,6 +149,46 @@ class PayloadTest(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), self.assertRaises(Exception) as caught:
             self.provider.complete(tag="plan", system="s", user="u")
         self.assertIn("cut at max_tokens", str(caught.exception))
+
+
+class ComposeTest(unittest.TestCase):
+    """A `.env` override is useless if the container never reads the variable."""
+
+    def block(self, name: str) -> str:
+        lines = Path("compose.yaml").read_text(encoding="utf-8").splitlines()
+        start = next(index for index, line in enumerate(lines) if line == f"  {name}:")
+        out = [lines[start]]
+        for line in lines[start + 1 :]:
+            if line.strip() and not line.startswith("    ") and not line.startswith("  #"):
+                break
+            out.append(line)
+        return "\n".join(out)
+
+    def test_the_container_gets_the_same_defaults(self) -> None:
+        service = self.block("orchestra-llm")
+        self.assertIn("ORCH_LLM_MAX_TOKENS: ${ORCH_LLM_MAX_TOKENS:-32768}", service)
+        self.assertIn("ORCH_HTTP_TIMEOUT_S: ${ORCH_HTTP_TIMEOUT_S:-600}", service)
+        self.assertIn("ORCH_UNIT_TIMEOUT_S: ${ORCH_UNIT_TIMEOUT_S:-900}", service)
+        self.assertIn("ORCH_TOKEN_BUDGET: ${ORCH_TOKEN_BUDGET:-1000000}", service)
+
+    def test_the_four_efforts_reach_the_container(self) -> None:
+        service = self.block("orchestra-llm")
+        for role, effort in (("LEAD", "high"), ("WORKER", "medium"), ("VERIFIER", "high"), ("SKILL", "low")):
+            self.assertIn(f"ORCH_REASONING_{role}: ${{ORCH_REASONING_{role}:-{effort}}}", service)
+
+    def test_the_example_file_agrees_with_the_code(self) -> None:
+        text = Path(".env.example").read_text(encoding="utf-8")
+        for line in (
+            "ORCH_LLM_MAX_TOKENS=32768",
+            "ORCH_HTTP_TIMEOUT_S=600",
+            "ORCH_UNIT_TIMEOUT_S=900",
+            "ORCH_TOKEN_BUDGET=1000000",
+            "ORCH_REASONING_LEAD=high",
+            "ORCH_REASONING_WORKER=medium",
+            "ORCH_REASONING_VERIFIER=high",
+            "ORCH_REASONING_SKILL=low",
+        ):
+            self.assertIn(line, text)
 
 
 if __name__ == "__main__":
