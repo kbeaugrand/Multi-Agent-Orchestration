@@ -317,7 +317,7 @@ jobs:
           PYTHONPATH: src
           ORCH_NEO4J_URL: http://localhost:7474
           ORCH_NEO4J_PASSWORD: ci-memory-password
-        run: python -m unittest tests.test_neo4j_store tests.test_memory_neo4j -v
+        run: python -m unittest tests.test_neo4j_store tests.test_memory_neo4j tests.test_web_memory -v
 
   container:
     name: container isolation

@@ -1,0 +1,108 @@
+"""The console's memory page: what it shows, and that it only ever reads."""
+
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+from orchestra.neo4j_store import client_from_env
+from orchestra.web import Console
+
+CONFIGURED = client_from_env(dict(os.environ)) is not None
+
+
+class ReadOnlyTest(unittest.TestCase):
+    def test_the_console_sends_no_write_statement(self):
+        text = Path("src/orchestra/web.py").read_text(encoding="utf-8")
+        for verb in ("MERGE ", "CREATE ", "DELETE ", "DETACH ", "REMOVE ", " SET "):
+            self.assertNotIn(verb, text, f"the console must not send {verb.strip()}")
+
+
+class NoDatabaseTest(unittest.TestCase):
+    def test_without_a_database_the_page_says_so(self):
+        # The CI memory job configures a database, so this case removes the two
+        # variables rather than relying on them being absent.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in ("ORCH_NEO4J_URL", "ORCH_NEO4J_PASSWORD"):
+                os.environ.pop(key, None)
+            with TemporaryDirectory() as folder:
+                console = Console(Path(folder))
+                page = console.page_memory()
+                self.assertIn("No memory database is configured", page.body)
+                self.assertEqual(page.active, "memory")
+
+    def test_an_unreachable_database_says_so_instead_of_showing_nothing(self):
+        previous = {key: os.environ.get(key) for key in ("ORCH_NEO4J_URL", "ORCH_NEO4J_PASSWORD")}
+        os.environ["ORCH_NEO4J_URL"] = "http://127.0.0.1:1"
+        os.environ["ORCH_NEO4J_PASSWORD"] = "stub-pass"  # noqa: S105 - a test fixture, not a secret
+        try:
+            with TemporaryDirectory() as folder:
+                page = Console(Path(folder)).page_memory()
+                self.assertIn("unreachable", page.body)
+                self.assertNotIn("<table>", page.body)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+@unittest.skipUnless(CONFIGURED, "no Neo4j configured (ORCH_NEO4J_URL / ORCH_NEO4J_PASSWORD)")
+class MemoryPageTest(unittest.TestCase):
+    def setUp(self):
+        from orchestra.memory import Neo4jLongTerm
+
+        client = client_from_env(dict(os.environ))
+        assert client is not None
+        client.run("MATCH (m:Memory) DETACH DELETE m")
+        self.memory = Neo4jLongTerm(client)
+        self._tmp = TemporaryDirectory(ignore_cleanup_errors=True)
+        self.console = Console(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_entries_carry_their_source_and_state(self):
+        first = self.memory.write("repository", "the queue is the only channel", "unit:u-1")
+        second = self.memory.write("repository", "the queue and the scheduler", "unit:u-2", supersedes=first.id)
+        page = self.console.page_memory()
+        self.assertIn(first.id, page.body)
+        self.assertIn(second.id, page.body)
+        self.assertIn("unit:u-1", page.body)
+        self.assertIn("superseded", page.body)
+        self.assertIn("current", page.body)
+
+    def test_a_correction_chain_is_visible(self):
+        first = self.memory.write("decision", "keep the demo small", "unit:u-1")
+        second = self.memory.write("decision", "keep it small, but real", "unit:u-2", supersedes=first.id)
+        page = self.console.page_memory()
+        self.assertIn("Correction chains", page.body)
+        self.assertIn(first.id, page.body)
+        self.assertIn(second.id, page.body)
+        self.assertIn("&rarr;", page.body)
+
+    def test_the_graph_is_inline_svg_with_no_script_or_external_asset(self):
+        first = self.memory.write("repository", "one", "unit:u-1")
+        self.memory.write("repository", "two", "unit:u-2", supersedes=first.id)
+        body = self.console.page_memory().body
+        self.assertIn("<svg", body)
+        self.assertIn("<line", body)
+        self.assertNotIn("<script", body)
+        self.assertNotIn("http://", body)
+        self.assertNotIn("https://", body)
+
+    def test_verify_failure_is_visible(self):
+        entry = self.memory.write("repository", "the queue is the only channel", "unit:u-1")
+        self.memory.client.run("MATCH (m:Memory {id: $id}) SET m.text = 'edited by hand'", {"id": entry.id})
+        page = self.console.page_memory()
+        self.assertIn("verify failed", page.body)
+
+    def test_an_empty_store_says_nothing_is_remembered(self):
+        page = self.console.page_memory()
+        self.assertIn("nothing remembered yet", page.body)
+
+
+if __name__ == "__main__":
+    unittest.main()
