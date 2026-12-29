@@ -1,27 +1,46 @@
 # Hardened runtime for the demo stack.
 #
-# The isolation claim is made of six independent layers, all enforced here rather
-# than promised in a README:
-#   1. read_only: true          the root filesystem cannot be written
-#   2. one writable volume      ./workspace, nothing else is mounted read-write
-#   3. inputs mounted :ro       the audited corpus cannot be modified
-#   4. network_mode: none       no egress, no ingress, no DNS
-#   5. cap_drop: ALL            no Linux capability survives
-#   6. non-root user + limits   uid 10001, no new privileges, capped cpu/mem/pids
+# Two services, same image, two different network postures:
+#
+#   orchestra      the offline demo. No network at all (network_mode: none), the
+#                  deterministic mock provider. This is the default.
+#   orchestra-llm  the same stack with a real model served by LM Studio on the
+#                  host. One route out, no internet. Opt in with --profile llm.
+#
+# The filesystem isolation is identical in both, and is what the request asked
+# for: read-only root, one writable volume, read-only inputs, no capabilities,
+# non-root, capped.
 name: multi-agent-orchestration-demo
+
+x-orchestra: &orchestra
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: orchestra-demo:local
+  read_only: true
+  tmpfs:
+    - /tmp:size=32m,noexec,nosuid,mode=1777
+  volumes:
+    - ./workspace:/workspace
+    - ./data:/data:ro
+  # Run as the host user so the bind-mounted workspace is writable without a
+  # chown. Still non-root as long as the host user is not root; the image's own
+  # default is 10001, used when ORCH_UID is not set.
+  user: "${ORCH_UID:-10001}:${ORCH_GID:-10001}"
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 256
+  mem_limit: 512m
+  cpus: 2.0
+  restart: "no"
+  stop_grace_period: 10s
 
 services:
   orchestra:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-    image: orchestra-demo:local
-    read_only: true
-    tmpfs:
-      - /tmp:size=32m,noexec,nosuid,mode=1777
-    volumes:
-      - ./workspace:/workspace
-      - ./data:/data:ro
+    <<: *orchestra
+    network_mode: none
     environment:
       ORCH_PROVIDER: mock
       ORCH_MAX_WORKERS: "4"
@@ -29,20 +48,41 @@ services:
       ORCH_TOKEN_BUDGET: "200000"
       ORCH_WALLCLOCK_BUDGET_S: "900"
       ORCH_WRITE_QUOTA_MB: "64"
-      ORCH_UNIT_TIMEOUT_S: "120"
+      ORCH_UNIT_TIMEOUT_S: "300"
       ORCH_DEMO_INJECT_FAULT: "1"
       ORCH_LOG_LEVEL: info
-    # Run as the host user so the bind-mounted workspace is writable without a
-    # chown. Still non-root as long as the host user is not root; the image's own
-    # default is 10001, used when ORCH_UID is not set.
-    user: "${ORCH_UID:-10001}:${ORCH_GID:-10001}"
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 256
-    mem_limit: 512m
-    cpus: 2.0
-    network_mode: none
-    restart: "no"
-    stop_grace_period: 10s
+
+  orchestra-llm:
+    <<: *orchestra
+    profiles: ["llm"]
+    networks:
+      - model
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # Model connection: everything comes from .env (see .env.example).
+      ORCH_PROVIDER: ${ORCH_PROVIDER:-lmstudio}
+      ORCH_BASE_URL: ${ORCH_BASE_URL:-http://host.docker.internal:1234/v1}
+      ORCH_MODEL_LEAD: ${ORCH_MODEL_LEAD:?set ORCH_MODEL_LEAD in .env, e.g. qwen/qwen4-35b-a3b}
+      ORCH_MODEL_WORKER: ${ORCH_MODEL_WORKER:-}
+      ORCH_API_KEY: ${ORCH_API_KEY:-}
+      ORCH_LLM_TEMPERATURE: ${ORCH_LLM_TEMPERATURE:-0}
+      ORCH_LLM_MAX_TOKENS: ${ORCH_LLM_MAX_TOKENS:-4096}
+      ORCH_HTTP_TIMEOUT_S: ${ORCH_HTTP_TIMEOUT_S:-300}
+      ORCH_ALLOWED_HOSTS: ${ORCH_ALLOWED_HOSTS:-host.docker.internal}
+      ORCH_MAX_WORKERS: ${ORCH_MAX_WORKERS:-2}
+      ORCH_MAX_ATTEMPTS: ${ORCH_MAX_ATTEMPTS:-2}
+      ORCH_TOKEN_BUDGET: ${ORCH_TOKEN_BUDGET:-200000}
+      ORCH_WALLCLOCK_BUDGET_S: ${ORCH_WALLCLOCK_BUDGET_S:-1800}
+      ORCH_WRITE_QUOTA_MB: ${ORCH_WRITE_QUOTA_MB:-64}
+      ORCH_UNIT_TIMEOUT_S: ${ORCH_UNIT_TIMEOUT_S:-600}
+      ORCH_DEMO_INJECT_FAULT: ${ORCH_DEMO_INJECT_FAULT:-0}
+      ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
+
+networks:
+  # internal: no route off the Docker host network. The host gateway entry above
+  # is the only thing the container is meant to reach; `orchestra netcheck`
+  # proves what is actually reachable on your machine.
+  model:
+    driver: bridge
+    internal: true

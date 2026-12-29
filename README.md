@@ -87,10 +87,13 @@ results and verifier verdicts, and the artifacts themselves.
 
 ```
 src/orchestra/
-  cli.py              run | report | skills | isolation-check
+  cli.py              run | report | skills | netcheck | isolation-check
   config.py           environment only, no config file
+  jsonio.py           tolerant JSON extraction (local models answer in prose)
   contracts.py        the four-field contract and its validation
   registry.py         SQLite task registry, the only shared state
+  catalog.py          append-only session/agent/skill log with a hash chain
+  web.py              the read-only console (serve or static export)
   sandbox.py          path jail, write quota, atomic writes
   budget.py           tokens / wallclock / units
   artifacts.py        content-addressed references
@@ -105,10 +108,45 @@ src/orchestra/
 data/sample_repo/     the audited corpus (read-only at run time)
 data/evals/cases/     held-out cases for the skill gate
 tests/                46 tests, including an end-to-end run in subprocesses
-docs/                 architecture, contracts, security model, skills, operations
+docs/                 architecture, contracts, registry, security model, skills, operations
 docker/               Dockerfile, isolation check
-compose.yaml          the hardened runtime
+compose.yaml          the hardened runtime (offline service + optional llm profile)
+.env.example          model connection and run limits, no secret
 ```
+
+## Registry, sessions and the console
+
+Every run writes to one append-only catalog, `workspace/catalog.sqlite`:
+
+- **exchanges** - the authoritative log. Every prompt and every response, from the
+  lead's plan to each worker's classification, each verifier's verdict and the skill
+  writer's output, plus session boundaries and registrations. Each row stores the
+  hash of the row before it.
+- **sessions, agents, skills** - projections rebuilt from the log: what ran, which
+  agent prompt version (by digest) and model it used, which skill version it reused
+  or produced.
+
+```sh
+make catalog    # sessions, agents, skills, chain status and head hash
+make serve      # read-only console on http://127.0.0.1:8080
+make export     # the same pages as static HTML, for the isolated container
+```
+
+Re-consumption is real, not decorative: a session looks for a skill whose gate
+passed, records `skill_reused`, passes its path into every audit contract, and the
+worker loads that skill's `scripts/scan.py` instead of the built-in engine. A run
+that produces the same skill text again records `skill_confirmed` instead of minting
+a duplicate version. Agents are registered by role with a prompt digest, so a changed
+prompt is a new version rather than an invisible edit.
+
+On immutability, precisely: `UPDATE` and `DELETE` on the log are refused by SQLite
+triggers, only the orchestrator holds a write connection (workers return their
+exchanges, the lead appends them), and the hash chain makes any edit detectable. It
+does **not** stop a process with write access to the workspace file from rewriting
+the whole log and recomputing the chain - that needs an external anchor for the head
+hash, which this repo exposes but does not do for you. The console shows the head
+hash for that reason. Details and the full list of limits:
+[docs/registry.md](docs/registry.md).
 
 ## Quickstart
 
@@ -118,6 +156,7 @@ Docker (the intended way):
 make docker-build
 make docker-demo          # the demo, in the container
 make docker-check         # build + prove the isolation from inside
+make docker-llm           # the demo against the model in .env (LM Studio)
 
 # the make targets export ORCH_UID/ORCH_GID so the container can write to the
 # bind-mounted ./workspace; with plain docker compose, do the same:
@@ -129,7 +168,7 @@ Local, no Docker:
 ```sh
 python3 --version                            # 3.10+
 make demo                                    # PYTHONPATH=src, mock provider
-make test                                    # 46 tests
+make test                                    # 84 tests
 make isolation                               # sandbox assertions
 ```
 
@@ -148,10 +187,52 @@ The claim is enforced at run time, and proved by a command rather than a paragra
 | Capabilities | `cap_drop: ALL`, `no-new-privileges` | Privilege escalation |
 | Identity and limits | non-root (uid 10001, or yours on the bind mount), `pids_limit`, `mem_limit`, `cpus` | Fork bombs, memory or CPU exhaustion |
 
+The default service has no network at all. The optional `llm` profile opens exactly
+one route, to a model server on your machine, and nothing else - see
+[Using your own model](#using-your-own-model-lm-studio).
+
 Inside that container, `sandbox.py` refuses absolute paths, `..`, NUL bytes, symlink
 escapes and writes over `ORCH_WRITE_QUOTA_MB`, and a worker can only call the tools
 its contract granted. Details, including what is deliberately out of scope:
 [docs/security-model.md](docs/security-model.md).
+
+## Using your own model (LM Studio)
+
+The demo runs offline against a deterministic mock. To run the same stack against a
+model served by LM Studio on your machine:
+
+```sh
+cp .env.example .env     # set ORCH_MODEL_LEAD to the model id LM Studio shows
+make docker-llm          # docker compose --profile llm run --rm orchestra-llm run
+make docker-netcheck     # what the container can actually reach
+```
+
+The model connection is entirely environment variables - endpoint, model id,
+optional key, sampling, timeout, and the host allowlist:
+
+| Variable | Example | Meaning |
+| --- | --- | --- |
+| `ORCH_PROVIDER` | `lmstudio` | `mock`, `lmstudio` or `openai` |
+| `ORCH_BASE_URL` | `http://host.docker.internal:1234/v1` | OpenAI-compatible endpoint |
+| `ORCH_MODEL_LEAD` / `ORCH_MODEL_WORKER` | `qwen/qwen4-35b-a3b` | Model id, not a file name |
+| `ORCH_API_KEY` | empty | Not needed for LM Studio |
+| `ORCH_LLM_TEMPERATURE` / `ORCH_LLM_MAX_TOKENS` | `0` / `4096` | Sampling |
+| `ORCH_HTTP_TIMEOUT_S` | `300` | Per-call timeout |
+| `ORCH_ALLOWED_HOSTS` | `host.docker.internal` | The only host the client may call |
+
+What changes, said plainly: `orchestra-llm` is not `network_mode: none`. It joins
+one Docker network declared `internal: true` (no route off the host) and resolves
+`host.docker.internal` through `extra_hosts`, so it can reach your model server.
+What it can reach beyond that depends on your Docker version and firewall, not on a
+promise in this file - which is exactly why `orchestra netcheck` exists: it probes
+the model endpoint (expected reachable) and three external endpoints (expected
+refused), and exits non-zero if the answer contradicts the design. The filesystem
+isolation is identical in both services; the default service keeps the stronger
+claim of no network at all.
+
+Local models also answer in prose around their JSON. The plan, classification and
+verdict parsers extract the first JSON document tolerantly, and a malformed answer
+fails the unit instead of being guessed.
 
 ## Verification, in two halves
 
@@ -177,11 +258,15 @@ that matter: `ORCH_PROVIDER` (`mock` or `openai`), `ORCH_MAX_WORKERS`,
 
 ## Tests and CI
 
-`make test` runs 46 tests: contract validation, path jail (including a symlink
+`make test` runs 84 tests: contract validation, path jail (including a symlink
 escape), registry dependencies and retries, budgets, every audit rule, the skill
 gate (including a deliberately regressed skill that must be rejected), and an
 end-to-end run in real subprocesses that asserts the injected fault is caught, the
-retry is bounded, the merged totals are right and the skill passes its gate.
+retry is bounded, the merged totals are right and the skill passes its gate. The
+catalog tests prove the log refuses UPDATE and DELETE, that a rewritten row breaks
+the chain, that projections rebuild from the log, and that a second session reuses
+the registered skill; the console tests cover every page, HTML escaping, the JSON API
+and the static export.
 
 CI runs lint, types and tests on Python 3.11 and 3.12, then builds the image and
 runs the isolation check inside the container.
@@ -190,8 +275,9 @@ runs the isolation check inside the container.
 
 - **The mock provider is not a model.** It produces deterministic answers so the
   stack can be run and tested with no network and no key. It exercises the protocol,
-  not model quality. Point `ORCH_PROVIDER=openai` at a real endpoint to see the
-  prompts do real work.
+  not model quality. Point `ORCH_PROVIDER=lmstudio` (or `openai`) at a real endpoint
+  to see the prompts do real work - quality, and the failure rate of the JSON,
+  become the model's problem then, not the demo's.
 - **The task is small on purpose.** Six modules, seven units. The timings in the
   report are auditability, not a scaling claim: at this size process startup
   dominates.

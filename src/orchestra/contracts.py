@@ -8,10 +8,11 @@ a vague unit is the most common cause of duplicated work and scope creep.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
+
+from .jsonio import JSONExtractionError, extract_json
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,48}$")
 
@@ -182,10 +183,14 @@ def validate_plan(contracts: Iterable[TaskContract], max_units: int) -> list[Tas
 
 
 def parse_plan(raw: str) -> list[TaskContract]:
-    """Parse the lead agent's JSON plan into validated contracts."""
+    """Parse the lead agent's JSON plan into validated contracts.
+
+    Local models wrap JSON in prose or fences, so the extraction is tolerant; what
+    it finds still has to pass every contract check below.
+    """
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+        data = extract_json(raw)
+    except JSONExtractionError as exc:
         raise ContractError(f"plan is not valid JSON: {exc}") from exc
     units = data.get("units") if isinstance(data, dict) else data
     if not isinstance(units, list):

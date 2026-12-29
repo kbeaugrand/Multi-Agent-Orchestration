@@ -11,6 +11,13 @@
 | `make docker-build` | Build the hardened image |
 | `make docker-demo` | Run the demo in the container |
 | `make docker-check` | Prove the container isolation from inside |
+| `make docker-llm` | Run against the model configured in `.env` (LM Studio profile) |
+| `make docker-netcheck` | Show what the container can actually reach |
+| `make netcheck` | Same probe, without Docker |
+| `make catalog` | Sessions, agents, skills and the chain head |
+| `make serve` | Read-only console on http://127.0.0.1:8080 |
+| `make export` | The console as static HTML (`workspace/console/`) |
+| `make docker-export` | Same, from inside the isolated container |
 | `python -m orchestra report --run-id <id>` | Print a finished run's report |
 | `python -m orchestra skills` | List generated skills and rejected candidates |
 
@@ -22,11 +29,15 @@ Everything comes from the environment. There is no config file to drift.
 | --- | --- | --- |
 | `ORCH_WORKSPACE` | `/workspace` | The only writable root |
 | `ORCH_INPUTS` | `/data` | Read-only corpus (`sample_repo/`, `evals/cases/`) |
-| `ORCH_PROVIDER` | `mock` | `mock` (offline) or `openai` (OpenAI-compatible endpoint) |
-| `ORCH_BASE_URL` | `https://api.openai.com/v1` | Endpoint for the `openai` provider |
-| `ORCH_API_KEY` | none | Required by the `openai` provider; never written to disk |
-| `ORCH_MODEL_LEAD` | `mock-lead` | Model for planning |
-| `ORCH_MODEL_WORKER` | `mock-worker` | Model for classification |
+| `ORCH_PROVIDER` | `mock` | `mock` (offline), `lmstudio` or `openai` |
+| `ORCH_BASE_URL` | per provider | OpenAI-compatible endpoint; `http://host.docker.internal:1234/v1` for LM Studio |
+| `ORCH_API_KEY` | none | Required for `openai`, not for `lmstudio`; never written to disk |
+| `ORCH_MODEL_LEAD` | `mock-lead` | Model for planning (required for a real provider) |
+| `ORCH_MODEL_WORKER` | `mock-worker` | Model for classification and review (falls back to the lead model) |
+| `ORCH_LLM_TEMPERATURE` | `0` | Sampling temperature |
+| `ORCH_LLM_MAX_TOKENS` | `4096` | Max tokens per call |
+| `ORCH_HTTP_TIMEOUT_S` | `180` | Per-call HTTP timeout |
+| `ORCH_ALLOWED_HOSTS` | host of `ORCH_BASE_URL` | The only host the client may call |
 | `ORCH_MAX_WORKERS` | `4` | Units in parallel per wave |
 | `ORCH_MAX_UNITS` | `24` | Hard cap on planned units |
 | `ORCH_MAX_ATTEMPTS` | `2` | Attempts before a unit fails |
@@ -59,10 +70,45 @@ workspace/
     artifacts/           the deliverables
   skills/<name>/         accepted skills
   skills/_rejected/      refused skills, with the reason
+  catalog.sqlite         the append-only log every run appends to
+  console/               static export of the console (make export)
 ```
 
 Nothing above is in git: `workspace/runs/` and `workspace/skills/` are ignored, so a
 clone starts clean.
+
+## Running against a local model
+
+Two services share the image and the hardening:
+
+- `orchestra` (default): `network_mode: none`, mock provider, no key, no cost.
+- `orchestra-llm` (profile `llm`): same container, one Docker network declared
+  `internal: true`, plus `extra_hosts: host.docker.internal:host-gateway` so the
+  container can reach LM Studio on the host.
+
+```sh
+cp .env.example .env     # set the model id LM Studio shows
+make docker-llm
+make docker-netcheck     # model endpoint reachable, external endpoints refused
+```
+
+`ORCH_ALLOWED_HOSTS` defaults to the host of `ORCH_BASE_URL`; the client refuses any
+other host, so a wrong `.env` fails at start-up instead of at the first call.
+
+Local models are slower and chattier than hosted ones. Two settings matter:
+`ORCH_HTTP_TIMEOUT_S` (a 35B model can take a minute per call) and
+`ORCH_UNIT_TIMEOUT_S` (the whole unit, including retries). The plan parser is
+tolerant of prose and fences around the JSON, but a model that never emits a valid
+plan will fail the run at the planning step - which is the correct outcome, and the
+repair round gives it one second chance.
+
+## The catalog and the console
+
+Every run appends to `workspace/catalog.sqlite`: prompts, responses, session
+boundaries, agent prompt versions and skill versions, chained by hash. `make catalog`
+prints the summary and the chain head; `make serve` opens the console; `make export`
+writes it as static files for a container that publishes no port. What the chain
+guarantees, and what it does not, is spelled out in [registry.md](registry.md).
 
 ## Reading a failure
 
@@ -78,6 +124,12 @@ clone starts clean.
 - **`Permission denied` on `/workspace`** - the container runs as uid 10001 by
   default and the bind mount belongs to you. Run it with `ORCH_UID=$(id -u)
   ORCH_GID=$(id -g)`, which is what `make docker-demo` does.
+- **`connection refused` to the model** - LM Studio's server is not started, or it
+  is bound to `127.0.0.1` only. Start it in the Developer tab and allow local
+  network access, then run `make docker-netcheck`.
+- **`no JSON object found`** - the model answered in prose. Lower the temperature,
+  raise `ORCH_LLM_MAX_TOKENS`, or pick a model with better instruction following;
+  the unit fails rather than inventing a plan.
 
 ## Cost with a real provider
 

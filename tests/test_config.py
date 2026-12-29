@@ -1,0 +1,93 @@
+import os
+import unittest
+from unittest import mock
+
+from orchestra.config import Config, ConfigError
+from orchestra.providers import MockProvider, ProviderError, build_provider
+
+
+def env(**values):
+    base = {
+        "ORCH_WORKSPACE": os.getcwd(),
+        "ORCH_INPUTS": os.getcwd(),
+        "ORCH_RUN_ID": "run-test-01",
+    }
+    base.update(values)
+    return mock.patch.dict(os.environ, base, clear=True)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_mock_is_the_default(self):
+        with env():
+            config = Config.from_env()
+        self.assertEqual(config.provider, "mock")
+        self.assertTrue(config.offline)
+        self.assertIsInstance(build_provider(config), MockProvider)
+
+    def test_lmstudio_settings(self):
+        with env(
+            ORCH_PROVIDER="lmstudio",
+            ORCH_MODEL_LEAD="qwen/qwen4-35b-a3b",
+            ORCH_BASE_URL="http://host.docker.internal:1234/v1",
+        ):
+            config = Config.from_env()
+        self.assertEqual(config.base_url, "http://host.docker.internal:1234/v1")
+        self.assertEqual(config.model_lead, "qwen/qwen4-35b-a3b")
+        self.assertEqual(config.model_worker, "qwen/qwen4-35b-a3b")
+        self.assertEqual(config.allowed_hosts, ("host.docker.internal",))
+        self.assertEqual(config.api_key, "")
+
+    def test_model_is_required_for_a_real_provider(self):
+        with env(ORCH_PROVIDER="lmstudio"), self.assertRaises(ConfigError) as ctx:
+            Config.from_env()
+        self.assertIn("ORCH_MODEL_LEAD", str(ctx.exception))
+
+    def test_openai_requires_a_key(self):
+        with env(ORCH_PROVIDER="openai", ORCH_MODEL_LEAD="gpt-4o-mini"), self.assertRaises(ConfigError):
+            Config.from_env()
+
+    def test_unknown_provider_is_refused(self):
+        with env(ORCH_PROVIDER="ollama"), self.assertRaises(ConfigError):
+            Config.from_env()
+
+    def test_bad_base_url_is_refused(self):
+        with env(ORCH_PROVIDER="lmstudio", ORCH_MODEL_LEAD="m", ORCH_BASE_URL="host.docker.internal:1234"):
+            with self.assertRaises(ConfigError):
+                Config.from_env()
+
+    def test_child_env_carries_the_model_settings_and_nothing_else(self):
+        with env(
+            ORCH_PROVIDER="lmstudio",
+            ORCH_MODEL_LEAD="m",
+            ORCH_BASE_URL="http://host.docker.internal:1234/v1",
+            ORCH_API_KEY="secret-key",
+            SECRET_THAT_MUST_NOT_LEAK="x",
+        ):
+            child = Config.from_env().child_env()
+        self.assertEqual(child["ORCH_MODEL_LEAD"], "m")
+        self.assertEqual(child["ORCH_API_KEY"], "secret-key")
+        self.assertNotIn("SECRET_THAT_MUST_NOT_LEAK", child)
+
+
+class ProviderAllowlistTests(unittest.TestCase):
+    def test_a_host_outside_the_allowlist_is_refused(self):
+        from orchestra.providers.openai_compatible import OpenAICompatibleProvider
+
+        with self.assertRaises(ProviderError):
+            OpenAICompatibleProvider(
+                base_url="http://example.com/v1", model_lead="m", allowed_hosts=("host.docker.internal",)
+            )
+
+    def test_the_configured_host_is_accepted(self):
+        from orchestra.providers.openai_compatible import OpenAICompatibleProvider
+
+        provider = OpenAICompatibleProvider(
+            base_url="http://host.docker.internal:1234/v1",
+            model_lead="m",
+            allowed_hosts=("host.docker.internal",),
+        )
+        self.assertEqual(provider.host, "host.docker.internal")
+
+
+if __name__ == "__main__":
+    unittest.main()

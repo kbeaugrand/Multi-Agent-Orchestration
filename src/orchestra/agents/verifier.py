@@ -16,6 +16,7 @@ from typing import Any
 from ..config import Config
 from ..contracts import TaskContract
 from ..demo import audit
+from ..jsonio import JSONExtractionError, extract_json
 from ..providers import build_provider
 from ..sandbox import Sandbox
 
@@ -69,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     contract_path = config.workspace / args.contract
     contract = TaskContract.from_dict(json.loads(contract_path.read_text(encoding="utf-8")))
     sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
-    provider = build_provider(config.provider)
+    provider = build_provider(config)
 
     verdict: dict[str, Any] = {
         "task_id": contract.id,
@@ -94,17 +95,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     deterministic = deterministic_check(contract, deliverable_text, sandbox)
+    user = json.dumps(
+        {
+            "unit": contract.to_dict(),
+            "deliverable": deliverable_text[:20_000],
+            "deterministic_checks": deterministic,
+        },
+        indent=2,
+    )
     completion = provider.complete(
         tag="verify",
         system=PROMPT_PATH.read_text(encoding="utf-8"),
-        user=json.dumps(
-            {
-                "unit": contract.to_dict(),
-                "deliverable": deliverable_text[:20_000],
-                "deterministic_checks": deterministic,
-            },
-            indent=2,
-        ),
+        user=user,
         metadata={
             "acceptance": list(contract.acceptance),
             "deterministic_passed": deterministic["passed"],
@@ -112,8 +114,10 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
     try:
-        judgement = json.loads(completion.text)
-    except json.JSONDecodeError:
+        judgement = extract_json(completion.text)
+        if not isinstance(judgement, dict):
+            raise JSONExtractionError("verdict is not a JSON object")
+    except JSONExtractionError:
         judgement = {"verdict": "REVISE", "criteria": [], "defects": [{"severity": "major", "detail": "verifier returned invalid JSON", "fix": "re-run the verifier"}]}
 
     # A deliverable is accepted only if the deterministic checks and the reviewer agree.
@@ -128,6 +132,15 @@ def main(argv: list[str] | None = None) -> int:
             "deterministic": deterministic,
             "tokens_in": completion.tokens_in,
             "tokens_out": completion.tokens_out,
+            "exchange": {
+                "actor": f"verifier:{contract.id}",
+                "kind": "verify",
+                "model": completion.model,
+                "prompt": user,
+                "response": completion.text,
+                "tokens_in": completion.tokens_in,
+                "tokens_out": completion.tokens_out,
+            },
         }
     )
     sandbox.write_text(args.verdict, json.dumps(verdict, indent=2) + "\n")

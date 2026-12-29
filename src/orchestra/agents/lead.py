@@ -13,12 +13,13 @@ import os
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
+from ..catalog import open_catalog
 from ..config import Config
 from ..contracts import ContractError, TaskContract, parse_plan, validate_plan
 from ..observability import EventLog, render_report
@@ -26,7 +27,7 @@ from ..providers import build_provider
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, REVISE, Registry, summarise
 from ..sandbox import Sandbox
 from ..skills.store import SkillStore
-from . import skill_writer
+from . import definitions, skill_writer
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "lead.md"
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -45,7 +46,7 @@ class Lead:
         self.task = task
         self.sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
         self.artifacts = ArtifactStore(self.sandbox)
-        self.provider = build_provider(config.provider)
+        self.provider = build_provider(config)
         self.budget = Budget(
             token_limit=config.token_budget,
             wallclock_limit_s=config.wallclock_budget_s,
@@ -55,7 +56,9 @@ class Lead:
         self.log = EventLog(self.config.workspace / self.run_dir / "events.jsonl", level=config.log_level)
         self.registry = Registry(self.config.workspace / self.run_dir / "registry.sqlite", config.run_id)
         self.skill_store = SkillStore(config.workspace / "skills")
+        self.catalog = open_catalog(config.workspace)
         self.waves: list[Wave] = []
+        self.reused_skill: dict[str, Any] | None = None
 
     # -- planning -----------------------------------------------------------
     def _modules(self) -> list[str]:
@@ -70,28 +73,51 @@ class Lead:
             f"Maximum units: {self.config.max_units}\n"
             f"Team size: up to {self.config.max_workers} units run in parallel per wave.\n"
         )
+        system = PROMPT_PATH.read_text(encoding="utf-8")
         completion = self.provider.complete(
             tag="plan",
-            system=PROMPT_PATH.read_text(encoding="utf-8"),
+            system=system,
             user=user,
             model=self.config.model_lead,
             metadata={"modules": modules, "run_prefix": self.run_dir},
         )
         self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+        self.catalog.append(
+            session_id=self.config.run_id,
+            actor="lead",
+            kind="plan",
+            model=completion.model,
+            prompt=system + "\n\n---\n\n" + user,
+            response=completion.text,
+            tokens_in=completion.tokens_in,
+            tokens_out=completion.tokens_out,
+        )
 
         try:
             plan = validate_plan(parse_plan(completion.text), self.config.max_units)
         except ContractError as first_error:
             # One repair round: show the rejection and ask for a corrected plan.
             self.log.emit("warn", "plan rejected, asking for a repair", error=str(first_error))
+            repair_user = user + f"\n\nYour previous plan was rejected: {first_error}\nReturn a corrected plan."
             repair = self.provider.complete(
                 tag="plan",
-                system=PROMPT_PATH.read_text(encoding="utf-8"),
-                user=user + f"\n\nYour previous plan was rejected: {first_error}\nReturn a corrected plan.",
+                system=system,
+                user=repair_user,
                 model=self.config.model_lead,
                 metadata={"modules": modules, "run_prefix": self.run_dir},
             )
             self.budget.charge_tokens(repair.tokens_in, repair.tokens_out)
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="plan_repair",
+                model=repair.model,
+                prompt=system + "\n\n---\n\n" + repair_user,
+                response=repair.text,
+                tokens_in=repair.tokens_in,
+                tokens_out=repair.tokens_out,
+                data={"rejected_because": str(first_error)},
+            )
             plan = validate_plan(parse_plan(repair.text), self.config.max_units)
         return plan
 
@@ -158,8 +184,67 @@ class Lead:
         self.sandbox.write_text(relative, json.dumps(payload, indent=2) + "\n")
         return relative
 
+    # -- session bookkeeping ------------------------------------------------
+    def _open_session(self) -> None:
+        """Open the session in the catalog and register the agent definitions."""
+        self.catalog.append(
+            session_id=self.config.run_id,
+            actor="orchestrator",
+            kind="session_started",
+            data={
+                "task": self.task,
+                "provider": self.config.provider,
+                "model_lead": self.config.model_lead,
+                "model_worker": self.config.model_worker,
+                "max_workers": self.config.max_workers,
+                "max_attempts": self.config.max_attempts,
+            },
+        )
+        self.agents = definitions.register(self.catalog, self.config, self.config.run_id)
+        self.log.emit("session", "session opened in the catalog", session=self.config.run_id)
+
+    def _attach_skill(self, plan: list[TaskContract]) -> list[TaskContract]:
+        """Reuse the newest validated skill for this kind of task, if the catalog has one."""
+        skill = self.catalog.usable_skill("audit")
+        if not skill:
+            return plan
+        self.reused_skill = skill
+        self.catalog.append(
+            session_id=self.config.run_id,
+            actor="orchestrator",
+            kind="skill_reused",
+            data={
+                "name": skill["name"],
+                "version": skill["version"],
+                "path": skill["path"],
+                "digest": skill["digest"],
+            },
+        )
+        self.log.emit("session", f"reusing skill {skill['name']} v{skill['version']}")
+        return [
+            replace(contract, payload={**contract.payload, "skill_path": skill["path"]})
+            if contract.kind == "audit"
+            else contract
+            for contract in plan
+        ]
+
+    def _record_exchanges(self, exchanges: list[dict[str, Any]]) -> None:
+        for exchange in exchanges:
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor=str(exchange.get("actor", "unknown")),
+                kind=str(exchange.get("kind", "note")),
+                model=str(exchange.get("model", "")),
+                prompt=str(exchange.get("prompt", "")),
+                response=str(exchange.get("response", "")),
+                tokens_in=int(exchange.get("tokens_in", 0) or 0),
+                tokens_out=int(exchange.get("tokens_out", 0) or 0),
+            )
+
     def execute(self) -> dict[str, Any]:
+        self._open_session()
         plan = self.plan()
+        plan = self._attach_skill(plan)
         plan_markdown = "# Plan\n\n" + "\n\n".join(contract.to_markdown() for contract in plan)
         self.artifacts.put(f"{self.run_dir}/plan.md", plan_markdown, producer="lead")
         for contract in plan:
@@ -224,6 +309,7 @@ class Lead:
                 if payload is None:
                     continue
                 self.budget.charge_tokens(int(payload.get("tokens_in", 0)), int(payload.get("tokens_out", 0)))
+                self._record_exchanges(list(payload.get("exchanges") or []))
                 if payload.get("status") != "ok":
                     self.registry.finish(task.id, FAILED, error=str(payload.get("error", "worker failed")))
                     self.log.emit("error", f"{task.id}: worker failed", error=payload.get("error"))
@@ -254,6 +340,7 @@ class Lead:
                 verdict_payload = verdict_results.get(task.id, {})
                 self.budget.charge_tokens(int(verdict_payload.get("tokens_in", 0)), int(verdict_payload.get("tokens_out", 0)))
                 self.budget.usage.units_verified += 1
+                self._record_exchanges([verdict_payload["exchange"]] if verdict_payload.get("exchange") else [])
                 verdict = verdict_payload.get("verdict", "REVISE")
                 self.registry.record_verdict(task.id, task.attempts, verdict, verdict_payload)
                 if verdict == "ACCEPT":
@@ -328,8 +415,36 @@ class Lead:
                     cases_dir=self.config.inputs / "evals" / "cases",
                     modules=list(modules),
                     defects=list(dict.fromkeys(defects)),
+                    provider=self.provider,
                 )
                 self.budget.charge_tokens(skill.get("tokens_in", 0), skill.get("tokens_out", 0))
+                if skill.get("exchange"):
+                    self._record_exchanges([skill["exchange"]])
+                known = {row["digest"]: row for row in self.catalog.skills() if row["name"] == skill["name"]}
+                same = known.get(skill.get("digest", ""))
+                if same:
+                    # Same text as an existing version: confirm it rather than mint v2.
+                    self.catalog.append(
+                        session_id=self.config.run_id,
+                        actor="skill-writer",
+                        kind="skill_confirmed",
+                        data={"name": skill["name"], "version": same["version"], "digest": same["digest"]},
+                    )
+                else:
+                    self.catalog.append(
+                        session_id=self.config.run_id,
+                        actor="skill-writer",
+                        kind="skill_registered",
+                        data={
+                            "name": skill["name"],
+                            "version": self.catalog.next_skill_version(skill["name"]),
+                            "task_kind": skill.get("task_kind", "audit"),
+                            "description": skill.get("description", ""),
+                            "path": skill["path"],
+                            "digest": skill.get("digest", ""),
+                            "gate": skill["gate"],
+                        },
+                    )
                 self.log.emit("skill", f"skill {skill['name']}: {skill['gate']}", path=skill["path"])
             except Exception as exc:  # a failed skill must not fail the run
                 skill = {"name": "repository-static-audit", "gate": "error", "reason": f"{type(exc).__name__}: {exc}"}
@@ -370,7 +485,22 @@ class Lead:
             "summary": summarise(counts),
         }
         self.sandbox.write_text(f"{self.run_dir}/manifest.json", json.dumps(manifest, indent=2) + "\n")
-        self.log.emit("done", f"run {status}: {summarise(counts)}")
+        self.catalog.append(
+            session_id=self.config.run_id,
+            actor="orchestrator",
+            kind="session_finished",
+            data={
+                "status": status,
+                "units_total": len(plan),
+                "units_accepted": counts.get(ACCEPTED, 0),
+                "attempts": sum(task.attempts for task in tasks),
+                "tokens": self.budget.usage.tokens,
+                "produced_skill": (skill or {}).get("name"),
+                "reused_skill": (self.reused_skill or {}).get("name"),
+            },
+        )
+        chain = self.catalog.verify()
+        self.log.emit("done", f"run {status}: {summarise(counts)}", chain_rows=chain.rows, chain_intact=chain.intact)
 
         return {
             "run_id": self.config.run_id,
@@ -379,4 +509,5 @@ class Lead:
             "metrics": metrics,
             "skill": skill,
             "report": f"{self.run_dir}/report.md",
+            "catalog": chain.as_dict(),
         }

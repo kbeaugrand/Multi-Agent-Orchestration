@@ -48,6 +48,35 @@ did not grant raises `ToolDenied` before the tool runs; naming a tool that does 
 exist in the closed list is rejected at contract validation, before the process
 starts. There is no shell tool in the list at all.
 
+## Opening exactly one route
+
+The default service has no network. Running against a model on the host requires one
+route out, so the `llm` profile changes one thing and keeps everything else:
+
+| Kept | Changed |
+| --- | --- |
+| Read-only root filesystem | `network_mode: none` becomes one bridge network |
+| One writable volume | That network is declared `internal: true`: no route off the host |
+| Read-only inputs | `host.docker.internal` resolves to the host gateway |
+| No capabilities, non-root, limits | The client refuses any host outside `ORCH_ALLOWED_HOSTS` |
+
+What that honestly means: the container can reach your model server, and it is not
+supposed to reach anything else. Whether it can is a property of your Docker version
+and firewall - `internal: true` removes the default route but the host gateway is
+reachable by design. So the claim is tested instead of asserted:
+
+```sh
+docker compose --profile llm run --rm orchestra-llm netcheck
+```
+
+It probes the model endpoint (must be reachable) and three external endpoints (must
+be refused) and exits non-zero if the answer contradicts this page. If your setup
+lets an external endpoint through, the output says so and you can decide: restrict
+the host firewall, or accept that the model route also carries general egress.
+
+The sandbox (`sandbox.py`) is unchanged in both services, and so is everything a
+worker is allowed to do.
+
 ## Threat model
 
 In scope:
@@ -64,6 +93,9 @@ Out of scope, and stated plainly:
   Python source, and the deterministic scanner parses them as data. A real corpus of
   prose would need an explicit input-sanitisation policy; this repo does not claim
   one.
+- **A hostile model endpoint.** With `lmstudio` or `openai` the model is a trust
+  boundary: its answers are parsed, validated against the contract, and verified
+  deterministically, but a compromised endpoint still sees your prompts.
 - **Kernel or container-runtime escapes.** The isolation here is Docker's. If the
   runtime is compromised, so is everything above it.
 - **Multi-tenant isolation.** One run, one workspace. Two runs on the same volume
@@ -74,8 +106,9 @@ Out of scope, and stated plainly:
 
 ## Switching to a real provider
 
-`ORCH_PROVIDER=openai` removes the offline guarantee: the container needs egress.
-That is a deliberate trade-off and it must be made explicitly - replace
-`network_mode: none` with a network that reaches your model endpoint only, keep the
-read-only root filesystem, and expect every unit to cost tokens. The mock provider
-exists so that the isolation claims above can be tested with no network at all.
+`ORCH_PROVIDER=openai` or `lmstudio` removes the offline guarantee: the container
+needs one route to the model. That is a deliberate trade-off and it must be made
+explicitly - use the `llm` profile rather than deleting `network_mode: none` from the
+default service, keep the read-only root filesystem, and expect every unit to cost
+tokens. The mock provider exists so that the isolation claims above can be tested
+with no network at all.

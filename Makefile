@@ -8,7 +8,7 @@ INPUTS ?= $(CURDIR)/data
 
 ENV := ORCH_WORKSPACE=$(WORKSPACE) ORCH_INPUTS=$(INPUTS) ORCH_PROVIDER=mock
 
-.PHONY: help demo test lint typecheck isolation clean docker-build docker-demo docker-check
+.PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-demo docker-check docker-llm docker-netcheck docker-export
 
 help:
 	@echo "make demo          run the demo locally (no Docker, no network)"
@@ -16,9 +16,14 @@ help:
 	@echo "make lint          ruff"
 	@echo "make typecheck     mypy"
 	@echo "make isolation     assert the sandbox guarantees on the host"
+	@echo "make catalog       summarise sessions, agents, skills and the chain"
+	@echo "make serve         serve the read-only console on http://127.0.0.1:8080"
+	@echo "make export        write the console as static HTML (works in the container)"
 	@echo "make docker-build  build the hardened image"
 	@echo "make docker-demo   run the demo inside the container"
 	@echo "make docker-check  prove the container isolation from inside"
+	@echo "make docker-llm    run the demo against the model in .env (LM Studio)"
+	@echo "make docker-netcheck  show what the container can actually reach"
 	@echo "make clean         remove run artifacts and caches"
 
 demo:
@@ -36,6 +41,18 @@ typecheck:
 isolation:
 	$(ENV) $(PYTHON) -m orchestra isolation-check
 
+netcheck:
+	$(ENV) $(PYTHON) -m orchestra netcheck
+
+catalog:
+	$(ENV) $(PYTHON) -m orchestra catalog
+
+serve:
+	$(ENV) $(PYTHON) -m orchestra serve --port 8080
+
+export:
+	$(ENV) $(PYTHON) -m orchestra export --out $(WORKSPACE)/console
+
 # The container runs as your uid so it can write to the bind-mounted workspace.
 DOCKER_ENV := ORCH_UID=$$(id -u) ORCH_GID=$$(id -g)
 
@@ -47,6 +64,17 @@ docker-demo:
 
 docker-check:
 	$(DOCKER_ENV) docker compose run --rm orchestra isolation-check --container
+
+# Real model on the host (LM Studio). Reads .env; see .env.example.
+docker-llm:
+	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm run
+
+docker-netcheck:
+	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm netcheck
+
+# The container publishes no port by design: the console is exported as files.
+docker-export:
+	$(DOCKER_ENV) docker compose run --rm orchestra export --out /workspace/console
 
 clean:
 	rm -rf workspace/runs workspace/skills .ruff_cache .mypy_cache

@@ -1,6 +1,8 @@
 # Run artifacts: every run writes here, none of it belongs in git.
 workspace/runs/
 workspace/skills/
+workspace/console/
+workspace/catalog.sqlite*
 !workspace/.gitkeep
 
 # Python
@@ -11,6 +13,9 @@ build/
 dist/
 .venv/
 venv/
+
+# Local configuration (never commit a key)
+.env
 
 # Tooling
 .pytest_cache/

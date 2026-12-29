@@ -123,6 +123,127 @@ def _cmd_isolation(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _cmd_catalog(args: argparse.Namespace) -> int:
+    """Print the catalog summary: sessions, agents, skills and the chain head."""
+    from .catalog import export_json, open_catalog
+
+    config = Config.from_env()
+    path = config.workspace / "catalog.sqlite"
+    if not path.is_file():
+        print("no catalog yet: run the demo first")
+        return 0
+    catalog = open_catalog(config.workspace)
+    try:
+        chain = catalog.verify()
+        payload = {
+            "counts": catalog.counts(),
+            "chain": chain.as_dict(),
+            "sessions": catalog.sessions(),
+            "agents": catalog.agents(),
+            "skills": catalog.skills(),
+        }
+        if args.export:
+            export_json(catalog, Path(args.export))
+    finally:
+        catalog.close()
+
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0 if chain.intact else 1
+
+    counts = payload["counts"]
+    print(f"sessions {counts['sessions']}  agents {counts['agents']}  skills {counts['skills']}  exchanges {counts['exchanges']}")
+    print(f"chain {'intact' if chain.intact else 'BROKEN'} ({chain.rows} rows, head {chain.head[:16]})")
+    for session in payload["sessions"]:
+        print(
+            f"  {session['id']:<22} {session['status']:<10} "
+            f"{session['units_accepted']}/{session['units_total']} units  "
+            f"{session['tokens']} tokens"
+        )
+    if args.export:
+        print(f"exported to {args.export}")
+    return 0 if chain.intact else 1
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    """Serve the read-only console."""
+    from .web import serve
+
+    config = Config.from_env()
+    server = serve(config.workspace, args.host, args.port)
+    print(f"console on http://{args.host}:{server.server_port}  (Ctrl-C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("stopped")
+    finally:
+        server.server_close()
+    return 0
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    """Write the console as static HTML, for a container with no open port."""
+    from .web import Console
+
+    config = Config.from_env()
+    out = Path(args.out) if args.out else config.workspace / "console"
+    written = Console(config.workspace).export(out)
+    for path in written:
+        print(path)
+    return 0
+
+
+def _probe(host: str, port: int, timeout: float = 3.0) -> bool:
+    """True when a TCP connection to host:port succeeds."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _cmd_netcheck(args: argparse.Namespace) -> int:
+    """Show what the container can actually reach.
+
+    Two questions, in this order: is the model endpoint reachable, and is anything
+    else? Run it inside the container after changing the network configuration.
+    """
+    from urllib.parse import urlparse
+
+    config = Config.from_env()
+    ok = True
+
+    if config.offline:
+        print("SKIP  model endpoint: provider is 'mock', no network is needed")
+    else:
+        parsed = urlparse(config.base_url)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        reachable = _probe(host, port)
+        ok = _check(f"model endpoint {host}:{port} reachable", reachable, config.base_url) and ok
+
+    for label, host, port in (
+        ("1.1.1.1:443", "1.1.1.1", 443),
+        ("api.github.com:443", "api.github.com", 443),
+        ("8.8.8.8:53", "8.8.8.8", 53),
+    ):
+        reachable = _probe(host, port)
+        ok = _check(f"no egress to {label}", not reachable, "connection refused" if not reachable else "connection succeeded") and ok
+
+    in_container = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+    if not in_container:
+        print(
+            "\nnote: not inside a container, so egress is expected here. This check is "
+            "meaningful from inside the runtime: `make docker-netcheck`."
+        )
+    else:
+        print(
+            "\nA model endpoint that is reachable while the three others are not means the "
+            "container can talk to your model and to nothing else."
+        )
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="orchestra", description="Multi-agent orchestration demo")
     parser.add_argument("--version", action="version", version=f"orchestra {__version__}")
@@ -138,6 +259,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     skills = sub.add_parser("skills", help="list generated skills and rejected candidates")
     skills.set_defaults(func=_cmd_skills)
+
+    catalog = sub.add_parser("catalog", help="summarise the agent/skill/session catalog")
+    catalog.add_argument("--json", action="store_true", help="print the full catalog as JSON")
+    catalog.add_argument("--export", default="", help="also write the whole catalog to this JSON file")
+    catalog.set_defaults(func=_cmd_catalog)
+
+    serve = sub.add_parser("serve", help="serve the read-only console")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8080)
+    serve.set_defaults(func=_cmd_serve)
+
+    export = sub.add_parser("export", help="write the console as static HTML")
+    export.add_argument("--out", default="", help="output directory (default: <workspace>/console)")
+    export.set_defaults(func=_cmd_export)
+
+    netcheck = sub.add_parser("netcheck", help="probe what the container can reach (model endpoint, egress)")
+    netcheck.set_defaults(func=_cmd_netcheck)
 
     isolation = sub.add_parser("isolation-check", help="assert the sandbox and container guarantees")
     isolation.add_argument("--container", action="store_true", help="require container-only checks to pass")

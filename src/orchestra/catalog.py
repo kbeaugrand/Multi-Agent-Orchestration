@@ -1,0 +1,492 @@
+"""The catalog: a persistent, append-only record of agents, skills and sessions.
+
+Three things live here, and only one of them is authoritative:
+
+* ``exchanges`` - an append-only, hash-chained log. Every prompt, every response,
+  every session boundary and every registration is a row. Each row stores the hash
+  of the previous row, so the log is tamper-**evident**: change a row and the chain
+  no longer recomputes.
+* ``sessions``, ``agents``, ``skills`` - projections rebuilt from the log. They are
+  a convenience for queries and for the console; delete them and ``rebuild()``
+  restores them from the chain.
+
+What "immutable" means here, precisely: the SQLite triggers below refuse UPDATE and
+DELETE on ``exchanges``, and only the orchestrator process ever holds a write
+connection (workers and verifiers run in their own processes and return their
+exchanges to the lead, which appends them). What it does not mean: a process with
+write access to the workspace file could rewrite the whole log and recompute the
+chain, and nothing here would notice. That needs an external anchor - a signed head
+hash published somewhere the agents cannot write. ``verify()`` returns the head hash
+so it can be anchored that way.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+GENESIS = "0" * 64
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+
+CREATE TABLE IF NOT EXISTS exchanges (
+    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  TEXT NOT NULL,
+    ts          TEXT NOT NULL,
+    actor       TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    model       TEXT NOT NULL DEFAULT '',
+    prompt      TEXT NOT NULL DEFAULT '',
+    response    TEXT NOT NULL DEFAULT '',
+    data        TEXT NOT NULL DEFAULT '{}',
+    tokens_in   INTEGER NOT NULL DEFAULT 0,
+    tokens_out  INTEGER NOT NULL DEFAULT 0,
+    prev_hash   TEXT NOT NULL,
+    hash        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS exchanges_session ON exchanges(session_id, seq);
+
+-- Append-only, enforced by the database rather than by convention.
+CREATE TRIGGER IF NOT EXISTS exchanges_no_update
+BEFORE UPDATE ON exchanges
+BEGIN
+    SELECT RAISE(ABORT, 'exchanges is append-only: UPDATE is refused');
+END;
+
+CREATE TRIGGER IF NOT EXISTS exchanges_no_delete
+BEFORE DELETE ON exchanges
+BEGIN
+    SELECT RAISE(ABORT, 'exchanges is append-only: DELETE is refused');
+END;
+
+-- Projections. Never authoritative: rebuilt from exchanges.
+CREATE TABLE IF NOT EXISTS sessions (
+    id             TEXT PRIMARY KEY,
+    task           TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    provider       TEXT NOT NULL DEFAULT '',
+    model_lead     TEXT NOT NULL DEFAULT '',
+    model_worker   TEXT NOT NULL DEFAULT '',
+    started_at     TEXT NOT NULL,
+    ended_at       TEXT,
+    units_total    INTEGER NOT NULL DEFAULT 0,
+    units_accepted INTEGER NOT NULL DEFAULT 0,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    tokens         INTEGER NOT NULL DEFAULT 0,
+    reused_skill   TEXT,
+    produced_skill TEXT
+);
+
+CREATE TABLE IF NOT EXISTS agents (
+    role         TEXT NOT NULL,
+    version      INTEGER NOT NULL,
+    prompt_path  TEXT NOT NULL,
+    prompt_sha   TEXT NOT NULL,
+    model        TEXT NOT NULL DEFAULT '',
+    tools        TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL,
+    PRIMARY KEY (role, version)
+);
+
+CREATE TABLE IF NOT EXISTS skills (
+    name        TEXT NOT NULL,
+    version     INTEGER NOT NULL,
+    task_kind   TEXT NOT NULL DEFAULT 'generic',
+    description TEXT NOT NULL DEFAULT '',
+    path        TEXT NOT NULL,
+    digest      TEXT NOT NULL,
+    gate        TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (name, version)
+);
+"""
+
+
+class CatalogError(RuntimeError):
+    """Raised when the catalog cannot be used."""
+
+
+@dataclass(frozen=True)
+class Exchange:
+    seq: int
+    session_id: str
+    ts: str
+    actor: str
+    kind: str
+    model: str
+    prompt: str
+    response: str
+    data: dict[str, Any]
+    tokens_in: int
+    tokens_out: int
+    prev_hash: str
+    hash: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "seq": self.seq,
+            "session_id": self.session_id,
+            "ts": self.ts,
+            "actor": self.actor,
+            "kind": self.kind,
+            "model": self.model,
+            "prompt": self.prompt,
+            "response": self.response,
+            "data": self.data,
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "prev_hash": self.prev_hash,
+            "hash": self.hash,
+        }
+
+
+@dataclass(frozen=True)
+class ChainStatus:
+    rows: int
+    head: str
+    intact: bool
+    broken_at: int | None = None
+    reason: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "rows": self.rows,
+            "head": self.head,
+            "intact": self.intact,
+            "broken_at": self.broken_at,
+            "reason": self.reason,
+        }
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _canonical(row: Mapping[str, Any]) -> str:
+    return json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _row_hash(prev_hash: str, row: Mapping[str, Any]) -> str:
+    material = {
+        "session_id": row["session_id"],
+        "ts": row["ts"],
+        "actor": row["actor"],
+        "kind": row["kind"],
+        "model": row["model"],
+        "prompt": row["prompt"],
+        "response": row["response"],
+        "data": row["data"],
+        "tokens_in": row["tokens_in"],
+        "tokens_out": row["tokens_out"],
+    }
+    return hashlib.sha256((prev_hash + "|" + _canonical(material)).encode("utf-8")).hexdigest()
+
+
+class Catalog:
+    """Append-only session/agent/skill registry."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.executescript(SCHEMA)
+
+    # -- lifecycle ----------------------------------------------------------
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "Catalog":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    # -- append -------------------------------------------------------------
+    def append(
+        self,
+        *,
+        session_id: str,
+        actor: str,
+        kind: str,
+        model: str = "",
+        prompt: str = "",
+        response: str = "",
+        data: Mapping[str, Any] | None = None,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+    ) -> Exchange:
+        """Append one row and keep the projections in step."""
+        payload = dict(data or {})
+        row = {
+            "session_id": session_id,
+            "ts": _now(),
+            "actor": actor,
+            "kind": kind,
+            "model": model,
+            "prompt": prompt,
+            "response": response,
+            "data": payload,
+            "tokens_in": int(tokens_in),
+            "tokens_out": int(tokens_out),
+        }
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            head = self._conn.execute("SELECT hash FROM exchanges ORDER BY seq DESC LIMIT 1").fetchone()
+            prev_hash = head["hash"] if head else GENESIS
+            row_hash = _row_hash(prev_hash, row)
+            cursor = self._conn.execute(
+                "INSERT INTO exchanges (session_id, ts, actor, kind, model, prompt, response, data,"
+                " tokens_in, tokens_out, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    row["session_id"],
+                    row["ts"],
+                    row["actor"],
+                    row["kind"],
+                    row["model"],
+                    row["prompt"],
+                    row["response"],
+                    _canonical(payload),
+                    row["tokens_in"],
+                    row["tokens_out"],
+                    prev_hash,
+                    row_hash,
+                ),
+            )
+            seq = int(cursor.lastrowid or 0)
+            self._apply(session_id, actor, kind, payload, row)
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+        return Exchange(seq=seq, prev_hash=prev_hash, hash=row_hash, **row)
+
+    # -- projections --------------------------------------------------------
+    def _apply(self, session_id: str, actor: str, kind: str, data: Mapping[str, Any], row: Mapping[str, Any]) -> None:
+        if kind == "session_started":
+            self._conn.execute(
+                "INSERT OR REPLACE INTO sessions (id, task, status, provider, model_lead, model_worker, started_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (
+                    session_id,
+                    str(data.get("task", "")),
+                    "running",
+                    str(data.get("provider", "")),
+                    str(data.get("model_lead", "")),
+                    str(data.get("model_worker", "")),
+                    row["ts"],
+                ),
+            )
+        elif kind == "session_finished":
+            self._conn.execute(
+                "UPDATE sessions SET status=?, ended_at=?, units_total=?, units_accepted=?, attempts=?,"
+                " tokens=?, produced_skill=? WHERE id=?",
+                (
+                    str(data.get("status", "")),
+                    row["ts"],
+                    int(data.get("units_total", 0)),
+                    int(data.get("units_accepted", 0)),
+                    int(data.get("attempts", 0)),
+                    int(data.get("tokens", 0)),
+                    data.get("produced_skill"),
+                    session_id,
+                ),
+            )
+        elif kind == "skill_reused":
+            self._conn.execute(
+                "UPDATE sessions SET reused_skill=? WHERE id=?",
+                (str(data.get("name", "")), session_id),
+            )
+        elif kind == "agent_registered":
+            self._conn.execute(
+                "INSERT OR IGNORE INTO agents (role, version, prompt_path, prompt_sha, model, tools, created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (
+                    str(data.get("role", "")),
+                    int(data.get("version", 1)),
+                    str(data.get("prompt_path", "")),
+                    str(data.get("prompt_sha", "")),
+                    str(data.get("model", "")),
+                    json.dumps(data.get("tools", [])),
+                    row["ts"],
+                ),
+            )
+        elif kind == "skill_registered":
+            self._conn.execute(
+                "INSERT OR IGNORE INTO skills (name, version, task_kind, description, path, digest, gate,"
+                " session_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    str(data.get("name", "")),
+                    int(data.get("version", 1)),
+                    str(data.get("task_kind", "generic")),
+                    str(data.get("description", "")),
+                    str(data.get("path", "")),
+                    str(data.get("digest", "")),
+                    str(data.get("gate", "")),
+                    session_id,
+                    row["ts"],
+                ),
+            )
+
+    def rebuild(self) -> None:
+        """Recompute every projection from the log. The log is the truth."""
+        rows = self._conn.execute("SELECT * FROM exchanges ORDER BY seq").fetchall()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute("DELETE FROM sessions")
+            self._conn.execute("DELETE FROM agents")
+            self._conn.execute("DELETE FROM skills")
+            for raw in rows:
+                self._apply(
+                    raw["session_id"],
+                    raw["actor"],
+                    raw["kind"],
+                    json.loads(raw["data"]),
+                    {"ts": raw["ts"]},
+                )
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    # -- verification -------------------------------------------------------
+    def verify(self) -> ChainStatus:
+        """Recompute the chain and report the first row that does not match."""
+        prev = GENESIS
+        count = 0
+        for raw in self._conn.execute("SELECT * FROM exchanges ORDER BY seq").fetchall():
+            count += 1
+            row = {
+                "session_id": raw["session_id"],
+                "ts": raw["ts"],
+                "actor": raw["actor"],
+                "kind": raw["kind"],
+                "model": raw["model"],
+                "prompt": raw["prompt"],
+                "response": raw["response"],
+                "data": json.loads(raw["data"]),
+                "tokens_in": raw["tokens_in"],
+                "tokens_out": raw["tokens_out"],
+            }
+            expected = _row_hash(prev, row)
+            if raw["prev_hash"] != prev:
+                return ChainStatus(count, raw["hash"], False, int(raw["seq"]), "prev_hash does not match the previous row")
+            if raw["hash"] != expected:
+                return ChainStatus(count, raw["hash"], False, int(raw["seq"]), "row content does not match its hash")
+            prev = raw["hash"]
+        return ChainStatus(count, prev, True)
+
+    def head(self) -> str:
+        row = self._conn.execute("SELECT hash FROM exchanges ORDER BY seq DESC LIMIT 1").fetchone()
+        return row["hash"] if row else GENESIS
+
+    # -- queries ------------------------------------------------------------
+    def sessions(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT * FROM sessions ORDER BY started_at DESC").fetchall()
+        return [dict(row) for row in rows]
+
+    def session(self, session_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def exchanges(self, session_id: str | None = None, limit: int | None = None) -> list[Exchange]:
+        if session_id is None:
+            rows = self._conn.execute("SELECT * FROM exchanges ORDER BY seq").fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM exchanges WHERE session_id=? ORDER BY seq", (session_id,)
+            ).fetchall()
+        items = [
+            Exchange(
+                seq=int(row["seq"]),
+                session_id=row["session_id"],
+                ts=row["ts"],
+                actor=row["actor"],
+                kind=row["kind"],
+                model=row["model"],
+                prompt=row["prompt"],
+                response=row["response"],
+                data=json.loads(row["data"]),
+                tokens_in=int(row["tokens_in"]),
+                tokens_out=int(row["tokens_out"]),
+                prev_hash=row["prev_hash"],
+                hash=row["hash"],
+            )
+            for row in rows
+        ]
+        return items[-limit:] if limit else items
+
+    def agents(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT * FROM agents ORDER BY role, version").fetchall()
+        return [{**dict(row), "tools": json.loads(row["tools"])} for row in rows]
+
+    def skills(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT * FROM skills ORDER BY name, version").fetchall()
+        return [dict(row) for row in rows]
+
+    def latest_agent(self, role: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM agents WHERE role=? ORDER BY version DESC LIMIT 1", (role,)
+        ).fetchone()
+        return {**dict(row), "tools": json.loads(row["tools"])} if row else None
+
+    def next_agent_version(self, role: str, prompt_sha: str) -> int:
+        """Same prompt keeps its version; a changed prompt gets the next one."""
+        rows = self._conn.execute(
+            "SELECT version, prompt_sha FROM agents WHERE role=? ORDER BY version DESC", (role,)
+        ).fetchall()
+        for row in rows:
+            if row["prompt_sha"] == prompt_sha:
+                return int(row["version"])
+        return (int(rows[0]["version"]) + 1) if rows else 1
+
+    def next_skill_version(self, name: str) -> int:
+        row = self._conn.execute("SELECT MAX(version) AS v FROM skills WHERE name=?", (name,)).fetchone()
+        return int(row["v"] or 0) + 1
+
+    def usable_skill(self, task_kind: str) -> dict[str, Any] | None:
+        """The newest validated skill for this kind of task, if any."""
+        row = self._conn.execute(
+            "SELECT * FROM skills WHERE task_kind=? AND gate='passed' ORDER BY version DESC LIMIT 1",
+            (task_kind,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def counts(self) -> dict[str, int]:
+        return {
+            "exchanges": self._conn.execute("SELECT COUNT(*) AS n FROM exchanges").fetchone()["n"],
+            "sessions": self._conn.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()["n"],
+            "agents": self._conn.execute("SELECT COUNT(*) AS n FROM agents").fetchone()["n"],
+            "skills": self._conn.execute("SELECT COUNT(*) AS n FROM skills").fetchone()["n"],
+        }
+
+
+def open_catalog(workspace: Path) -> Catalog:
+    return Catalog(Path(workspace) / "catalog.sqlite")
+
+
+def export_json(catalog: Catalog, destination: Path) -> None:
+    payload = {
+        "chain": catalog.verify().as_dict(),
+        "counts": catalog.counts(),
+        "sessions": catalog.sessions(),
+        "agents": catalog.agents(),
+        "skills": catalog.skills(),
+        "exchanges": [exchange.as_dict() for exchange in catalog.exchanges()],
+    }
+    destination.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def summarise_actors(exchanges: Iterable[Exchange]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for exchange in exchanges:
+        counts[exchange.actor] = counts.get(exchange.actor, 0) + 1
+    return counts

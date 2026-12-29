@@ -67,6 +67,42 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(metrics["units_accepted"], 7)
         self.assertGreaterEqual(metrics["waves_count"], 2)
 
+    def test_catalog_records_the_session_and_stays_intact(self):
+        from orchestra.catalog import open_catalog
+
+        self.assertEqual(main(["run"]), 0)
+        catalog = open_catalog(self.workspace)
+        try:
+            chain = catalog.verify()
+            counts = catalog.counts()
+            session = catalog.session("run-e2e-0001")
+            agents = {agent["role"] for agent in catalog.agents()}
+        finally:
+            catalog.close()
+        self.assertTrue(chain.intact)
+        self.assertGreaterEqual(chain.rows, 20)
+        self.assertEqual(counts["sessions"], 1)
+        self.assertEqual(agents, {"lead", "worker", "verifier", "skill-writer"})
+        self.assertEqual(session["status"], "accepted")
+        self.assertEqual(session["produced_skill"], "repository-static-audit")
+
+    def test_a_second_session_reuses_the_registered_skill(self):
+        from orchestra.catalog import open_catalog
+
+        self.assertEqual(main(["run"]), 0)
+        os.environ["ORCH_RUN_ID"] = "run-e2e-0002"
+        self.assertEqual(main(["run"]), 0)
+        catalog = open_catalog(self.workspace)
+        try:
+            second = catalog.session("run-e2e-0002")
+            versions = [skill["version"] for skill in catalog.skills()]
+        finally:
+            catalog.close()
+        self.assertEqual(second["reused_skill"], "repository-static-audit")
+        # Same text as v1 would be confirmed, not re-versioned; the injected fault is
+        # gone on the second run, so the gotchas differ and v2 is a real new text.
+        self.assertLessEqual(len(versions), 2)
+
     def test_report_command_prints_the_report(self):
         self.assertEqual(main(["run"]), 0)
         self.assertEqual(main(["report", "--run-id", "run-e2e-0001"]), 0)

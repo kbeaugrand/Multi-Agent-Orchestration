@@ -1,7 +1,10 @@
 """Runtime configuration, read from the environment only.
 
-Everything the orchestrator needs is explicit: no config files are read from disk,
-so the container has a single, auditable source of truth (its environment).
+Everything the orchestrator needs is explicit: no config file is read from disk, so
+the container has a single, auditable source of truth (its environment). Model
+connection details - endpoint, model, key, sampling - are ordinary environment
+variables, which is what lets the same image run against a hosted API or a model
+served by LM Studio on the host.
 """
 
 from __future__ import annotations
@@ -11,8 +14,19 @@ import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 _RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{5,40}$")
+
+#: Providers that speak the OpenAI chat-completions protocol.
+OPENAI_COMPATIBLE = {"openai", "lmstudio"}
+
+DEFAULT_BASE_URL = {
+    "openai": "https://api.openai.com/v1",
+    # LM Studio serves on the host; inside a container the host is reachable under
+    # this name (see compose.yaml, extra_hosts).
+    "lmstudio": "http://host.docker.internal:1234/v1",
+}
 
 
 class ConfigError(RuntimeError):
@@ -25,9 +39,22 @@ def _int(name: str, default: int, minimum: int = 0) -> int:
         return default
     try:
         value = int(raw)
-    except ValueError as exc:  # pragma: no cover - defensive
+    except ValueError as exc:
         raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
     if value < minimum:
+        raise ConfigError(f"{name} must be >= {minimum}, got {value}")
+    return value
+
+
+def _float(name: str, default: float, minimum: float | None = None) -> float:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
+    if minimum is not None and value < minimum:
         raise ConfigError(f"{name} must be >= {minimum}, got {value}")
     return value
 
@@ -37,6 +64,10 @@ def _str(name: str, default: str) -> str:
     return default if raw is None or raw == "" else raw
 
 
+def _host(url: str) -> str:
+    return (urlparse(url).hostname or "").lower()
+
+
 @dataclass(frozen=True)
 class Config:
     """Immutable run configuration."""
@@ -44,8 +75,14 @@ class Config:
     workspace: Path
     inputs: Path
     provider: str
+    base_url: str
+    api_key: str
     model_lead: str
     model_worker: str
+    temperature: float
+    max_tokens: int
+    http_timeout_s: float
+    allowed_hosts: tuple[str, ...]
     max_workers: int
     max_units: int
     max_attempts: int
@@ -61,13 +98,50 @@ class Config:
     def run_dir(self) -> Path:
         return self.workspace / "runs" / self.run_id
 
+    @property
+    def offline(self) -> bool:
+        return self.provider == "mock"
+
     @classmethod
     def from_env(cls) -> "Config":
         workspace = Path(_str("ORCH_WORKSPACE", "/workspace")).resolve()
         inputs = Path(_str("ORCH_INPUTS", "/data")).resolve()
+
         provider = _str("ORCH_PROVIDER", "mock").strip().lower()
-        if provider not in {"mock", "openai"}:
-            raise ConfigError(f"ORCH_PROVIDER must be 'mock' or 'openai', got {provider!r}")
+        if provider not in {"mock", *OPENAI_COMPATIBLE}:
+            raise ConfigError(
+                f"ORCH_PROVIDER must be one of mock, openai, lmstudio; got {provider!r}"
+            )
+
+        base_url = _str("ORCH_BASE_URL", DEFAULT_BASE_URL.get(provider, "")).strip()
+        api_key = _str("ORCH_API_KEY", "").strip()
+        model_lead = _str("ORCH_MODEL_LEAD", "mock-lead" if provider == "mock" else "").strip()
+        model_worker = _str("ORCH_MODEL_WORKER", "mock-worker" if provider == "mock" else "").strip()
+
+        if provider in OPENAI_COMPATIBLE and not model_worker:
+            model_worker = model_lead
+
+        if provider in OPENAI_COMPATIBLE:
+            if not base_url:
+                raise ConfigError("ORCH_BASE_URL is required for a non-mock provider")
+            if not model_lead or not model_worker:
+                raise ConfigError(
+                    "ORCH_MODEL_LEAD and ORCH_MODEL_WORKER are required for a non-mock provider "
+                    "(for LM Studio, the model id shown in the server tab, e.g. qwen/qwen4-35b-a3b)"
+                )
+            if provider == "openai" and not api_key:
+                raise ConfigError("ORCH_API_KEY is required when ORCH_PROVIDER=openai")
+            parsed = urlparse(base_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                raise ConfigError(f"ORCH_BASE_URL must be an http(s) URL, got {base_url!r}")
+
+        allowed = _str("ORCH_ALLOWED_HOSTS", "").strip()
+        if allowed:
+            allowed_hosts = tuple(h.strip().lower() for h in allowed.split(",") if h.strip())
+        elif base_url:
+            allowed_hosts = (_host(base_url),)
+        else:
+            allowed_hosts = ()
 
         run_id = _str("ORCH_RUN_ID", "").strip()
         if not run_id:
@@ -81,15 +155,21 @@ class Config:
             workspace=workspace,
             inputs=inputs,
             provider=provider,
-            model_lead=_str("ORCH_MODEL_LEAD", "mock-lead"),
-            model_worker=_str("ORCH_MODEL_WORKER", "mock-worker"),
+            base_url=base_url,
+            api_key=api_key,
+            model_lead=model_lead,
+            model_worker=model_worker,
+            temperature=_float("ORCH_LLM_TEMPERATURE", 0.0, minimum=0.0),
+            max_tokens=_int("ORCH_LLM_MAX_TOKENS", 4096, minimum=64),
+            http_timeout_s=_float("ORCH_HTTP_TIMEOUT_S", 180.0, minimum=1.0),
+            allowed_hosts=allowed_hosts,
             max_workers=_int("ORCH_MAX_WORKERS", 4, minimum=1),
             max_units=_int("ORCH_MAX_UNITS", 24, minimum=1),
             max_attempts=_int("ORCH_MAX_ATTEMPTS", 2, minimum=1),
             token_budget=_int("ORCH_TOKEN_BUDGET", 200_000, minimum=1_000),
             wallclock_budget_s=_int("ORCH_WALLCLOCK_BUDGET_S", 900, minimum=10),
             write_quota_mb=_int("ORCH_WRITE_QUOTA_MB", 64, minimum=1),
-            unit_timeout_s=_int("ORCH_UNIT_TIMEOUT_S", 180, minimum=5),
+            unit_timeout_s=_int("ORCH_UNIT_TIMEOUT_S", 300, minimum=5),
             run_id=run_id,
             inject_fault=_str("ORCH_DEMO_INJECT_FAULT", "1") not in {"0", "false", "no"},
             log_level=_str("ORCH_LOG_LEVEL", "info").lower(),
@@ -98,8 +178,9 @@ class Config:
     def child_env(self) -> dict[str, str]:
         """Environment handed to worker and verifier subprocesses.
 
-        A deliberately small allowlist: a child agent gets no API key unless the
-        provider needs one, and never inherits the whole parent environment.
+        A deliberately small allowlist: a child agent gets the model endpoint and
+        key only because it needs them, and never inherits the whole parent
+        environment.
         """
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -110,12 +191,16 @@ class Config:
             "ORCH_WORKSPACE": str(self.workspace),
             "ORCH_INPUTS": str(self.inputs),
             "ORCH_PROVIDER": self.provider,
+            "ORCH_BASE_URL": self.base_url,
+            "ORCH_MODEL_LEAD": self.model_lead,
             "ORCH_MODEL_WORKER": self.model_worker,
+            "ORCH_LLM_TEMPERATURE": str(self.temperature),
+            "ORCH_LLM_MAX_TOKENS": str(self.max_tokens),
+            "ORCH_HTTP_TIMEOUT_S": str(self.http_timeout_s),
+            "ORCH_ALLOWED_HOSTS": ",".join(self.allowed_hosts),
             "ORCH_WRITE_QUOTA_MB": str(self.write_quota_mb),
             "ORCH_DEMO_INJECT_FAULT": "1" if self.inject_fault else "0",
         }
-        if self.provider == "openai":
-            for key in ("ORCH_API_KEY", "ORCH_BASE_URL"):
-                if key in os.environ:
-                    env[key] = os.environ[key]
+        if self.api_key:
+            env["ORCH_API_KEY"] = self.api_key
         return env

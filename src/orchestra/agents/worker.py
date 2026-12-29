@@ -19,6 +19,7 @@ from ..artifacts import ArtifactStore
 from ..config import Config
 from ..contracts import KNOWN_TOOLS, TaskContract
 from ..demo import audit
+from ..jsonio import JSONExtractionError, extract_json
 from ..providers import build_provider
 from ..sandbox import Sandbox
 
@@ -32,13 +33,23 @@ class ToolDenied(PermissionError):
 class Toolbox:
     """Only the tools named in the contract exist for this worker."""
 
-    def __init__(self, allowed: tuple[str, ...], sandbox: Sandbox, provider: Any) -> None:
+    def __init__(
+        self,
+        allowed: tuple[str, ...],
+        sandbox: Sandbox,
+        provider: Any,
+        skill_scan: Callable[[str, str], list[dict[str, Any]]] | None = None,
+        unit_id: str = "",
+    ) -> None:
         self.allowed = frozenset(allowed)
         self.sandbox = sandbox
         self.provider = provider
+        self.skill_scan = skill_scan
+        self.unit_id = unit_id
         self.calls: list[str] = []
         self.tokens_in = 0
         self.tokens_out = 0
+        self.exchanges: list[dict[str, Any]] = []
         self._registry: dict[str, Callable[..., Any]] = {
             "inputs.list": self._inputs_list,
             "inputs.read": self._inputs_read,
@@ -75,19 +86,39 @@ class Toolbox:
         return relative
 
     def _audit_scan(self, source: str, filename: str) -> list[dict[str, Any]]:
+        if self.skill_scan is not None:
+            # A validated skill from the catalog is preferred over the built-in engine.
+            return self.skill_scan(source, filename)
         return [finding.as_dict() for finding in audit.scan_source(source, filename=filename)]
 
     def _audit_classify(self, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        user = json.dumps({"findings": findings}, indent=2)
         completion = self.provider.complete(
             tag="classify",
             system="Classify each static-analysis finding: severity, one-line rationale, one-line fix.",
-            user=json.dumps({"findings": findings}, indent=2),
+            user=user,
             metadata={"findings": findings},
         )
         self.tokens_in += completion.tokens_in
         self.tokens_out += completion.tokens_out
-        payload = json.loads(completion.text)
-        return payload.get("findings", [])
+        self.exchanges.append(
+            {
+                "actor": f"worker:{self.unit_id}",
+                "kind": "classify",
+                "model": completion.model,
+                "prompt": user,
+                "response": completion.text,
+                "tokens_in": completion.tokens_in,
+                "tokens_out": completion.tokens_out,
+            }
+        )
+        try:
+            payload = extract_json(completion.text)
+        except JSONExtractionError:
+            return []
+        if isinstance(payload, dict):
+            return payload.get("findings", [])
+        return payload if isinstance(payload, list) else []
 
 
 def _merge(findings: list[dict[str, Any]], classified: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -211,6 +242,29 @@ def run_synthesis_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbo
     return summary, {"totals": totals, "modules": sorted(collected)}
 
 
+def load_skill_scan(sandbox: Sandbox, skill_path: str) -> Callable[[str, str], list[dict[str, Any]]]:
+    """Load a validated skill's scanner, so the worker consumes the catalog."""
+    import importlib.util
+    import sys as _sys
+
+    script = sandbox.wpath(f"{skill_path.rstrip('/')}/scripts/scan.py")
+    if not script.is_file():
+        raise FileNotFoundError(f"skill has no scripts/scan.py: {skill_path}")
+    spec = importlib.util.spec_from_file_location(f"catalog_skill_{abs(hash(str(script)))}", script)
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError(f"cannot load {script}")
+    module = importlib.util.module_from_spec(spec)
+    previous = _sys.dont_write_bytecode
+    _sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        _sys.dont_write_bytecode = previous
+    return lambda source, filename: [
+        finding.as_dict() for finding in module.scan_source(source, filename=filename)
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Execute one task contract")
     parser.add_argument("--contract", required=True)
@@ -221,8 +275,15 @@ def main(argv: list[str] | None = None) -> int:
     contract_path = config.workspace / args.contract
     contract = TaskContract.from_dict(json.loads(contract_path.read_text(encoding="utf-8")))
     sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
-    provider = build_provider(config.provider)
-    toolbox = Toolbox(contract.allowed_tools, sandbox, provider)
+    provider = build_provider(config)
+    skill_scan = None
+    skill_path = str(contract.payload.get("skill_path") or "")
+    if skill_path:
+        try:
+            skill_scan = load_skill_scan(sandbox, skill_path)
+        except Exception:  # a broken skill must not fail the unit
+            skill_scan = None
+    toolbox = Toolbox(contract.allowed_tools, sandbox, provider, skill_scan=skill_scan, unit_id=contract.id)
 
     started = time.monotonic()
     result: dict[str, Any] = {"contract": contract.id, "status": "ok"}
@@ -244,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
                 "tokens_in": toolbox.tokens_in,
                 "tokens_out": toolbox.tokens_out,
                 "payload": payload,
+                "exchanges": toolbox.exchanges,
+                "skill_reused": skill_path or None,
             }
         )
     except Exception as exc:  # a worker failure is data, not a crash of the run

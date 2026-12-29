@@ -1,34 +1,46 @@
 """Model providers.
 
-Two implementations ship with the demo:
+Three names, two implementations:
 
-* ``mock``   - deterministic, offline, zero cost. It exercises the protocol, not
-               model quality: it is what makes the demo runnable in a network-less
-               container.
-* ``openai`` - any OpenAI-compatible ``/chat/completions`` endpoint, called with
-               the standard library only.
+* ``mock``      - deterministic, offline, zero cost. It exercises the protocol, not
+                  model quality: it is what makes the demo runnable in a container
+                  with no network at all.
+* ``lmstudio``  - a model served by LM Studio on the host, over the OpenAI-compatible
+                  ``/chat/completions`` route. No key needed.
+* ``openai``    - the same client pointed at any hosted OpenAI-compatible endpoint.
+
+Both real providers are configured entirely from the environment (see config.py),
+so the same image runs against a local model or a hosted one.
 """
 
 from __future__ import annotations
 
-import os
+from typing import TYPE_CHECKING
 
 from .base import Completion, Provider, ProviderError
 from .mock import MockProvider
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from ..config import Config
+
 __all__ = ["Completion", "Provider", "ProviderError", "MockProvider", "build_provider"]
 
 
-def build_provider(name: str) -> Provider:
-    name = (name or "mock").strip().lower()
+def build_provider(config: "Config") -> Provider:
+    name = (config.provider or "mock").strip().lower()
     if name == "mock":
         return MockProvider()
-    if name == "openai":
+    if name in {"openai", "lmstudio"}:
         from .openai_compatible import OpenAICompatibleProvider
 
         return OpenAICompatibleProvider(
-            base_url=os.environ.get("ORCH_BASE_URL", "https://api.openai.com/v1"),
-            api_key=os.environ.get("ORCH_API_KEY", ""),
-            timeout_s=float(os.environ.get("ORCH_HTTP_TIMEOUT_S", "90")),
+            base_url=config.base_url,
+            api_key=config.api_key,
+            model_lead=config.model_lead,
+            model_worker=config.model_worker,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            timeout_s=config.http_timeout_s,
+            allowed_hosts=config.allowed_hosts,
         )
     raise ProviderError(f"unknown provider: {name!r}")

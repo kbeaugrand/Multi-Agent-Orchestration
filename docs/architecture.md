@@ -33,10 +33,12 @@ produce files, the verifier judges files, and the skill writer packages what wor
 | --- | --- | --- | --- |
 | Lead | `agents/lead.py` | Decompose, validate contracts, run waves, enforce budgets, stop | Read a worker's reasoning or write a deliverable |
 | Registry | `registry.py` | Shared state: who is pending, running, accepted, failed | Hold content (it holds references and status) |
+| Catalog | `catalog.py` | Append-only log of every exchange, session, agent version and skill version | Let anyone rewrite or delete a row |
 | Worker | `agents/worker.py` | Execute exactly one contract in its own process | Choose its own scope, call a tool it was not granted |
 | Verifier | `agents/verifier.py` | Recompute the ground truth, then judge against criteria | Rewrite the deliverable or see the author's reasoning |
 | Skill writer | `agents/skill_writer.py` | Turn a finished run into a skill folder, then gate it | Publish a skill that regresses a held-out case |
 | Sandbox | `sandbox.py` | Resolve every path, refuse escapes, enforce the quota | Trust a path it was given |
+| Console | `web.py` | Read-only view of the catalog, served or exported | Write anything |
 
 ## One run, step by step
 
@@ -68,6 +70,15 @@ The units are separate OS processes, not threads and not functions:
   never inherits the lead's secrets;
 - a crash, a hang or a memory blow-up is contained: the lead kills the process at
   `ORCH_UNIT_TIMEOUT_S` and records it as a failed unit instead of dying with it.
+
+## Model providers
+
+One interface, three names: `mock` (deterministic, offline), `lmstudio` (a model on
+the host, no key) and `openai` (any hosted endpoint). All connection details are
+environment variables, and the client refuses any host outside `ORCH_ALLOWED_HOSTS`,
+so the only outbound route a container can have is the one it was configured with.
+`python -m orchestra netcheck` probes that route and three external endpoints, and
+reports which of them answer.
 
 ## Context discipline
 

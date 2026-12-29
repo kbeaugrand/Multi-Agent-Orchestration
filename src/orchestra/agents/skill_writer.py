@@ -7,13 +7,14 @@ the gate; otherwise it is moved to ``skills/_rejected`` with the reason.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 from pathlib import Path
 from typing import Any
 
 from ..demo import audit
-from ..providers import build_provider
+from ..providers import MockProvider
 from ..sandbox import Sandbox
 from ..skills.store import SkillStore
 from ..skills.validation import run_gate
@@ -58,12 +59,15 @@ def generate(
     cases_dir: Path,
     modules: list[str],
     defects: list[str],
+    provider: Any | None = None,
 ) -> dict[str, Any]:
-    provider = build_provider("mock")
+    provider = provider or MockProvider()
+    system = PROMPT_PATH.read_text(encoding="utf-8")
+    user = json.dumps({"modules": modules, "defects": defects}, indent=2)
     completion = provider.complete(
         tag="skill",
-        system=PROMPT_PATH.read_text(encoding="utf-8"),
-        user=json.dumps({"modules": modules, "defects": defects}, indent=2),
+        system=system,
+        user=user,
         metadata={"modules": modules, "defects": defects},
     )
     markdown = completion.text
@@ -90,8 +94,20 @@ def generate(
         "gate": "passed" if gate.passed else "rejected",
         "reason": gate.reason,
         "details": gate.as_dict(),
+        "description": meta["description"],
+        "digest": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
+        "task_kind": "audit",
         "tokens_in": completion.tokens_in,
         "tokens_out": completion.tokens_out,
+        "exchange": {
+            "actor": "skill-writer",
+            "kind": "skill",
+            "model": completion.model,
+            "prompt": user,
+            "response": completion.text,
+            "tokens_in": completion.tokens_in,
+            "tokens_out": completion.tokens_out,
+        },
     }
     if not gate.passed:
         rejected = store.move_to_rejected(name, gate.reason)
