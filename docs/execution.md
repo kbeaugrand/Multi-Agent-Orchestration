@@ -42,8 +42,13 @@ trade, and `docs/security-model.md` says so.
 
 Without root (on a bare host, or on Docker Desktop for macOS where the bind mount's
 ownership is virtualised), the child keeps our uid and the barrier is absent.
-`orchestra isolation-check --container` runs the attack for real and reports what it
-finds, instead of assuming.
+`orchestra isolation-check --container` runs the check against a disposable
+catalog and registry on the workspace mount. The temporary directory mirrors the
+workspace permission bits so a world-writable mount is not hidden by a private
+temporary directory. A failed check does not replace the live catalog or its anchor. A private mount (mode `0700`) is reported as `SKIP`, not `PASS`: the
+check's directory belongs to the orchestrator's uid, so the agent uid reaches it
+through the "other" bits alone, and without them the attack fails for lack of access
+rather than because the store is protected.
 
 ## What this does not protect against
 

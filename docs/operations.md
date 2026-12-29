@@ -49,7 +49,7 @@ Everything comes from the environment. There is no config file to drift.
 | `ORCH_DEMO_INJECT_FAULT` | `1` | Drop one real finding on the first attempt of `mod_04_runner.py` |
 | `ORCH_GENERATE_SKILL` | `1` | Run the skill writer at the end |
 | `ORCH_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
-| `ORCH_UID` / `ORCH_GID` | `10001` | uid/gid the container runs as; set them to `$(id -u)`/`$(id -g)` so the bind-mounted workspace is writable |
+| `ORCH_UID` / `ORCH_GID` | `1000` | Requested host owner for run artifacts, not the orchestrator's uid/gid |
 
 ## What a run leaves behind
 
@@ -122,9 +122,21 @@ guarantees, and what it does not, is spelled out in [registry.md](registry.md).
   bug.
 - **`timeout after Ns`** - the unit was killed at `ORCH_UNIT_TIMEOUT_S`; its partial
   log is in `logs/worker-<unit>.log`.
-- **`Permission denied` on `/workspace`** - the container runs as uid 10001 by
-  default and the bind mount belongs to you. Run it with `ORCH_UID=$(id -u)
-  ORCH_GID=$(id -g)`, which is what `make docker-demo` does.
+- **`Operation not permitted` on `/workspace/catalog.sqlite`** - the orchestrator
+  runs as root but cannot `chmod` another uid's file. Stop writers and back up
+  `workspace/catalog*` first. Older isolation checks could replace the live
+  catalog on a writable mount. If the regular file belongs to the agent (uid
+  10001), repair just its ownership once, then check the history:
+
+  ```sh
+  docker compose run --rm --no-deps --cap-add CHOWN --entrypoint chown orchestra --no-dereference --from=10001 0:0 /workspace/catalog.sqlite
+  docker compose run --rm --no-deps orchestra catalog
+  ```
+
+  Opening the catalog sets mode `0600`. If the chain is **BROKEN**, restore a
+  matching catalog and anchor from backup before appending more history. Changing
+  ownership cannot recover deleted rows. The agent must not have write permission
+  on the workspace directory itself, or it can replace files regardless of mode.
 - **`connection refused` to the model** - LM Studio's server is not started, or it
   is bound to `127.0.0.1` only. Start it in the Developer tab and allow local
   network access, then run `make docker-netcheck`.
