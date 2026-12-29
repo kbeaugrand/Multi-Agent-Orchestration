@@ -281,4 +281,8 @@ class Config:
                 env[name] = value
         if self.api_key:
             env["ORCH_API_KEY"] = self.api_key
+        # Windows resolves no host name in a process without SYSTEMROOT, so a child
+        # could not reach even a local model; it names the OS directory, nothing more.
+        if os.name == "nt" and os.environ.get("SYSTEMROOT"):
+            env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
         return env
