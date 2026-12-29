@@ -8,7 +8,9 @@ the container holds nothing that would let it change a run.
 
 from __future__ import annotations
 
+import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -198,3 +200,34 @@ class MemoryWiringTest(unittest.TestCase):
         # and the README does not say so.
         cli = Path("src/orchestra/cli.py").read_text(encoding="utf-8")
         self.assertIn('"up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"', cli)
+
+
+class VaultEntrypointTests(unittest.TestCase):
+    """The entrypoint reads its own key file: that parse is a bug this repository has had."""
+
+    def test_the_key_is_read_from_a_pretty_printed_init_file(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "docker" / "openbao-entrypoint.sh"
+        lines = [
+            line for line in script.read_text().splitlines()
+            if line.startswith("flat=") or "root_token=$(printf" in line or "unseal_key=$(printf" in line
+        ]
+        self.assertEqual(len(lines), 3, "the extraction block moved; update this test with it")
+        with tempfile.TemporaryDirectory() as tmp:
+            init = Path(tmp) / "init.json"
+            init.write_text(json.dumps({
+                "unseal_keys_b64": ["abc123def456"],
+                "unseal_shares": 1,
+                "unseal_threshold": 1,
+                "root_token": "hvs.ROOTTOKEN",
+            }, indent=2))
+            command = "\n".join([
+                "set -eu",
+                f"INIT_FILE={init}",
+                *lines,
+                'printf "%s|%s" "$root_token" "$unseal_key"',
+            ])
+            result = subprocess.run(["sh", "-c", command], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # A key on its own line inside the array: matching the field and the value on one
+            # line read it as absent and stopped the vault on a file that was perfectly good.
+            self.assertEqual(result.stdout, "hvs.ROOTTOKEN|abc123def456")

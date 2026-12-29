@@ -53,8 +53,12 @@ if [ ! -f "$INIT_FILE" ]; then
     chmod 600 "$INIT_FILE"
 fi
 
-root_token=$(sed -n 's/.*"root_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$INIT_FILE")
-unseal_key=$(sed -n 's/.*"unseal_keys_b64"[^]]*\[[[:space:]]*"\([^"]*\)".*/\1/p' "$INIT_FILE")
+# `bao operator init -format=json` pretty-prints, so the key sits on its own line inside the
+# array: flatten the document before matching, or the key reads as absent and the vault stops
+# on a file that is perfectly good.
+flat=$(tr -d ' \n' < "$INIT_FILE")
+root_token=$(printf '%s' "$flat" | sed -n 's/.*"root_token":"\([^"]*\)".*/\1/p')
+unseal_key=$(printf '%s' "$flat" | sed -n 's/.*"unseal_keys_b64":\["\([^"]*\)".*/\1/p')
 if [ -z "$root_token" ] || [ -z "$unseal_key" ]; then
     echo "openbao: $INIT_FILE holds no root token or unseal key" >&2
     exit 1
