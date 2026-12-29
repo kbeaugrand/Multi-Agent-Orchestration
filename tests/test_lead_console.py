@@ -97,11 +97,20 @@ class SocketLifecycleTest(_Base):
 
 
 class ValidationTest(_Base):
-    def _answer(self, reply: dict | None, delay: float = 0.1, hold: float = 0.3) -> None:
+    def _answer(self, reply: dict | None, delay: float = 0.1, hold: float = 0.3) -> threading.Event:
+        """Attach a person and answer, returning an event that fires once they are attached.
+
+        The caller has to wait for that event before it asks the question. Without it the
+        question can be asked before the thread has connected, the lead correctly sees an
+        empty console and records "no-console", and the test fails on a slow runner for a
+        reason that has nothing to do with what it checks.
+        """
         path = self.workspace / "runs" / "r1" / "console.sock"
+        attached = threading.Event()
 
         def run() -> None:
             client = ConsoleClient(path).connect()
+            attached.set()
             try:
                 time.sleep(delay)
                 if reply is not None:
@@ -111,12 +120,13 @@ class ValidationTest(_Base):
                 client.close()
 
         threading.Thread(target=run, daemon=True).start()
+        return attached
 
     def test_approve_installs_and_names_the_person(self) -> None:
         os.environ["ORCH_MCP_REQUIRE_APPROVAL"] = "1"
         self.addCleanup(os.environ.pop, "ORCH_MCP_REQUIRE_APPROVAL", None)
         self.lead._console_open()  # noqa: SLF001
-        self._answer({"type": "approve", "id": "mcp-install-echo-local"})
+        self.assertTrue(self._answer({"type": "approve", "id": "mcp-install-echo-local"}).wait(5))
         granted = self.lead._acquire_mcp()  # noqa: SLF001
         self.assertEqual(granted, ["mcp:echo-local"])
         record = self._events("mcp_install")[0]
@@ -129,7 +139,7 @@ class ValidationTest(_Base):
         os.environ["ORCH_MCP_REQUIRE_APPROVAL"] = "1"
         self.addCleanup(os.environ.pop, "ORCH_MCP_REQUIRE_APPROVAL", None)
         self.lead._console_open()  # noqa: SLF001
-        self._answer({"type": "deny", "id": "mcp-install-echo-local"})
+        self.assertTrue(self._answer({"type": "deny", "id": "mcp-install-echo-local"}).wait(5))
         self.assertEqual(self.lead._acquire_mcp(), [])  # noqa: SLF001
         record = self._events("mcp_install")[0]
         self.assertFalse(record["applied"])
@@ -142,7 +152,7 @@ class ValidationTest(_Base):
         object.__setattr__(self.lead.config, "console_timeout_s", 0.2)
         self.lead._console_open()  # noqa: SLF001
         # Someone is attached and says nothing: that is a timeout, not an absent console.
-        self._answer(None, delay=0.0, hold=1.0)
+        self.assertTrue(self._answer(None, delay=0.0, hold=1.0).wait(5))
         time.sleep(0.2)
         self.assertEqual(self.lead._acquire_mcp(), [])  # noqa: SLF001
         self.assertEqual(self._events("mcp_install")[0]["decision"], "timeout")
