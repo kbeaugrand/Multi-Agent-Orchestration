@@ -257,8 +257,10 @@ one Docker network declared `internal: true` (no route off the host), on which
 `host.docker.internal` is a small relay container that forwards to the one host and
 port in `ORCH_BASE_URL` - that is how it reaches your model server, Docker Desktop
 included.
-What it can reach beyond that depends on your Docker version and firewall, not on a
-promise in this file - which is exactly why `orchestra netcheck` exists: it probes
+The relay itself does have general egress: only its code keeps it to the model server,
+by reading the destination from `ORCH_BASE_URL` once at start-up. That is a property of
+the relay, not of the network. What `orchestra-llm` can reach beyond the relay depends
+on your Docker version and firewall, not on a promise in this file - which is exactly why `orchestra netcheck` exists: it probes
 the model endpoint (expected reachable) and three external endpoints (expected
 refused), and exits non-zero if the answer contradicts the design. The filesystem
 isolation is identical in both services; the default service keeps the stronger
