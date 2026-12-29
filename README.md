@@ -357,19 +357,20 @@ change `ORCH_VAULT_TOKEN`, the new value is registered on the next start of the 
 
 ## Quickstart
 
-Docker (the intended way). Two values are required in `.env`, and compose refuses to
-start without either - it names the missing one instead of starting something half
+Docker (the intended way). **Four** values are required in `.env`, and compose refuses to
+start without any of them - it names the missing one instead of starting something half
 configured:
 
 ```sh
 cp .env.example .env
-# ORCH_NEO4J_PASSWORD: the database that holds long-term memory
-# ORCH_VAULT_TOKEN:     the token that opens the vault (OpenBao). In dev mode it is the
-#                       root token, so make it long and random.
+# ORCH_NEO4J_PASSWORD:  the password of the database that holds long-term memory
+# ORCH_VAULT_TOKEN:     a long random value you choose. The vault container registers it with
+#                       the application policy on start; it is not a root token
+# ORCH_S3_ACCESS_KEY:   the store's access key (the page store, SeaweedFS)
+# ORCH_S3_SECRET_KEY:   the store's secret key
 ```
 
-Nothing else changes on Windows: both values are read from `.env`, not exported by a
-shell.
+Nothing else changes on Windows: every value is read from `.env`, not exported by a shell.
 
 
 ```sh
@@ -389,7 +390,7 @@ Local, no Docker:
 ```sh
 python3 --version                            # 3.10+
 make demo                                    # PYTHONPATH=src, mock provider
-make test                                    # 84 tests
+make test                                    # the full suite, offline
 make isolation                               # sandbox assertions
 ```
 
@@ -515,7 +516,7 @@ that matter: `ORCH_PROVIDER` (`mock` or `openai`), `ORCH_MAX_WORKERS`,
 
 ## Tests and CI
 
-`make test` runs 84 tests: contract validation, path jail (including a symlink
+`make test` runs the full suite: contract validation, path jail (including a symlink
 escape), registry dependencies and retries, budgets, every audit rule, the skill
 gate (including a deliberately regressed skill that must be rejected), and an
 end-to-end run in real subprocesses that asserts the injected fault is caught, the
