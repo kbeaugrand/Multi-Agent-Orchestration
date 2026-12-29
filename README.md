@@ -289,6 +289,22 @@ in the arrow's `<title>`, and the entries with the entities they mention. Inline
 script, no external asset, read-only, with a `verify` that re-hashes every node and
 reports a hand-edited one.
 
+## Publishing a run's page
+
+A run can publish its result as one self-contained page in a local S3 store (SeaweedFS),
+and the console serves it on the loopback port:
+
+```sh
+orchestra publish <run-id>          # renders runs/<run-id>/index.html into the store
+# then open http://127.0.0.1:8080/pages/<run-id>/
+```
+
+The page carries the report, the metrics and the artifact list, with inline CSS, no script
+and no external asset: it opens offline. `ORCH_S3_URL`, `ORCH_S3_ACCESS_KEY` and
+`ORCH_S3_SECRET_KEY` in `.env` point at the store; compose refuses to start without the
+credentials, and the store publishes no host port.
+
+
 ## The vault: one init, one unseal per start
 
 Secrets live in OpenBao, on file storage in a Docker volume, so a restart keeps them. The

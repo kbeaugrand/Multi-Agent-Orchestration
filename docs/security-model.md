@@ -299,6 +299,31 @@ What this costs, said plainly: the orchestrator process can now open a socket, a
 one thing it can reach is the database. A compromised orchestrator could talk to Neo4j
 and to nothing else. The previous guarantee - no socket at all - is gone.
 
+## Pages: a local store, and a page that cannot call out
+
+A run can publish its result as one page, so a person has something to look at that is not
+a file path. The page lives in a store of its own, SeaweedFS with its S3 gateway:
+
+- the `storage` network is `internal: true`, and its members are `orchestra`, `console` and
+  `seaweedfs`: no gateway, no route out, and the store binds no host port;
+- a run publishes with a signed S3 request (AWS Signature V4 over `urllib`), so the project
+  still installs no client library; the credentials come from `ORCH_S3_ACCESS_KEY` and
+  `ORCH_S3_SECRET_KEY` in `.env`, and compose refuses to start without them;
+- the page is self-contained by construction: inline CSS, no `<script>`, no external `href`
+  or `src`. It opens offline and has nowhere to call out to, which is also what makes it
+  safe to hand to someone;
+- a value the vault knows is refused before the page is rendered, and the refusal names the
+  secret. A published page is **not** secret: it is a rendering of what the run already
+  wrote into the workspace;
+- the store is never exposed. The console fetches a page from it on demand and serves it on
+  the loopback port, so the person opens one URL and the store stays reachable only from
+  the compose network.
+
+What this does not claim: anyone who can reach the console can read a published page, and
+the page carries whatever the run put in its report. The isolation here is about where the
+page can call and who can reach the store, not about redacting a report a person chose to
+publish.
+
 ## The vault: a service, not a file
 
 Secrets live in an OpenBao service of their own, so the orchestrator reads a value by

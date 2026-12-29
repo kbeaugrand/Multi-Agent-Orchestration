@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import os as _os
 import re
 import sqlite3
@@ -1080,9 +1081,37 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             if page is None:
                 return 404, self._shell(Page("Not found", "<p>unknown session</p>"))
             return 200, self._shell(page)
+        if route.startswith("/pages/"):
+            return self._published_page(route.split("/", 2)[2])
         if route.startswith("/api/"):
             return 200, json.dumps(self.api(route), indent=2)
         return 404, self._shell(Page("Not found", "<p>no such page</p>"))
+
+    def _published_page(self, run_id: str) -> tuple[int, str]:
+        """Serve a page the run published, fetched from the store on demand.
+
+        The store is never exposed: the person opens one loopback URL, the console asks
+        the store for the object, and the page comes back exactly as it was rendered.
+        """
+        from .publish import PublishError, S3Client, config_from_env
+
+        if not run_id or "/" in run_id:
+            return 404, self._shell(Page("Not found", "<p>unknown page</p>"))
+        try:
+            store = config_from_env(dict(os.environ))
+        except PublishError:
+            store = None
+        if store is None:
+            return 404, self._shell(
+                Page("Pages", "<p>no page store is configured, so nothing has been published</p>")
+            )
+        try:
+            page = S3Client(store).get(f"runs/{run_id}/index.html").decode("utf-8", "replace")
+        except PublishError as exc:
+            return 404, self._shell(Page("Not found", f"<p>{html.escape(str(exc))}</p>"))
+        # The page is already a complete document: it is returned as it was rendered, not
+        # wrapped in the console shell, so what a person sees is what the run published.
+        return 200, page
 
     def api(self, route: str) -> Any:
         catalog = self._catalog()
