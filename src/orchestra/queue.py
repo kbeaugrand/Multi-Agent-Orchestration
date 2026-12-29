@@ -90,6 +90,7 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
             network=str(payload.get("network", "none")),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),
             env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
+            stdin=str(payload.get("stdin", "")),
         )
         kwargs: dict[str, Any] = {"workspace": workspace, "store": store}
         if runner is not None:

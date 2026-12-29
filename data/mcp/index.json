@@ -2,12 +2,11 @@
   {
     "name": "echo-local",
     "version": "0.1.0",
-    "description": "A local stdio MCP server that echoes text. Ships with the image, used to prove the sibling-container path end to end.",
+    "description": "A local stdio MCP server that echoes text. Ships with the image and speaks JSON-RPC on stdin, so a sibling container can hold a session with it.",
     "transport": "stdio",
     "command": "python",
     "args": [
-      "/app/docker/mcp/echo_server.py",
-      "--self-test"
+      "/app/docker/mcp/echo_server.py"
     ],
     "secrets": []
   },

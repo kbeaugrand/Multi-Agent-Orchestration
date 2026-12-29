@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -224,6 +225,143 @@ def uninstall(install_dir: Path, name: str) -> bool:
         path.unlink()
         return True
     return False
+
+
+PROTOCOL_VERSION = "2024-11-05"
+#: A session is a handshake, a listing and a call. More than that is a script, and a
+#: script belongs in code.run where it is bounded on purpose.
+MAX_REQUESTS = 8
+
+
+class McpSessionError(McpError):
+    """Raised when a server does not answer what a session asked it."""
+
+
+def _requests(tool: str | None, arguments: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "orchestra", "version": "0.1"},
+            },
+        },
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    ]
+    if tool:
+        messages.append(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": dict(arguments or {})},
+            }
+        )
+    if len(messages) > MAX_REQUESTS:  # pragma: no cover - three is the maximum today
+        raise McpSessionError(f"a session is limited to {MAX_REQUESTS} requests")
+    return messages
+
+
+def _answers(stdout: str) -> dict[int, dict[str, Any]]:
+    """JSON-RPC answers by id. Lines that are not answers are ignored, not fatal."""
+    found: dict[int, dict[str, Any]] = {}
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(message, dict) and isinstance(message.get("id"), int):
+            found[message["id"]] = message
+    return found
+
+
+def session(
+    name: str,
+    *,
+    install_dir: Path,
+    queue_dir: Path,
+    unit_id: str,
+    agent: str = "",
+    tool: str | None = None,
+    arguments: Mapping[str, Any] | None = None,
+    timeout_s: int = 60,
+    image: str = "orchestra-demo:local",
+) -> dict[str, Any]:
+    """Hold a stdio session with a server in a sibling container.
+
+    The container gets the requests on stdin and answers on stdout; the session ends
+    when the stream closes. A server that says nothing, or answers something that is
+    not JSON-RPC, fails the call instead of hanging: the timeout is the container's.
+    """
+    from .launcher import ContainerRequest
+    from .queue import await_result, submit
+
+    record_path = install_dir / f"{name}.json"
+    if not record_path.is_file():
+        raise McpError(f"{name} is not installed")
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    manifest = Manifest(
+        name=str(record["name"]),
+        version=str(record.get("version", "0")),
+        description=str(record.get("description", "")),
+        transport=str(record.get("transport", "stdio")),
+        command=str(record["command"]),
+        args=[str(a) for a in record.get("args", [])],
+        secrets=[str(a) for a in record.get("secrets", [])],
+    )
+    manifest.validate()
+    if manifest.secrets:
+        raise McpError(f"{name} needs {', '.join(manifest.secrets)}; the launcher has no vault yet")
+
+    messages = _requests(tool, arguments)
+    request_id = submit(
+        queue_dir,
+        ContainerRequest(
+            unit_id=unit_id,
+            image=image,
+            argv=[manifest.command, *manifest.args],
+            timeout_s=timeout_s,
+            network="none",
+            unit_path=f"runs/{unit_id}/exec/{name}",
+            stdin="".join(json.dumps(message) + "\n" for message in messages),
+        ),
+    )
+    answer = await_result(queue_dir, request_id, timeout=timeout_s + 60)
+    if not answer.get("ok"):
+        raise McpError(f"the trigger refused {name}: {answer.get('refused') or answer.get('error')}")
+    outcome = answer["outcome"]
+    replies = _answers(str(outcome.get("stdout", "")))
+    if 1 not in replies:
+        raise McpSessionError(f"{name} did not answer initialize (exit {outcome.get('exit_code')})")
+    tools: list[str] = []
+    listed = replies.get(2, {}).get("result", {}).get("tools")
+    if isinstance(listed, list):
+        tools = [str(entry.get("name", "")) for entry in listed if isinstance(entry, dict)]
+    result: Any = None
+    if tool:
+        call = replies.get(3)
+        if call is None:
+            raise McpSessionError(f"{name} did not answer tools/call for {tool}")
+        if "error" in call:
+            raise McpSessionError(f"{name} refused {tool}: {call['error']}")
+        result = call.get("result")
+    return {
+        "agent": agent,
+        "server": name,
+        "manifest_sha256": record.get("manifest_sha256", ""),
+        "requests": len(messages),
+        "tool": tool or "",
+        "tools": tools,
+        "result": result,
+        "exit_code": int(outcome.get("exit_code", 0)),
+        "duration_s": float(outcome.get("duration_s", 0.0)),
+    }
 
 
 def spawn(
