@@ -276,6 +276,43 @@ jobs:
         if: always()
         run: docker compose --profile web down -v
 
+  memory:
+    name: memory (neo4j)
+    runs-on: ubuntu-latest
+    # A real database, because the graph is the thing under test: a stub would prove
+    # the HTTP client and nothing about the Cypher.
+    timeout-minutes: 15
+    services:
+      neo4j:
+        image: neo4j:5.26.0-community
+        env:
+          # A throwaway credential for this job only. The application reads its own
+          # from .env, and a test asserts no literal ever lands in compose.yaml.
+          NEO4J_AUTH: neo4j/ci-memory-password
+        ports:
+          - 7474:7474
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install
+        run: pip install -e .
+      - name: wait for neo4j
+        run: |
+          for attempt in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -u neo4j:ci-memory-password http://localhost:7474/ || true)
+            if [ "$code" = "200" ]; then echo "neo4j answered after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "neo4j never answered"; exit 1
+      - name: memory against a real database
+        env:
+          PYTHONPATH: src
+          ORCH_NEO4J_URL: http://localhost:7474
+          ORCH_NEO4J_PASSWORD: ci-memory-password
+        run: python -m unittest tests.test_neo4j_store tests.test_memory_neo4j -v
+
   container:
     name: container isolation
     runs-on: ubuntu-latest

@@ -123,12 +123,23 @@ class ComposeWebProfileTest(unittest.TestCase):
     def setUp(self) -> None:
         self.text = Path("compose.yaml").read_text(encoding="utf-8")
 
-    def test_the_default_service_still_has_no_network(self) -> None:
+    def test_the_default_service_reaches_only_the_memory_database(self) -> None:
+        # Long-term memory lives in Neo4j, so the default service is no longer on no
+        # network at all. The guarantee is narrower and stated: it joins one internal
+        # network, and the only other member is the database.
         orchestra = _block(self.text, "orchestra")
-        self.assertIn("network_mode: none", orchestra)
-        self.assertNotIn("\n    networks:", orchestra)
+        self.assertIn("networks: [memory]", orchestra)
+        self.assertNotIn("network_mode: none", orchestra)
+        self.assertIn("memory:\n    driver: bridge\n    internal: true", self.text)
+        neo4j = _block(self.text, "neo4j")
+        self.assertIn("networks: [memory]", neo4j)
+        self.assertNotIn("ports:", neo4j)
         # The demo carries its own profile, so `docker compose up` runs no task.
         self.assertIn('profiles: ["demo"]', orchestra)
+
+    def test_the_memory_password_is_never_a_literal(self) -> None:
+        self.assertIn("${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}", self.text)
+        self.assertNotIn("NEO4J_AUTH: neo4j/neo4j", self.text)
 
     def test_the_web_profile_declares_a_browser_and_a_proxy(self) -> None:
         for name in ("browser", "webproxy", "orchestra-web"):

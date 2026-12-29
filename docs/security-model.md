@@ -6,14 +6,18 @@ enforced where, and what is deliberately out of scope.
 
 ## The one exception, stated up front
 
-Everything below describes the default profile, which has no network at all. The
+Everything below describes the default profile, which reaches one thing and nothing
+else: the `memory` network, whose only other member is the Neo4j database that holds
+long-term memory. No gateway, no route out, no DNS, one reachable peer - the table
+further down says so in the same words as the rest. The
 optional `web` profile gives the stack a browser, and a browser without the internet
 is a screenshot of an error page. So that profile weakens the headline guarantee on
 purpose, and only for one container:
 
 | Container | Network | Reaches |
 | --- | --- | --- |
-| `orchestra` (default) | `network_mode: none` | nothing |
+| `orchestra` (default) | `memory` (`internal: true`) | the Neo4j database, nothing else |
+| `neo4j` | `memory` (`internal: true`) | nothing - no route out, and no host port is bound to it |
 | `orchestra-web` | `weblan` (`internal: true`) | the browser and the proxy |
 | `browser` | `weblan` (`internal: true`) | the proxy only - no route off the host |
 | `webproxy` | `weblan` + `webnet` (normal bridge) | the internet, host by host |
@@ -126,12 +130,13 @@ owner is whatever the host says. The console needs to read it and never writes i
 
 ## Opening exactly one route
 
-The default service has no network. Running against a model on the host requires one
-route out, so the `llm` profile changes one thing and keeps everything else:
+The default service reaches the memory database and nothing else. Running against a
+model on the host requires one more route out, so the `llm` profile adds one and keeps
+everything else:
 
 | Kept | Changed |
 | --- | --- |
-| Read-only root filesystem | `network_mode: none` becomes one bridge network |
+| Read-only root filesystem | `memory` is joined by a second internal bridge, `model` |
 | One writable volume | That network is declared `internal: true`: no route off the host |
 | Read-only inputs | `host.docker.internal` resolves to the `modelrelay` container on that network |
 | No capabilities beyond SETUID/SETGID, limits | The client refuses any host outside `ORCH_ALLOWED_HOSTS` |
@@ -273,3 +278,22 @@ explicitly - use the `llm` profile rather than deleting `network_mode: none` fro
 default service, keep the read-only root filesystem, and expect every unit to cost
 tokens. The mock provider exists so that the isolation claims above can be tested
 with no network at all.
+
+## Long-term memory: the database is a peer, not an opening
+
+Long-term memory lives in Neo4j, so the orchestrator is no longer on `network_mode:
+none`. The guarantee is narrower and exact:
+
+- the `memory` network is `internal: true`: it has no gateway, so no container on it
+  can reach the host, the LAN, or the internet, and DNS for anything outside it does
+  not resolve;
+- its only two members are `orchestra` and `neo4j`; the worker, the browser, the proxy
+  and the relay are not on it;
+- `neo4j` binds no host port, so it is reachable from the compose network and from
+  nothing else - not from the host, not from another stack;
+- the password comes from `ORCH_NEO4J_PASSWORD` in `.env`; compose refuses to start
+  without it, and a test asserts that no literal password appears in `compose.yaml`.
+
+What this costs, said plainly: the orchestrator process can now open a socket, and the
+one thing it can reach is the database. A compromised orchestrator could talk to Neo4j
+and to nothing else. The previous guarantee - no socket at all - is gone.
