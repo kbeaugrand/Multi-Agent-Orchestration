@@ -33,14 +33,16 @@ class ConfigError(RuntimeError):
     """Raised when the environment cannot produce a valid configuration."""
 
 
-EFFORTS = {"", "none", "low", "medium", "high"}
+EFFORTS = {"", "none", "minimal", "low", "medium", "high", "xhigh"}
 
 
 def _effort(name: str, default: str) -> str:
-    """One of none/low/medium/high, or empty to leave the choice to the server."""
+    """A reasoning_effort value, or empty to leave the choice to the server."""
     raw = os.environ.get(name, default).strip().lower()
     if raw not in EFFORTS:
-        raise ConfigError(f"{name} must be one of none, low, medium, high (or empty), got {raw!r}")
+        raise ConfigError(
+            f"{name} must be one of none, minimal, low, medium, high, xhigh (or empty), got {raw!r}"
+        )
     return raw
 
 

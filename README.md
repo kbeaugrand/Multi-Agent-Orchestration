@@ -323,7 +323,7 @@ optional key, sampling, timeout, and the host allowlist:
 | `ORCH_LLM_TEMPERATURE` / `ORCH_LLM_MAX_TOKENS` | `0` / `32768` | Sampling, and the reply cap |
 | `ORCH_HTTP_TIMEOUT_S` | `600` | Per-call timeout |
 | `ORCH_ALLOWED_HOSTS` | `host.docker.internal` | The only host the client may call |
-| `ORCH_REASONING_LEAD` / `_WORKER` / `_VERIFIER` / `_SKILL` | `high` / `medium` / `high` / `low` | Per-role `reasoning_effort`, sent only when the server supports it |
+| `ORCH_REASONING_LEAD` / `_WORKER` / `_VERIFIER` / `_SKILL` | `high` / `medium` / `high` / `low` | Per-role `reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or empty), sent only when the server supports it |
 
 What changes, said plainly: `orchestra-llm` is not `network_mode: none`. It joins
 one Docker network declared `internal: true` (no route off the host), on which
