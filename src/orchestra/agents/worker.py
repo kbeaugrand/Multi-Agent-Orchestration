@@ -89,14 +89,10 @@ class Toolbox:
         if self.config is None:  # pragma: no cover - every real worker has a config
             raise ToolDenied("code.run needs a configured runtime")
         from ..execution import run_python
-        from ..registry import Registry
 
-        registry = Registry(
-            self.config.workspace / "runs" / self.config.run_id / "registry.sqlite", self.config.run_id
-        )
-        result = run_python(
-            self.config, self.sandbox, registry, self.unit_id, script, timeout_s=timeout_s
-        )
+        # The worker is not a writer of the registry: the lead records executions
+        # from the result.json files, so the store has a single writer.
+        result = run_python(self.config, self.sandbox, None, self.unit_id, script, timeout_s=timeout_s)
         return result.as_dict()
 
     def _workspace_write(self, relative: str, text: str) -> str:

@@ -362,6 +362,7 @@ class Lead:
 
             self.waves.append(Wave(wave_index, [t.id for t in ready], round(time.monotonic() - wave_started, 3)))
 
+        self._record_execs()
         return self._close(status, plan, plan_markdown)
 
     def _mark_blocked(self) -> None:
@@ -374,6 +375,31 @@ class Lead:
                 self.registry.finish(task.id, BLOCKED, error="dependency failed")
 
     # -- closing ------------------------------------------------------------
+    def _record_execs(self) -> None:
+        """Single writer: the lead records the executions its children ran."""
+        root = self.config.workspace / self.run_dir / "exec"
+        if not root.is_dir():
+            return
+        known = {(row["unit_id"], row["stdout_sha256"]) for row in self.registry.exec_calls()}
+        for result in sorted(root.glob("*/result.json")):
+            try:
+                payload = json.loads(result.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            key = (str(payload.get("unit_id", "")), str(payload.get("stdout_sha256", "")))
+            if key in known:
+                continue
+            self.registry.record_exec(
+                run_id=self.config.run_id,
+                unit_id=key[0],
+                command=" ".join(str(part) for part in payload.get("command", [])),
+                exit_code=int(payload.get("exit_code", -1)),
+                duration_ms=int(float(payload.get("duration_s", 0)) * 1000),
+                stdout_sha256=key[1],
+                stdout_truncated=False,
+            )
+            known.add(key)
+
     def _close(self, status: str, plan: list[TaskContract], plan_markdown: str) -> dict[str, Any]:
         tasks = self.registry.all_tasks()
         verdicts = self.registry.verdicts()
