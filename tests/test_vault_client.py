@@ -8,6 +8,7 @@ import io
 import os
 import unittest
 import urllib.error
+from unittest import mock
 
 from orchestra.vault_client import (
     OpenBaoClient,
@@ -248,6 +249,70 @@ class NoLiteralTokenTests(unittest.TestCase):
         for line in text.splitlines():
             if "ORCH_VAULT_TOKEN" in line or "BAO_DEV_ROOT_TOKEN_ID" in line:
                 self.assertIn("${ORCH_VAULT_TOKEN", line)
+
+
+class PutCommandTests(unittest.TestCase):
+    """`orchestra vault put` reads from stdin and never puts the value in argv."""
+
+    def run_put(self, name, stdin_text, env):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        from orchestra.cli import main
+
+        out, err = io.StringIO(), io.StringIO()
+        saved = {key: os.environ.get(key) for key in ("ORCH_VAULT_URL", "ORCH_VAULT_TOKEN")}
+        os.environ.update(env)
+        try:
+            with redirect_stdout(out), redirect_stderr(err), mock.patch(
+                "sys.stdin", io.StringIO(stdin_text)
+            ):
+                code = main(["vault", "put", name])
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_value_is_never_accepted_as_an_argument(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from orchestra.cli import main
+
+        err = io.StringIO()
+        # The argument is refused by name, before any vault is touched, and argparse
+        # never gets to echo the value back in its own error message.
+        with redirect_stderr(err):
+            code = main(["vault", "put", "neo4j-password", "--value", "s3cr3t-value"])
+        self.assertEqual(code, 2)
+        self.assertIn("never as an argument", err.getvalue())
+        self.assertNotIn("s3cr3t-value", err.getvalue())
+
+    def test_an_empty_value_is_refused(self):
+        code, out, err = self.run_put("neo4j-password", "\n", {"ORCH_VAULT_URL": "http://127.0.0.1:1",
+                                                              "ORCH_VAULT_TOKEN": TOKEN})
+        self.assertEqual(code, 2)
+        self.assertIn("empty value", err)
+        self.assertEqual(out, "")
+
+    def test_an_unconfigured_vault_says_what_to_set(self):
+        code, out, err = self.run_put("neo4j-password", "s3cr3t-value\n", {"ORCH_VAULT_URL": ""})
+        self.assertEqual(code, 2)
+        self.assertIn("ORCH_VAULT_URL", err)
+        self.assertNotIn("s3cr3t-value", out + err)
+
+    def test_an_unreachable_vault_exits_non_zero_without_a_traceback(self):
+        code, out, err = self.run_put(
+            "neo4j-password", "s3cr3t-value\n",
+            {"ORCH_VAULT_URL": "http://127.0.0.1:1", "ORCH_VAULT_TOKEN": TOKEN},
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("vault:", err)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("s3cr3t-value", out + err)
 
 
 @unittest.skipUnless(CONFIGURED, "no OpenBao configured (ORCH_VAULT_URL / ORCH_VAULT_TOKEN)")
