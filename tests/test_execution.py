@@ -84,6 +84,28 @@ class ExecutionTest(unittest.TestCase):
         self.assertEqual([r["unit_id"] for r in rows], ["u5", "u6"])
         self.assertTrue(all(r["stdout_sha256"] for r in rows))
 
+    def test_without_a_registry_no_row_is_written(self) -> None:
+        # The worker must not be a registry writer: it passes None and the lead
+        # records the row from the result.json file.
+        run_python(self.config, self.sandbox, None, "u8", "print('x')")
+        self.assertEqual(self.registry.exec_calls(), [])
+        self.assertTrue((self.config.workspace / "runs/run-test/exec/u8/result.json").is_file())
+
+    def test_the_lead_records_what_the_children_ran(self) -> None:
+        from orchestra.agents.lead import Lead
+
+        run_python(self.config, self.sandbox, None, "u9", "print('recorded')")
+        lead = Lead(self.config, "task")
+        try:
+            lead._record_execs()
+            lead._record_execs()  # idempotent: a second pass must not duplicate
+            rows = lead.registry.exec_calls()
+            self.assertEqual([row["unit_id"] for row in rows], ["u9"])
+            self.assertEqual(rows[0]["exit_code"], 0)
+            self.assertTrue(rows[0]["stdout_sha256"])
+        finally:
+            lead.registry.close()
+
     def test_empty_script_is_refused(self) -> None:
         with self.assertRaises(ExecutionError):
             run_python(self.config, self.sandbox, self.registry, "u7", "   ")

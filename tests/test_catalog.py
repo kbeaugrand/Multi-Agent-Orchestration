@@ -27,6 +27,18 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(status.rows, 2)
         self.assertEqual(status.head, second.hash)
 
+    def test_a_deleted_catalog_is_not_reported_intact(self):
+        self.catalog.append(session_id="run-1", actor="lead", kind="plan", prompt="p", response="r")
+        self.catalog.close()
+        self.path.unlink()
+        reopened = Catalog(self.path)
+        try:
+            status = reopened.verify()
+            self.assertFalse(status.intact)
+            self.assertIn("anchor", status.reason)
+        finally:
+            reopened.close()
+
     def test_update_is_refused_by_the_database(self):
         self.catalog.append(session_id="run-1", actor="lead", kind="plan", prompt="p", response="r")
         with self.assertRaises(sqlite3.DatabaseError):
