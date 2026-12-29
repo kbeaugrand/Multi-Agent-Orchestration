@@ -402,7 +402,13 @@ jobs:
           ORCH_S3_SECRET_KEY: ci-pages-secret
           ORCH_S3_BUCKET: pages
           ORCH_S3_DEBUG: "1"
-        run: python -m unittest tests.test_publish -v 2>&1 | grep -E "S3DEBUG|FAIL:|ERROR:|Ran |OK" | head -60
+        run: |
+          # pipefail matters: a piped test run that fails must fail the step. Without it the
+          # exit status is grep's, and a red suite reads as green.
+          set -o pipefail
+          python -m unittest tests.test_publish -v 2>&1 | tee /tmp/publish.log | grep -E "S3DEBUG|FAIL:|ERROR:|Ran |OK" || true
+          grep -qE "^(OK|FAILED)" /tmp/publish.log || { echo "the test run produced no verdict"; exit 1; }
+          ! grep -q "^FAILED" /tmp/publish.log
 
   container:
     name: container isolation
