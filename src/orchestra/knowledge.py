@@ -155,6 +155,29 @@ class Relation:
         }
 
 
+@dataclass(frozen=True)
+class Recall:
+    """One line the graph can give back, with the source that said it.
+
+    Every line carries its source because a line without one is a claim the run cannot
+    check, and a prompt is exactly where an unsourced claim becomes a belief.
+    """
+
+    kind: str
+    text: str
+    source: str
+    id: str = ""
+
+    def line(self) -> str:
+        return f"- [{self.kind}] {self.text} (source: {self.source})"
+
+
+#: What a recall may inject by default. A cap is not politeness: an unbounded graph in a
+#: prompt is how a context window dies.
+RECALL_ENTRIES = 8
+RECALL_RELATIONS = 6
+
+
 def check_entity(name: str, kind: str, source: str, vault: Vault | None) -> None:
     if not name.strip():
         raise KnowledgeError("an entity needs a name")
@@ -457,6 +480,140 @@ class KnowledgeGraph:
             }
             for row in rows
         ]
+
+    # -- recall -------------------------------------------------------------
+    def _recall_entries(self, *, names: list[str] | None = None, scope: str = "",
+                        limit: int = RECALL_ENTRIES) -> list[Recall]:
+        """Current entries, newest first: the ones about these entities, or in this scope."""
+        if limit <= 0:
+            return []
+        columns = "m.id AS id, m.text AS text, m.source AS source, m.ts AS ts"
+        current = " WHERE NOT (m)<-[:SUPERSEDES]-(:Memory)"
+        if names is not None:
+            if not names:
+                return []
+            statement = (
+                "MATCH (m:Memory)-[:MENTIONS]->(e:Entity)"
+                + current
+                + " AND e.name IN $names"
+                + f" RETURN {columns} ORDER BY m.ts DESC LIMIT $limit"
+            )
+            rows = self.client.run(statement, {"names": sorted(names), "limit": limit})
+        else:
+            statement = (
+                "MATCH (m:Memory)"
+                + current
+                + " AND m.scope = $scope"
+                + f" RETURN {columns} ORDER BY m.ts DESC LIMIT $limit"
+            )
+            rows = self.client.run(statement, {"scope": scope, "limit": limit})
+        return [
+            Recall("entry", str(row.get("text", "")), str(row.get("source", "")), str(row.get("id", "")))
+            for row in rows
+        ]
+
+    def _recall_relations(self, entity_ids: set[str], limit: int) -> list[Recall]:
+        """The relations one hop out from these entities, each with its statement."""
+        if not entity_ids or limit <= 0:
+            return []
+        names = {entity.id: entity.name for entity in self.entities()}
+        found = [
+            relation
+            for relation in self.current_relations()
+            if relation.subject in entity_ids or relation.object in entity_ids
+        ]
+        found.sort(key=lambda relation: relation.ts, reverse=True)
+        return [
+            Recall(
+                "relation",
+                f"{names.get(relation.subject, relation.subject)} {relation.predicate} "
+                f"{names.get(relation.object, relation.object)}: {relation.statement}",
+                relation.source,
+                relation.id,
+            )
+            for relation in found[:limit]
+        ]
+
+    def recall_entity(self, name: str, *, relations_limit: int = RECALL_RELATIONS) -> list[Recall]:
+        """An entity's relations, one hop out, through the merge chain."""
+        wanted = {name.strip().lower()}
+        ids = {
+            entity.id
+            for entity in self.entities()
+            if entity.name.strip().lower() in wanted
+            or any(alias.strip().lower() in wanted for alias in entity.aliases)
+        }
+        return self._recall_relations(ids, relations_limit)
+
+    def recall_theme(self, name: str, *, entries_limit: int = RECALL_ENTRIES,
+                     relations_limit: int = RECALL_RELATIONS) -> list[Recall]:
+        """The entries and relations of a theme: what is filed under it, newest first."""
+        in_theme = {row["entity_name"] for row in self.membership() if row["theme"] == name}
+        if not in_theme:
+            return []
+        ids = {entity.id for entity in self.entities() if entity.name in in_theme}
+        return self._recall_entries(names=sorted(in_theme), limit=entries_limit) + self._recall_relations(
+            ids, relations_limit
+        )
+
+    def recall(self, *, themes: tuple[str, ...] | list[str] = (), entities: tuple[str, ...] | list[str] = (),
+               scope: str = "", entries_limit: int = RECALL_ENTRIES,
+               relations_limit: int = RECALL_RELATIONS) -> list[Recall]:
+        """What the graph knows, bounded: entries first, then relations, never more than the caps.
+
+        The caller names what it wants by theme, by entity, or by scope; nothing here
+        decides what matters, and nothing here lets the result grow past the caps.
+        """
+        items: list[Recall] = []
+        for theme in themes:
+            items += self.recall_theme(theme, entries_limit=entries_limit, relations_limit=relations_limit)
+        for entity in entities:
+            items += self.recall_entity(entity, relations_limit=relations_limit)
+        if scope:
+            items += self._recall_entries(scope=scope, limit=entries_limit)
+        seen: set[tuple[str, str]] = set()
+        unique: list[Recall] = []
+        for item in items:
+            key = (item.kind, item.id or item.text)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(item)
+        entries = [item for item in unique if item.kind == "entry"][:entries_limit]
+        relations = [item for item in unique if item.kind == "relation"][:relations_limit]
+        return entries + relations
+
+    # -- reorganisation -----------------------------------------------------
+    def current_filing(self, entity: Entity, theme: Theme | None = None) -> Filing | None:
+        """The filing that still stands for this entity, in this theme when one is named."""
+        current = self.current_filings()
+        for filing in current:
+            if filing.entity != entity.id:
+                continue
+            if theme is None or filing.theme == theme.id:
+                return filing
+        return None
+
+    def refile(self, entity: Entity, theme: Theme, source: str) -> Filing:
+        """Move an entity to another theme as a new filing that supersedes the old one.
+
+        The previous filing stays readable, so "why was this under isolation last week"
+        still has an answer.
+        """
+        previous = self.current_filing(entity)
+        return self.file_under(entity, theme, source, supersedes=previous.id if previous else "")
+
+    def repoint_relation(self, relation: Relation, subject: Entity, object_: Entity, source: str) -> Relation:
+        """A relation whose end changed is a new relation that supersedes the old one.
+
+        The old node keeps the ends it was written with: nothing is edited in place, and
+        a reader who walks the supersession chain sees what changed and when.
+        """
+        if (subject.id, object_.id) == (relation.subject, relation.object):
+            return relation
+        return self.write_relation(
+            subject, relation.predicate, relation.statement, object_, source, supersedes=relation.id
+        )
 
     def verify(self) -> bool:
         """Every node still hashes to what it claims."""

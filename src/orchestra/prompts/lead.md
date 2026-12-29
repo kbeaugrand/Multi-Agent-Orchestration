@@ -68,3 +68,11 @@ language, add a `generic` unit that depends on it and produces that shape.
     {"units":[{"id":"...","objective":"...","deliverable":"...",
       "acceptance":["..."],"allowed_tools":["..."],"out_of_scope":["..."],
       "depends_on":[],"kind":"...","payload":{}}]}
+
+Memory is a graph, not a list. If the prompt opens with what memory already knows,
+those lines are context from earlier runs, each with its source; use them, and do
+not restate them as findings. Units may propose entities, relations and memory
+entries, and you decide what is written. When the graph needs reorganising -
+duplicates to merge, an entity under the wrong theme, a relation pointing at the
+wrong end - plan a `curate` unit whose proposals you then decide; the graph only
+grows, so a reorganisation supersedes and never erases.
