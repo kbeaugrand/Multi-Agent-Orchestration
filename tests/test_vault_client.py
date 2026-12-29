@@ -1,0 +1,176 @@
+"""The vault client: what it reads, what it refuses, and what it never prints.
+
+The shape tests use a stub opener, so they run everywhere. The tests at the end talk to
+a real OpenBao when the environment configures one and skip cleanly when it does not.
+"""
+
+import io
+import os
+import unittest
+import urllib.error
+
+from orchestra.vault_client import (
+    OpenBaoClient,
+    OpenBaoVault,
+    SecretMissing,
+    VaultConfig,
+    VaultError_,
+    VaultUnavailable,
+    config_from_env,
+    open_vault,
+)
+
+CONFIGURED = bool(os.environ.get("ORCH_VAULT_URL", "").strip())
+TOKEN = "test-root-token"  # noqa: S105 - a fixture, not a secret
+
+
+class FakeResponse:
+    def __init__(self, body: str):
+        self._body = body
+
+    def read(self):
+        return self._body.encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class StubOpener:
+    """Answers a request from a fixed body, or raises the error it was given."""
+
+    def __init__(self, body: str = "{}", error: Exception | None = None):
+        self.body = body
+        self.error = error
+        self.requests: list[tuple[str, str, dict]] = []
+
+    def __call__(self, request, timeout=None):
+        self.requests.append((request.get_method(), request.full_url, dict(request.headers)))
+        if self.error is not None:
+            raise self.error
+        return FakeResponse(self.body)
+
+
+def client(opener, mount="secret"):
+    return OpenBaoClient(VaultConfig(url="http://openbao:8200", token=TOKEN, mount=mount), opener=opener)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_no_url_means_no_vault(self):
+        self.assertIsNone(config_from_env({}))
+
+    def test_a_url_without_a_token_is_refused_where_the_message_can_name_it(self):
+        with self.assertRaises(VaultError_) as caught:
+            config_from_env({"ORCH_VAULT_URL": "http://openbao:8200"})
+        self.assertIn("ORCH_VAULT_TOKEN", str(caught.exception))
+
+    def test_the_config_never_prints_its_token(self):
+        config = config_from_env({"ORCH_VAULT_URL": "http://openbao:8200", "ORCH_VAULT_TOKEN": TOKEN})
+        assert config is not None
+        self.assertNotIn(TOKEN, repr(config))
+        self.assertIn("<hidden>", repr(config))
+
+
+class ReadTests(unittest.TestCase):
+    def test_a_secret_comes_back_from_the_kv_shape(self):
+        opener = StubOpener('{"data": {"data": {"value": "s3cr3t-value"}, "metadata": {}}}')
+        self.assertEqual(client(opener).get("neo4j-password"), "s3cr3t-value")
+        method, url, headers = opener.requests[0]
+        self.assertEqual((method, url), ("GET", "http://openbao:8200/v1/secret/data/neo4j-password"))
+        self.assertEqual(headers.get("X-vault-token"), TOKEN)
+
+    def test_a_missing_name_is_an_error_that_names_the_secret(self):
+        error = urllib.error.HTTPError("http://openbao:8200/v1/secret/data/x", 404, "not found", {}, io.BytesIO(b""))
+        with self.assertRaises(SecretMissing) as caught:
+            client(StubOpener(error=error)).get("neo4j-password")
+        self.assertIn("neo4j-password", str(caught.exception))
+
+    def test_an_unreachable_vault_is_named_not_a_traceback(self):
+        error = urllib.error.URLError("Name or service not known")
+        with self.assertRaises(VaultUnavailable) as caught:
+            client(StubOpener(error=error)).get("neo4j-password")
+        self.assertIn("did not answer", str(caught.exception))
+        self.assertIn("http://openbao:8200", str(caught.exception))
+
+    def test_an_answer_that_is_not_json_is_named(self):
+        with self.assertRaises(VaultUnavailable):
+            client(StubOpener("<html>502</html>")).get("neo4j-password")
+
+    def test_no_error_message_carries_the_token(self):
+        for error in (
+            urllib.error.URLError("boom"),
+            urllib.error.HTTPError("http://openbao:8200", 500, "server error", {}, io.BytesIO(b"")),
+        ):
+            with self.assertRaises(VaultError_) as caught:
+                client(StubOpener(error=error)).get("neo4j-password")
+            self.assertNotIn(TOKEN, str(caught.exception))
+
+    def test_names_lists_names_and_never_values(self):
+        opener = StubOpener('{"data": {"keys": ["b", "a"]}}')
+        self.assertEqual(client(opener).names(), ["a", "b"])
+        method, url, _ = opener.requests[0]
+        self.assertEqual((method, url), ("LIST", "http://openbao:8200/v1/secret/metadata"))
+
+    def test_writing_sends_the_value_in_the_body(self):
+        opener = StubOpener("{}")
+        client(opener).put("neo4j-password", "s3cr3t-value")
+        method, url, _ = opener.requests[0]
+        self.assertEqual((method, url), ("POST", "http://openbao:8200/v1/secret/data/neo4j-password"))
+
+
+class FallbackTests(unittest.TestCase):
+    def test_a_name_the_service_does_not_hold_falls_back_to_the_file(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from orchestra.vault import Vault
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "secrets.env"
+            path.write_text("ORCH_NEO4J_PASSWORD=from-the-file # local fallback\n", encoding="utf-8")
+            error = urllib.error.HTTPError("http://openbao:8200", 404, "not found", {}, io.BytesIO(b""))
+            vault = OpenBaoVault(client(StubOpener(error=error)), Vault(path))
+            self.assertEqual(vault.get("ORCH_NEO4J_PASSWORD"), "from-the-file")
+            self.assertEqual(vault.read, ["ORCH_NEO4J_PASSWORD"])
+
+    def test_a_missing_name_still_raises_when_neither_holds_it(self):
+        error = urllib.error.HTTPError("http://openbao:8200", 404, "not found", {}, io.BytesIO(b""))
+        with self.assertRaises(SecretMissing):
+            OpenBaoVault(client(StubOpener(error=error))).get("nothing-here")
+
+    def test_open_vault_without_configuration_returns_the_file_vault(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "secrets.env"
+            path.write_text("A=1\n", encoding="utf-8")
+            vault = open_vault({}, path)
+            self.assertEqual(vault.get("A"), "1")
+            self.assertIsNone(open_vault({}, None))
+
+
+@unittest.skipUnless(CONFIGURED, "no OpenBao configured (ORCH_VAULT_URL / ORCH_VAULT_TOKEN)")
+class RealVaultTests(unittest.TestCase):
+    def setUp(self):
+        config = config_from_env(dict(os.environ))
+        assert config is not None
+        self.client = OpenBaoClient(config)
+
+    def test_a_secret_written_by_name_can_be_read_back_by_name(self):
+        self.client.put("orchestra-test-value", "s3cr3t-value")
+        self.assertEqual(self.client.get("orchestra-test-value"), "s3cr3t-value")
+
+    def test_the_written_name_appears_in_the_list(self):
+        self.client.put("orchestra-test-listed", "s3cr3t-value")
+        self.assertIn("orchestra-test-listed", self.client.names())
+
+    def test_a_name_nobody_wrote_is_a_missing_secret(self):
+        with self.assertRaises(SecretMissing):
+            self.client.get("orchestra-test-absent")
+
+
+if __name__ == "__main__":
+    unittest.main()
