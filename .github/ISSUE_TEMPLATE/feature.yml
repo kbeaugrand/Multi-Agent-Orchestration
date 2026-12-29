@@ -1,0 +1,50 @@
+name: Feature or change
+description: Propose a feature, a refactor or any behaviour change. Spec driven: the acceptance criteria decide when it is done.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One issue, one change. If this is a change that already exists in the code and
+        is only now being written down, say so in the first line of the problem.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is wrong or missing today, and why it matters. Facts, not preferences.
+      placeholder: Today the console shows a session list but no way to tell a running session from a finished one...
+    validations:
+      required: true
+  - type: textarea
+    id: specification
+    attributes:
+      label: Specification
+      description: What the change must do. Enough that someone else could implement it without asking you.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: One per line, each checkable by running something. These become the checklist of the pull request.
+      placeholder: |
+        - [ ] a running session page refreshes every 2s, a finished one does not
+        - [ ] the exchange graph is derived from the catalog, not from a separate store
+        - [ ] rendering every page leaves the catalog row count unchanged
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What this issue deliberately does not do, so the next person does not assume it did.
+    validations:
+      required: true
+  - type: textarea
+    id: gates
+    attributes:
+      label: Gates and risks
+      description: Which CI gates does this change put at risk, and what could it break in the isolation guarantees?
+    validations:
+      required: false

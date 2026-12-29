@@ -304,6 +304,13 @@ The rules above follow the published evidence on multi-agent systems, not taste:
   validated procedures rather than prose, with an acceptance gate and a regression
   budget.
 
+## Contributing
+
+Every change goes through the same loop: an issue carrying the specification and its
+acceptance criteria, a branch, a pull request, a green CI, a review, and a merge
+commit. History is never rewritten and the gates are not advisory. The details, the
+gate table and what the gates do not prove are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 MIT - see [LICENSE](LICENSE).

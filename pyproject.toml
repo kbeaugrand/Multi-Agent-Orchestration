@@ -21,7 +21,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["ruff>=0.6", "mypy>=1.10"]
+dev = ["ruff>=0.6", "mypy>=1.10", "coverage>=7"]
 
 [project.scripts]
 orchestra = "orchestra.cli:main"

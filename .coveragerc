@@ -1,0 +1,15 @@
+# Coverage configuration for the CI gate.
+#
+# Scope: the orchestrator process only. Worker and verifier agents run as
+# subprocesses, so their lines are not counted here; they are covered
+# behaviourally by the container job, which runs the whole demo inside the image.
+[run]
+source = src/orchestra
+omit =
+    src/orchestra/__main__.py
+
+[report]
+fail_under = 70
+show_missing = true
+skip_covered = false
+precision = 0

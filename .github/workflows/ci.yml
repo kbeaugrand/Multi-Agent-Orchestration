@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: install dev tools
-        run: pip install "ruff>=0.6" "mypy>=1.10"
+        run: pip install "ruff>=0.6" "mypy>=1.10" "coverage>=7"
       - name: lint
         run: ruff check src tests
       - name: types
@@ -31,6 +31,14 @@ jobs:
         run: |
           export PYTHONPATH=src
           python -m unittest discover -s tests -t . -v
+      - name: coverage
+        if: matrix.python == '3.11'
+        run: |
+          # Threshold and scope live in .coveragerc: the orchestrator process only,
+          # the subprocess agents are covered by the container job below.
+          export PYTHONPATH=src ORCH_WORKSPACE=$PWD/workspace ORCH_INPUTS=$PWD/data
+          python -m coverage run -m unittest discover -s tests -t .
+          python -m coverage report
       - name: sandbox guarantees (host)
         run: |
           export PYTHONPATH=src ORCH_WORKSPACE=$PWD/workspace ORCH_INPUTS=$PWD/data
