@@ -167,9 +167,17 @@ someone without Docker:
 
 ```sh
 orchestra chat --start           # stack + run + conversation, no ids to manage
+orchestra chat --start --llm     # the same with the llm profile (a real model)
+orchestra chat --start --mock    # force the deterministic mock model
 orchestra chat --start --local   # same, without Docker
 orchestra session                # start a run and talk to it, in this process
 ```
+
+`--start` builds the image first (`docker compose build`, so the container never runs
+the previous code), then brings the stack up, then runs `session` in `orchestra` or, with
+the `llm` profile, in `orchestra-llm`. Without `--llm` or `--mock` it reads
+`ORCH_PROVIDER` from `.env`: a person who configured LM Studio gets their model, not the
+mock one. `--no-build` skips the build when you know the image is current.
 
 Re-consumption is real, not decorative: a session looks for a skill whose gate
 passed, records `skill_reused`, passes its path into every audit contract, and the
