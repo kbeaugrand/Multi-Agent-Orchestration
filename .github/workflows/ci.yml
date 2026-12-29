@@ -65,6 +65,10 @@ jobs:
         run: docker compose build
       - name: start the web profile, with exactly one allowlisted host
         run: |
+          # The allowlist has to reach every compose command in this job, not just the
+          # one that starts the containers: an unset variable means "refuse everything",
+          # which is the right default and a confusing failure to debug.
+          echo "ORCH_WEB_ALLOWED_HOSTS=pages" >> "$GITHUB_ENV"
           ORCH_WEB_ALLOWED_HOSTS=pages docker compose --profile web up -d webproxy browser pages
           docker compose --profile web ps
       - name: a page on the allowlisted host loads and is captured
