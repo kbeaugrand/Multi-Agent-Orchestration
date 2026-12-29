@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -70,10 +71,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 2
     config = Config.from_env()
     lead = Lead(config, task)
-    result = lead.execute()
+    try:
+        result = lead.execute()
+    finally:
+        lead.registry.close()
+        lead.catalog.close()
     _record_chat_request(config, task, result)
     _hand_back_artifacts(config)
-    print(json.dumps(result, indent=2))
+    # Keep a direct answer on one line so a session can recover it even if
+    # the child finished before the console connected.
+    print(json.dumps(result, indent=None if "reply" in result else 2))
     return 0 if result["status"] == "accepted" else 1
 
 
@@ -663,12 +670,12 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
     suffix = f"-{index}" if index > 1 else ""
     run_id = args.run or f"{session}{suffix}"
     socket_path = config.workspace / "runs" / run_id / "console.sock"
-    command = args.command or f"{sys.executable} -m orchestra run --task {shlex.quote(task)}"
+    command = shlex.split(args.command) if args.command else [sys.executable, "-m", "orchestra", "run", "--task", task]
     env = dict(os.environ)
     env.update({"ORCH_CONSOLE": "1", "ORCH_RUN_ID": run_id, "ORCH_CHAT_SESSION": session})
 
     child = subprocess.Popen(  # noqa: S603 - the command is the operator's, by design
-        shlex.split(command),
+        command,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -682,10 +689,28 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
         for line in child.stdout:
             tail.append(line.rstrip("\n"))
 
-    threading.Thread(target=drain, daemon=True).start()
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+
+    def direct_reply() -> str | None:
+        if child.returncode != 0 or args.command:
+            return None
+        reader.join()
+        if not tail or not tail[-1].startswith("{"):
+            return None
+        result = json.loads(tail[-1])
+        return result.get("reply") if result.get("run_id") == run_id else None
+
     try:
         deadline = time.time() + args.wait
         status, client, first = _attach_console(socket_path, deadline, running=lambda: child.poll() is None)
+        if status in (ATTACH_EXITED, ATTACH_CLOSED):
+            # A direct reply can finish before anyone attaches: its result line carries it.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=10)
+            if reply := direct_reply():
+                print(reply, flush=True)
+                return 0
         if status == ATTACH_EXITED:
             code = child.poll()
             print(f"session: the run exited ({code}) before its console appeared", file=sys.stderr)
@@ -708,7 +733,7 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
             return 2
         print(f"attached to {run_id}. Ctrl-D detaches and stops this run.", flush=True)
         outcome = _talk(client, run_id, first)
-        if outcome != TALK_CLOSED:
+        if outcome not in (TALK_CLOSED, TALK_REPLIED):
             return 0
         # The console closed. This process owns the child, so it can say whether the run
         # finished or died - and a death must not be reported as a completion.
@@ -717,6 +742,12 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
         except subprocess.TimeoutExpired:  # pragma: no cover - a child that will not exit
             child.terminate()
             child.wait(timeout=10)
+        if reply := direct_reply():
+            if outcome != TALK_REPLIED:
+                print(reply, flush=True)
+            return 0
+        if outcome == TALK_REPLIED and child.returncode == 0:
+            return 0
         for line in list(tail)[-5:]:
             print(f"  {line[:300]}", file=sys.stderr)
         if child.returncode not in (0, None):
@@ -930,6 +961,8 @@ TALK_DETACHED = "detached"
 #: The orchestrator closed the link: the run finished, or it died. Only the caller that
 #: owns the child process can tell which, so this is not a return code on its own.
 TALK_CLOSED = "closed"
+#: The console displayed a final answer. Do not print it a second time.
+TALK_REPLIED = "replied"
 
 
 def _talk(client: Any, run_id: str, first: dict[str, Any] | None = None) -> str:
@@ -939,14 +972,21 @@ def _talk(client: Any, run_id: str, first: dict[str, Any] | None = None) -> str:
     pending: dict[str, Any] | None = None
     if first is not None:
         print(render(first), flush=True)
+        if first.get("type") == "say" and first.get("final"):
+            return TALK_REPLIED
         pending = first if first.get("type") in {"ask", "validate"} else None
     try:
         while True:
             if pending is None:
-                message = client.receive(timeout=None)
+                try:
+                    message = client.receive(timeout=None)
+                except (ConnectionResetError, ConnectionAbortedError):
+                    return TALK_CLOSED
                 if message is None:
                     return TALK_CLOSED
                 print(render(message), flush=True)
+                if message.get("type") == "say" and message.get("final"):
+                    return TALK_REPLIED
                 pending = message if message.get("type") in {"ask", "validate"} else None
                 continue
             try:

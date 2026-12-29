@@ -28,6 +28,16 @@ class SandboxTests(unittest.TestCase):
         with self.assertRaises(PathEscape):
             self.sandbox.wpath("../escape.txt")
 
+    def test_the_root_can_be_listed_but_not_escaped(self):
+        for relative in (".", "", "./"):
+            with self.subTest(relative=relative):
+                self.assertEqual(self.sandbox.listdir(relative, where="inputs"), ["module.py"])
+        for relative in ("..", "./.."):
+            with self.subTest(relative=relative), self.assertRaises(PathEscape):
+                self.sandbox.listdir(relative, where="inputs")
+        with self.assertRaises(PathEscape):
+            self.sandbox.write_text(".", "x")
+
     def test_absolute_path_is_refused(self):
         with self.assertRaises(PathEscape):
             self.sandbox.wpath("/etc/passwd")

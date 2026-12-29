@@ -4,6 +4,8 @@ Runs the real stack in subprocesses with the offline provider, so it is the same
 code path the container runs.
 """
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -109,6 +111,31 @@ class EndToEndTests(unittest.TestCase):
 
     def test_isolation_check_passes_on_the_host(self):
         self.assertEqual(main(["isolation-check"]), 0)
+
+    def test_a_request_without_the_demo_repository_runs_a_generic_unit(self):
+        inputs = Path(self._tmp.name) / "inputs"
+        inputs.mkdir()
+        (inputs / "notes.txt").write_text("Release on 2027-03-01.\n", encoding="utf-8")
+        os.environ["ORCH_INPUTS"] = str(inputs)
+        self.assertEqual(main(["run", "--task", "Summarise the notes in the inputs."]), 0)
+
+        run_dir = self.workspace / "runs" / "run-e2e-0001"
+        registry = json.loads((run_dir / "registry.json").read_text(encoding="utf-8"))
+        self.assertEqual([(t["id"], t["status"]) for t in registry["tasks"]], [("answer", "accepted")])
+        answer = (run_dir / "artifacts" / "answer.md").read_text(encoding="utf-8")
+        self.assertIn("Summarise the notes in the inputs.", answer)
+        self.assertFalse((self.workspace / "skills" / "repository-static-audit").exists())
+
+    def test_the_run_result_carries_the_answer_people_read(self):
+        inputs = Path(self._tmp.name) / "inputs"
+        inputs.mkdir()
+        os.environ["ORCH_INPUTS"] = str(inputs)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["run", "--task", "List the inputs."]), 0)
+        result = json.loads(out.getvalue())
+        self.assertIn("List the inputs.", result["answer"])
+        self.assertTrue(result["answer"].endswith("Report: runs/run-e2e-0001/report.md"))
 
 
 if __name__ == "__main__":

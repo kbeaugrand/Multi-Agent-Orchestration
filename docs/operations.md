@@ -160,6 +160,8 @@ the budget is checked on every charge and stops the run instead of overspending.
 ## Upgrading the demo task
 
 The task is intentionally one plug-in: `src/orchestra/demo/audit.py` holds the rules
-and their verifier. A different task needs a planner that emits its contracts, a
-worker handler for its `kind`, and a deterministic check in the verifier. Nothing in
-the scheduler, the registry, the sandbox or the skill gate has to change.
+and their verifier. Most requests need no plug-in at all: the lead plans `generic`
+units, which a model works with the granted tools. A task that needs deterministic
+ground truth, as the audit does, adds a worker handler for its `kind` and a
+deterministic check in the verifier. Nothing in the scheduler, the registry, the
+sandbox or the skill gate has to change.

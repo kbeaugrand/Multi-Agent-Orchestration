@@ -61,6 +61,10 @@ class ConfigDefaultsTest(unittest.TestCase):
         self.assertEqual(_config(ORCH_REASONING_LEAD="none").reasoning_lead, "none")
         self.assertEqual(_config(ORCH_REASONING_SKILL="").reasoning_skill, "")
 
+    def test_the_extreme_efforts_a_server_may_support_are_accepted(self) -> None:
+        self.assertEqual(_config(ORCH_REASONING_LEAD="xhigh").reasoning_lead, "xhigh")
+        self.assertEqual(_config(ORCH_REASONING_WORKER="minimal").reasoning_worker, "minimal")
+
     def test_a_nonsense_value_is_refused_at_startup(self) -> None:
         with self.assertRaises(ConfigError):
             _config(ORCH_REASONING_WORKER="very")

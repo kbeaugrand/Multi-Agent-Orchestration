@@ -68,6 +68,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(child["ORCH_API_KEY"], "secret-key")
         self.assertNotIn("SECRET_THAT_MUST_NOT_LEAK", child)
 
+    @unittest.skipUnless(os.name == "nt", "SYSTEMROOT only matters on Windows")
+    def test_a_windows_child_keeps_systemroot_so_it_can_resolve_the_model_host(self):
+        with env(SYSTEMROOT=r"C:\Windows"):
+            self.assertEqual(Config.from_env().child_env()["SYSTEMROOT"], r"C:\Windows")
+
 
 class ProviderAllowlistTests(unittest.TestCase):
     def test_a_host_outside_the_allowlist_is_refused(self):

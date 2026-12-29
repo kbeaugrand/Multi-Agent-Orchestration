@@ -289,8 +289,15 @@ class ConsoleServer:
             self._socket.close()
             self._socket = None
         for path in (self.path, token_path(self.path)):
-            if path.exists():
-                path.unlink()
+            # A fast reply can finish while the Windows client is still reading these files.
+            for attempt in range(3):
+                try:
+                    path.unlink(missing_ok=True)
+                    break
+                except PermissionError as exc:
+                    if getattr(exc, "winerror", None) != 32 or attempt == 2:
+                        raise
+                    time.sleep(0.02)
 
     def serve_forever(self) -> None:  # pragma: no cover - the loop is exercised in tests
         while self._socket is not None:

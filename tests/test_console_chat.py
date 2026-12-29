@@ -198,6 +198,39 @@ class SessionCommandTest(unittest.TestCase):
         self.env.stop()
         self._tmp.cleanup()
 
+    def test_direct_reply_is_shown_once_even_if_the_child_finishes_before_attach(self) -> None:
+        final = {"type": "say", "text": "Bonjour !", "final": True}
+        scenarios = {
+            "exited before attach": None,
+            "answer is the first message": [final],
+            "answer after progress": [{"type": "say", "text": "thinking"}, final],
+        }
+        for name, messages in scenarios.items():
+            with self.subTest(name), mock.patch("subprocess.Popen") as popen, mock.patch.object(
+                console_link, "ConsoleClient"
+            ) as client:
+                child = popen.return_value
+                child.returncode = 0
+                child.stdout = io.StringIO('{"run_id":"chat-01","reply":"Bonjour !"}\n')
+                if messages is None:
+                    child.poll.return_value = 0
+                else:
+                    child.poll.return_value = None
+
+                    def connect(child: mock.Mock = child) -> mock.Mock:
+                        child.poll.return_value = 0
+                        return client.return_value.connect.return_value
+
+                    client.return_value.connect.side_effect = connect
+                    client.return_value.connect.return_value.receive.side_effect = list(messages)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = _cmd_session(_session_args(run="chat-01", task="Bonjour"))
+                self.assertEqual(code, 0)
+                self.assertEqual(out.getvalue().count("Bonjour !"), 1)
+                self.assertEqual(err.getvalue(), "")
+                self.assertEqual(client.return_value.connect.called, messages is not None)
+
     def test_it_starts_the_run_attaches_and_stops_it_on_detach(self) -> None:
         client = mock.MagicMock()
         client.connect.return_value = client

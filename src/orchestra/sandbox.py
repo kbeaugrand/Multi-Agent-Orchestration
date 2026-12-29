@@ -52,6 +52,20 @@ def _clean(relative: str) -> str:
     return normalised
 
 
+def _without_extended_prefix(path: Path, root: Path) -> Path:
+    r"""Drop a ``\\?\`` prefix Windows realpath can leave when a directory appears mid-call.
+
+    The prefix only names the same location in another namespace; without this, a
+    sibling worker creating a shared parent made a path inside the root look outside it.
+    """
+    text, base = str(path), str(root)
+    if os.name != "nt" or not text.startswith("\\\\?\\") or base.startswith("\\\\?\\"):
+        return path
+    if text.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + text[len("\\\\?\\UNC\\") :])
+    return Path(text[len("\\\\?\\") :])
+
+
 class Sandbox:
     """Resolves and guards every filesystem access made by an agent."""
 
@@ -70,7 +84,7 @@ class Sandbox:
         cleaned = _clean(relative)
         candidate = root / cleaned
         # resolve() follows symlinks; the result must stay inside the root.
-        resolved = candidate.resolve()
+        resolved = _without_extended_prefix(candidate.resolve(), root)
         if resolved != root and root not in resolved.parents:
             raise PathEscape(f"path escapes its root: {relative!r} -> {resolved}")
         if write:
@@ -104,7 +118,10 @@ class Sandbox:
 
     def listdir(self, relative: str = ".", *, where: str = "inputs") -> list[str]:
         root = self.inputs_root if where == "inputs" else self.workspace_root
-        path = self._resolve(root, relative, write=False)
+        # Listing the root is a read every agent needs; _clean refuses "." because
+        # nothing may be written to or read as the root itself.
+        at_root = isinstance(relative, str) and posixpath.normpath(relative.strip().replace("\\", "/") or ".") == "."
+        path = root if at_root else self._resolve(root, relative, write=False)
         if not path.is_dir():
             raise SandboxError(f"not a directory: {relative}")
         return sorted(p.name for p in path.iterdir() if not p.name.startswith("."))

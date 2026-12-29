@@ -57,6 +57,8 @@ class MockProvider(Provider):
             text = self._plan(metadata)
         elif tag == "classify":
             text = self._classify(metadata)
+        elif tag == "work":
+            text = self._work(metadata)
         elif tag == "verify":
             text = self._verify(metadata)
         elif tag == "skill":
@@ -74,6 +76,20 @@ class MockProvider(Provider):
     def _plan(self, metadata: dict[str, Any]) -> str:
         modules: list[str] = list(metadata.get("modules", []))
         run_prefix: str = metadata.get("run_prefix", "runs/run")
+        if not modules:
+            # No demo repository: one generic unit, so the generic worker path runs offline.
+            task = " ".join(str(metadata.get("task") or "the request").split())
+            unit = {
+                "id": "answer",
+                "objective": f"Answer this request from the read-only inputs: {task}"[:600],
+                "deliverable": f"{run_prefix}/artifacts/answer.md",
+                "acceptance": ["the answer addresses the request", "it names only inputs that were listed"],
+                "allowed_tools": ["inputs.list"],
+                "out_of_scope": ["modifying the inputs"],
+                "kind": "generic",
+                "payload": {},
+            }
+            return json.dumps({"units": [unit]}, indent=2)
         units: list[dict[str, Any]] = []
         for module in modules:
             stem = module.replace(".py", "")
@@ -136,6 +152,19 @@ class MockProvider(Provider):
                 }
             )
         return json.dumps({"findings": classified}, indent=2)
+
+    def _work(self, metadata: dict[str, Any]) -> str:
+        """First turn lists the inputs when granted, the next one finishes."""
+        contract = metadata.get("contract") or {}
+        tools = contract.get("allowed_tools") or []
+        if metadata.get("turns", 0) == 0 and "inputs.list" in tools:
+            return json.dumps({"tool": "inputs.list", "args": {"relative": "."}})
+        objective = str(contract.get("objective", ""))
+        if str(contract.get("deliverable", "")).endswith(".json"):
+            content: Any = {"objective": objective, "turns": metadata.get("turns", 0)}
+        else:
+            content = f"# {contract.get('id', 'unit')}\n\n{objective}\n\nOffline mock answer: no model reasoning.\n"
+        return json.dumps({"final": {"summary": "mock deliverable written", "content": content}})
 
     def _verify(self, metadata: dict[str, Any]) -> str:
         criteria = metadata.get("acceptance", [])
