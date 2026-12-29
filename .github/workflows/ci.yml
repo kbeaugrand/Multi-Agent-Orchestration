@@ -65,6 +65,14 @@ jobs:
         run: docker compose run --rm --no-TTY orchestra run
       - name: prove the isolation from inside
         run: docker compose run --rm --no-TTY orchestra isolation-check --container
+      - name: prove it from inside a sibling container
+        run: |
+          export ORCH_HOST_WORKSPACE="$PWD/workspace"
+          docker compose up -d trigger
+          docker compose run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_LAUNCHER_IMAGE=orchestra-demo:local \
+            orchestra isolation-check --container
+          docker compose logs trigger | tail -20
       - name: keep the run report
         if: always()
         uses: actions/upload-artifact@v4

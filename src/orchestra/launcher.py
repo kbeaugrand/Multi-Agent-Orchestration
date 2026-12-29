@@ -16,6 +16,7 @@ without a daemon.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets as _secrets
 import subprocess
@@ -92,13 +93,26 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
         raise LaunchRefused("the unit directory may not contain the store")
 
 
-def docker_args(request: ContainerRequest, *, workspace: Path, unit_dir: Path, name: str) -> list[str]:
+def docker_args(
+    request: ContainerRequest,
+    *,
+    workspace: Path,
+    unit_dir: Path,
+    name: str,
+    host_workspace: Path | None = None,
+) -> list[str]:
     """Build the ``docker run`` argv for a validated request.
 
     Everything that keeps the container small is set here and cannot be overridden
     by the caller: no privileged, no capabilities, no network unless declared, one
     bind mount, a read-only root, a pids limit, and ``--rm`` so nothing survives.
     """
+    # The daemon resolves bind sources on the host, not inside this container. When
+    # the launcher runs in a container with the workspace mounted, the host path of
+    # that same directory must be passed in, or the sibling gets an empty mount.
+    bind_source = unit_dir
+    if host_workspace is not None:
+        bind_source = Path(host_workspace) / "runs" / "exec" / request.unit_id
     args = [
         "docker",
         "run",
@@ -123,7 +137,7 @@ def docker_args(request: ContainerRequest, *, workspace: Path, unit_dir: Path, n
         "--tmpfs",
         TMPFS,  # noexec, nosuid, bounded: a scratch space, not a hiding place
         "-v",
-        f"{unit_dir}:/unit:rw",
+        f"{bind_source}:/unit:rw",
     ]
     for key, value in sorted(request.env.items()):
         args += ["--env", f"{key}={value}"]
@@ -164,7 +178,14 @@ def execute(
     unit_dir = workspace / "runs" / "exec" / request.unit_id
     unit_dir.mkdir(parents=True, exist_ok=True)
     name = f"orchestra-unit-{request.unit_id}-{_secrets.token_hex(4)}"
-    args = docker_args(request, workspace=workspace, unit_dir=unit_dir, name=name)
+    host_workspace = os.environ.get("ORCH_HOST_WORKSPACE", "").strip()
+    args = docker_args(
+        request,
+        workspace=workspace,
+        unit_dir=unit_dir,
+        name=name,
+        host_workspace=Path(host_workspace) if host_workspace else None,
+    )
     started = clock()
     timed_out = False
     try:
