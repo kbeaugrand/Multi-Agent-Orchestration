@@ -27,6 +27,7 @@ KNOWN_TOOLS: frozenset[str] = frozenset(
         "workspace.write",
         "audit.scan",
         "audit.classify",
+        "code.run",
     }
 )
 

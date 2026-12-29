@@ -1,0 +1,187 @@
+"""Bounded code execution for agents.
+
+An agent that cannot run anything can only assert. This module gives it one way
+to run code, and exactly one: a script executed by the interpreter in a throwaway
+directory under the run, with a timeout, rlimits, a minimal environment and no
+inherited secrets.
+
+What it does not do is sandbox the process beyond the container. The confinement
+below is what keeps a script inside its directory and inside its budget; the
+container (read-only root, one writable volume, no network, non-root) is what
+keeps it inside the machine. On a host without the container, the directory
+confinement is advisory and the docs say so.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import resource
+import shlex
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import Config
+from .registry import Registry
+from .sandbox import Sandbox
+
+MAX_STDOUT = 64_000
+MAX_STDERR = 16_000
+MAX_SCRIPT_BYTES = 200_000
+UNIT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class ExecutionError(RuntimeError):
+    """Raised when a script cannot be executed at all."""
+
+
+@dataclass
+class ExecResult:
+    unit_id: str
+    command: list[str]
+    cwd: str
+    exit_code: int
+    duration_s: float
+    timed_out: bool
+    stdout: str
+    stderr: str
+    stdout_sha256: str
+    files: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "unit_id": self.unit_id,
+            "command": self.command,
+            "cwd": self.cwd,
+            "exit_code": self.exit_code,
+            "duration_s": round(self.duration_s, 3),
+            "timed_out": self.timed_out,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+            "stdout_sha256": self.stdout_sha256,
+            "files": self.files,
+        }
+
+
+def _limits(timeout_s: int) -> Callable[[], None]:
+    """Return a preexec hook that bounds what the child can consume."""
+
+    def apply() -> None:  # pragma: no cover - runs in the child
+        resource.setrlimit(resource.RLIMIT_CPU, (timeout_s + 1, timeout_s + 2))
+        resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+
+    return apply
+
+
+def _env(exec_dir: Path) -> dict[str, str]:
+    """The smallest environment a Python process needs, and nothing else."""
+    src = str(Path(__file__).resolve().parent.parent)
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "PYTHONPATH": src,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONNOUSERSITE": "1",
+        "LANG": "C.UTF-8",
+        "HOME": str(exec_dir),
+        "TMPDIR": str(exec_dir / ".tmp"),
+    }
+
+
+def run_python(
+    config: Config,
+    sandbox: Sandbox,
+    registry: Registry | None,
+    unit_id: str,
+    script: str,
+    *,
+    timeout_s: int | None = None,
+    run_id: str | None = None,
+) -> ExecResult:
+    """Run ``script`` in its own directory and return what happened."""
+    if not script.strip():
+        raise ExecutionError("empty script")
+    if not UNIT_ID.match(unit_id):
+        # The unit id becomes a path segment: a crafted one would place the run
+        # directory outside its own tree, still inside the workspace, which is
+        # exactly the kind of quiet escape the sandbox is meant to prevent.
+        raise ExecutionError(f"invalid unit id: {unit_id!r}")
+    payload = script.encode("utf-8")
+    if len(payload) > MAX_SCRIPT_BYTES:
+        raise ExecutionError(f"script larger than {MAX_SCRIPT_BYTES} bytes")
+
+    run = run_id or config.run_id
+    rel_dir = f"runs/{run}/exec/{unit_id}"
+    sandbox.write_text(f"{rel_dir}/main.py", script)
+    sandbox.write_text(f"{rel_dir}/.tmp/.keep", "")
+    exec_dir = sandbox.wpath(rel_dir, write=True)
+
+    command = [sys.executable, "-I", "-S", "main.py"]
+    budget = timeout_s or config.exec_timeout_s
+    started = time.monotonic()
+    timed_out = False
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            command,
+            cwd=str(exec_dir),
+            env=_env(exec_dir),
+            capture_output=True,
+            timeout=budget,
+            check=False,
+            preexec_fn=_limits(budget),
+        )
+        exit_code = completed.returncode
+        out = completed.stdout.decode("utf-8", errors="replace")
+        err = completed.stderr.decode("utf-8", errors="replace")
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        exit_code = 124
+        out = (exc.stdout or b"").decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else ""
+        err = f"timeout after {budget}s"
+    duration = time.monotonic() - started
+
+    stdout = out[:MAX_STDOUT]
+    stderr = err[:MAX_STDERR]
+    digest = hashlib.sha256(stdout.encode("utf-8")).hexdigest()
+    files = sorted(
+        str(p.relative_to(exec_dir))
+        for p in exec_dir.rglob("*")
+        if p.is_file() and p.name != "main.py"
+    )
+
+    result = ExecResult(
+        unit_id=unit_id,
+        command=command,
+        cwd=rel_dir,
+        exit_code=exit_code,
+        duration_s=duration,
+        timed_out=timed_out,
+        stdout=stdout,
+        stderr=stderr,
+        stdout_sha256=digest,
+        files=files,
+    )
+    sandbox.write_text(f"{rel_dir}/result.json", _json(result.as_dict()))
+    if registry is not None:
+        registry.record_exec(
+            run_id=run,
+            unit_id=unit_id,
+            command=shlex.join(command),
+            exit_code=exit_code,
+            duration_ms=int(duration * 1000),
+            stdout_sha256=digest,
+            stdout_truncated=len(out) > MAX_STDOUT,
+        )
+    return result
+
+
+def _json(payload: object) -> str:
+    import json
+
+    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False)

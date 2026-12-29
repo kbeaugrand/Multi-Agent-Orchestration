@@ -124,6 +124,25 @@ def _cmd_isolation(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _cmd_exec(args: argparse.Namespace) -> int:
+    """Run a script the way an agent would, and print what happened."""
+    from .execution import run_python
+    from .registry import Registry
+
+    config = Config.from_env()
+    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    script = Path(args.script).read_text(encoding="utf-8")
+    registry = Registry(config.workspace / "runs" / config.run_id / "registry.sqlite", config.run_id)
+    try:
+        result = run_python(
+            config, sandbox, registry, args.unit, script, timeout_s=args.timeout, run_id=config.run_id
+        )
+    finally:
+        registry.close()
+    print(json.dumps(result.as_dict(), indent=2, ensure_ascii=False))
+    return 0 if result.exit_code == 0 and not result.timed_out else 1
+
+
 def _cmd_catalog(args: argparse.Namespace) -> int:
     """Print the catalog summary: sessions, agents, skills and the chain head."""
     from .catalog import export_json, open_catalog
@@ -291,6 +310,12 @@ def build_parser() -> argparse.ArgumentParser:
     isolation = sub.add_parser("isolation-check", help="assert the sandbox and container guarantees")
     isolation.add_argument("--container", action="store_true", help="require container-only checks to pass")
     isolation.set_defaults(func=_cmd_isolation)
+
+    exec_parser = sub.add_parser("exec", help="run a script the way an agent would")
+    exec_parser.add_argument("--script", required=True, help="path to the Python file to run")
+    exec_parser.add_argument("--unit", default="manual", help="unit id this execution belongs to")
+    exec_parser.add_argument("--timeout", type=int, default=None, help="seconds before the run is killed")
+    exec_parser.set_defaults(func=_cmd_exec)
     return parser
 
 
