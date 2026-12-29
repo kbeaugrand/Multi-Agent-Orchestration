@@ -210,6 +210,28 @@ class Registry:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def record_mcp_call(
+        self, server: str, unit_id: str, exit_code: int, duration_ms: int, manifest_sha256: str
+    ) -> None:
+        """One row per MCP call. The manifest hash ties the call to what was approved."""
+        self.log(
+            "mcp_call",
+            None,
+            {
+                "server": server,
+                "unit": unit_id,
+                "exit_code": exit_code,
+                "duration_ms": duration_ms,
+                "manifest_sha256": manifest_sha256,
+            },
+        )
+
+    def mcp_calls(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT ts, payload FROM events WHERE kind='mcp_call' ORDER BY seq"
+        ).fetchall()
+        return [{"ts": row["ts"], **json.loads(row["payload"])} for row in rows]
+
     def record_schedule_fired(self, schedule_id: str, fired_at: float, unit_id: str) -> bool:
         """Record a firing once. Returns False when it was already recorded."""
         marker = f"schedule_fired:{schedule_id}:{int(fired_at)}"
@@ -300,6 +322,7 @@ class Registry:
             ],
             "verdicts": self.verdicts(),
             "exec_calls": self.exec_calls(),
+            "mcp_calls": self.mcp_calls(),
         }
         destination.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
 
