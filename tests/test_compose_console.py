@@ -97,3 +97,37 @@ class DockerUpTargetTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MemoryWiringTest(unittest.TestCase):
+    """Every path a person can run must reach the memory database, not a file."""
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_the_llm_profile_reaches_the_memory_database(self) -> None:
+        llm = block(self.text, "orchestra-llm")
+        self.assertIn("- memory", llm)
+        self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", llm)
+        self.assertIn("ORCH_NEO4J_PASSWORD:", llm)
+
+    def test_the_console_reaches_the_memory_database(self) -> None:
+        console = block(self.text, "console")
+        self.assertIn("- memory", console)
+        self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", console)
+
+    def test_the_default_service_still_reaches_it(self) -> None:
+        orchestra = block(self.text, "orchestra")
+        self.assertIn("networks: [memory]", orchestra)
+        self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", orchestra)
+
+    def test_the_network_is_internal_and_the_database_has_no_host_port(self) -> None:
+        self.assertIn("memory:\n    driver: bridge\n    internal: true", self.text)
+        neo4j = block(self.text, "neo4j")
+        self.assertNotIn("ports:", neo4j)
+
+    def test_chat_start_brings_the_database_up_with_the_rest(self) -> None:
+        # One command, or a person has to know to start a database first - and the
+        # README does not say so.
+        cli = Path("src/orchestra/cli.py").read_text(encoding="utf-8")
+        self.assertIn('"up", "-d", "neo4j", "trigger", "scheduler", "console"', cli)
