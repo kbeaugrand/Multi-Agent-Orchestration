@@ -400,6 +400,13 @@ class Lead:
             )
             known.add(key)
 
+    def _guarded(self) -> None:
+        from ..vault import GuardedProvider, from_env
+
+        vault = from_env()
+        if vault.names():
+            self.provider = GuardedProvider(self.provider, vault)
+
     def _close(self, status: str, plan: list[TaskContract], plan_markdown: str) -> dict[str, Any]:
         tasks = self.registry.all_tasks()
         verdicts = self.registry.verdicts()

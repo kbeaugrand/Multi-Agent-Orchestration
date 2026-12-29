@@ -42,6 +42,7 @@ merge (see *Settings -> Rules -> main*).
 | tests | `python -m unittest discover -s tests -t .` on 3.11 and 3.12 | the behaviour the tests describe |
 | coverage | `python -m coverage report` (threshold in `.coveragerc`) | the suite still exercises the orchestrator |
 | image build | `docker compose build` | the image still builds from a clean tree |
+| secrets | `python -m orchestra vault check --vault tests/fixtures/vault.env --path workspace` | no fixture secret value leaked into the workspace |
 | sandbox (host) | `python -m orchestra isolation-check` | path escapes, symlink escapes and the write quota are refused |
 | container isolation | `python -m orchestra isolation-check --container`, run inside the container | read-only root filesystem, no network egress, non-root uid |
 
