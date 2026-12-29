@@ -1,0 +1,29 @@
+[
+  {
+    "name": "filesystem-readonly",
+    "version": "0.1.0",
+    "description": "Read files from a directory tree and return their contents. Stdio only, no network.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"],
+    "secrets": []
+  },
+  {
+    "name": "sqlite-readonly",
+    "version": "0.1.0",
+    "description": "Run read-only SQL against a SQLite file. Useful for a unit that has to check a claim against data.",
+    "transport": "stdio",
+    "command": "python",
+    "args": ["-m", "mcp_sqlite", "--read-only"],
+    "secrets": []
+  },
+  {
+    "name": "github-issues",
+    "version": "0.2.0",
+    "description": "Read issues and pull requests. Needs a token, referenced by name only.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-github"],
+    "secrets": ["GITHUB_TOKEN"]
+  }
+]
