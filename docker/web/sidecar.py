@@ -1,0 +1,102 @@
+"""The browser sidecar: Playwright, behind the proxy, with two endpoints.
+
+It answers `/navigate` and `/screenshot` and nothing else. Every answer carries the
+proxy it was configured with, so the client can refuse a sidecar that is not behind
+the allowlist proxy. The Playwright call itself is thin on purpose: the decisions
+live in the proxy, and this file must not become a second place where a host is
+allowed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+
+class Sidecar:
+    def __init__(self, proxy: str) -> None:
+        self.proxy = proxy
+        self._browser: Any = None
+        self._playwright: Any = None
+
+    def _ensure(self) -> Any:
+        if self._browser is None:
+            from playwright.sync_api import sync_playwright
+
+            self._playwright = sync_playwright().start()
+            self._browser = self._playwright.chromium.launch(
+                proxy={"server": f"http://{self.proxy}"} if self.proxy else None,
+                args=["--disable-dev-shm-usage"],
+            )
+        return self._browser
+
+    def handle(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """The protocol, without a browser in the way: testable on its own."""
+        if path not in {"/navigate", "/screenshot"}:
+            raise ValueError(f"unknown endpoint {path}")
+        url = str(payload.get("url", ""))
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("only http and https are accepted")
+        if not self.proxy:
+            raise ValueError("the sidecar was started without a proxy")
+        page = self._ensure().new_page()
+        try:
+            response = page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            status = response.status if response is not None else 0
+            answer: dict[str, Any] = {
+                "url": page.url,
+                "title": page.title(),
+                "status": status,
+                "proxy": self.proxy,
+            }
+            if path == "/screenshot":
+                answer["png"] = base64.b64encode(page.screenshot(full_page=True)).decode("ascii")
+            return answer
+        finally:
+            page.close()
+
+
+def make_handler(sidecar: Sidecar) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - the stdlib name
+            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                answer = sidecar.handle(self.path, payload)
+                body = json.dumps(answer).encode("utf-8")
+                code = 200
+            except Exception as exc:  # the client turns this into a WebRefused
+                body = json.dumps({"error": str(exc)}).encode("utf-8")
+                code = 400
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            sys.stderr.write("sidecar: " + (fmt % args) + "\n")
+
+    return Handler
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="browser sidecar")
+    parser.add_argument("--listen", default="0.0.0.0:8000")
+    parser.add_argument("--proxy", default="")
+    args = parser.parse_args(argv)
+    host, _, port = args.listen.rpartition(":")
+    # Binding all interfaces is the point inside the container: the orchestrator
+    # reaches this port over the internal network, and nothing else can.
+    server = ThreadingHTTPServer((host or "0.0.0.0", int(port)), make_handler(Sidecar(args.proxy)))  # noqa: S104
+    print(f"sidecar listening on {args.listen}, proxy={args.proxy or 'none'}", flush=True)
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

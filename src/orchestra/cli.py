@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -431,6 +432,33 @@ def _cmd_scheduler(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_webproxy(args: argparse.Namespace) -> int:
+    """Run the allowlist proxy. Every decision is one JSON line on stdout."""
+    import json as _json
+
+    from .webproxy import Proxy, parse_allowlist
+
+    rules = parse_allowlist(os.environ.get("ORCH_WEB_ALLOWED_HOSTS", ""))
+    host, _, port = args.listen.rpartition(":")
+    proxy = Proxy(
+        rules,
+        lambda step: print(_json.dumps(step, sort_keys=True), flush=True),
+        # Inside its own container the proxy must be reachable from the internal
+        # network; it is not published, so this is not an exposure.
+        host=host or "0.0.0.0",  # noqa: S104
+        port=int(port or 3128),
+    )
+    if not rules:
+        print("webproxy: empty ORCH_WEB_ALLOWED_HOSTS, every host is refused", flush=True)
+    print(f"webproxy listening on {proxy.address[0]}:{proxy.address[1]}", flush=True)
+    proxy.start()
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        proxy.stop()
+    return 0
+
+
 def _cmd_trigger(args: argparse.Namespace) -> int:
     """Run the trigger: the only process that holds the Docker socket."""
     from .queue import serve
@@ -739,6 +767,10 @@ def build_parser() -> argparse.ArgumentParser:
     scheduler_parser.add_argument("--fired", default="/fired")
     scheduler_parser.add_argument("--queue", default="/queue")
     scheduler_parser.set_defaults(func=_cmd_scheduler)
+
+    webproxy_parser = sub.add_parser("webproxy", help="run the allowlist proxy")
+    webproxy_parser.add_argument("--listen", default="0.0.0.0:3128")
+    webproxy_parser.set_defaults(func=_cmd_webproxy)
 
     trigger_parser = sub.add_parser("trigger", help="run the container trigger")
     trigger_parser.add_argument("--queue", default="/queue")

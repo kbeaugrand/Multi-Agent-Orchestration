@@ -176,6 +176,82 @@ services:
       ORCH_UID: ${ORCH_UID:-1000}
       ORCH_GID: ${ORCH_GID:-1000}
 
+  # The web profile. The browser is the only thing that needs the internet, and it
+  # must not be able to reach it directly, so:
+  #   weblan  internal: the browser, the proxy and the orchestrator. No route off the
+  #           host, which means the browser's only reachable host is the proxy.
+  #   webnet  a normal bridge, joined by the proxy alone: that is how the proxy
+  #           forwards, and the only container with a route to the internet.
+  # The default orchestra service stays network_mode: none and joins neither.
+  webproxy:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    profiles: ["web"]
+    command: ["webproxy", "--listen", "0.0.0.0:3128"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,mode=1777
+    networks:
+      - weblan
+      - webnet
+    environment:
+      # Empty means refuse everything: a missing setting must fail closed.
+      ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
+      ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    restart: "no"
+
+  browser:
+    image: ${ORCH_BROWSER_IMAGE:-mcr.microsoft.com/playwright/python:v1.49.0-noble}
+    profiles: ["web"]
+    # The only container in this stack with a route out, and it goes through the
+    # proxy: --proxy-server is set by the sidecar, not by the caller.
+    command: ["python", "/web/sidecar.py", "--listen", "0.0.0.0:8000", "--proxy", "webproxy:3128"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,noexec,nosuid,mode=1777
+    volumes:
+      - ./docker/web:/web:ro
+    networks:
+      - weblan
+    environment:
+      ORCH_WEB_PROXY: webproxy:3128
+      ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+    shm_size: 256m
+    restart: "no"
+
+  orchestra-web:
+    <<: *orchestra
+    profiles: ["web"]
+    # Same image and filesystem posture as the default service. It joins the internal
+    # network only: it can reach the browser and the proxy, and no other host.
+    networks:
+      - weblan
+    environment:
+      ORCH_PROVIDER: mock
+      ORCH_WEB_ENDPOINT: browser:8000
+      ORCH_WEB_PROXY: webproxy:3128
+      ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
+      ORCH_MCP_DIR: /workspace/mcp
+      ORCH_MCP_INDEX: /data/mcp/index.json
+      ORCH_AGENT_UID: "10001"
+      ORCH_AGENT_GID: "10001"
+      ORCH_UID: ${ORCH_UID:-1000}
+      ORCH_GID: ${ORCH_GID:-1000}
+
 volumes:
   queue:
   schedule:
@@ -188,3 +264,11 @@ networks:
   model:
     driver: bridge
     internal: true
+  # The browser and the proxy. internal: true, so the only way off this network is
+  # the proxy container, which decides per host.
+  weblan:
+    driver: bridge
+    internal: true
+  # The only network with a route out, and only the proxy joins it.
+  webnet:
+    driver: bridge

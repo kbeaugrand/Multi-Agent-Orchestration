@@ -1,0 +1,147 @@
+"""The client that talks to the browser sidecar, and the profile that declares it."""
+
+from __future__ import annotations
+
+import base64
+import json
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from orchestra.webbrowser import WebBrowser, WebRefused
+from orchestra.webproxy import parse_allowlist
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+
+
+def _sidecar(proxy: str) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - the stdlib name
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            answer = {
+                "url": payload.get("url", ""),
+                "title": "a page",
+                "status": 200,
+                "proxy": proxy,
+            }
+            if self.path == "/screenshot":
+                answer["png"] = base64.b64encode(PNG).decode("ascii")
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class WebBrowserTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run_dir = Path(self.tmp.name) / "runs" / "r1"
+        self.steps: list[dict] = []
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _browser(self, proxy_reported: str = "webproxy:3128", allow: str = "example.com") -> WebBrowser:
+        server = _sidecar(proxy_reported)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return WebBrowser(
+            f"http://127.0.0.1:{server.server_address[1]}",
+            rules=parse_allowlist(allow),
+            proxy="webproxy:3128",
+            run_dir=self.run_dir,
+            record=self.steps.append,
+        )
+
+    def test_navigate_returns_the_page_and_records_the_decision(self) -> None:
+        page = self._browser().navigate("https://example.com/docs")
+        self.assertEqual(page["title"], "a page")
+        self.assertEqual(page["host"], "example.com")
+        self.assertTrue(self.steps[0]["allowed"])
+
+    def test_a_host_outside_the_allowlist_is_refused_before_the_sidecar(self) -> None:
+        browser = self._browser()
+        with self.assertRaises(WebRefused):
+            browser.navigate("https://elsewhere.test/")
+        self.assertFalse(self.steps[-1]["allowed"])
+        self.assertEqual(self.steps[-1]["host"], "elsewhere.test")
+
+    def test_a_sidecar_without_the_proxy_is_refused(self) -> None:
+        browser = self._browser(proxy_reported="")
+        with self.assertRaises(WebRefused):
+            browser.navigate("https://example.com/")
+
+    def test_a_sidecar_behind_another_proxy_is_refused(self) -> None:
+        browser = self._browser(proxy_reported="other:3128")
+        with self.assertRaises(WebRefused):
+            browser.navigate("https://example.com/")
+
+    def test_a_screenshot_is_written_under_the_run(self) -> None:
+        path = self._browser().screenshot("https://example.com/", "Home page")
+        self.assertEqual(path, self.run_dir / "web" / "home-page.png")
+        self.assertEqual(path.read_bytes(), PNG)
+
+    def test_only_http_and_https_are_accepted(self) -> None:
+        with self.assertRaises(WebRefused):
+            self._browser().navigate("file:///etc/passwd")
+
+
+def _block(text: str, name: str) -> str:
+    """The lines of one 2-space-indented top-level key, without a YAML dependency.
+
+    CI installs no YAML parser, and adding one to test a file that `docker compose
+    config` already validates would be the tail wagging the dog.
+    """
+    lines = text.splitlines()
+    start = next(index for index, line in enumerate(lines) if line == f"  {name}:")
+    out = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("    ") and not line.startswith("  #"):
+            break
+        out.append(line)
+    return "\n".join(out)
+
+
+class ComposeWebProfileTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_the_default_service_still_has_no_network(self) -> None:
+        orchestra = _block(self.text, "orchestra")
+        self.assertIn("network_mode: none", orchestra)
+        self.assertNotIn("\n    networks:", orchestra)
+        self.assertNotIn("profiles:", orchestra)
+
+    def test_the_web_profile_declares_a_browser_and_a_proxy(self) -> None:
+        for name in ("browser", "webproxy", "orchestra-web"):
+            self.assertIn('profiles: ["web"]', _block(self.text, name))
+
+    def test_the_browser_has_no_route_out_except_the_internal_network(self) -> None:
+        browser = _block(self.text, "browser")
+        self.assertIn("      - weblan\n", browser + "\n")
+        self.assertNotIn("webnet", browser)
+        self.assertIn("weblan:\n    driver: bridge\n    internal: true", self.text)
+        # the only container on the network with a route out is the proxy
+        proxy = _block(self.text, "webproxy")
+        self.assertIn("webnet", proxy)
+
+    def test_the_browser_does_not_mount_the_workspace_or_the_store(self) -> None:
+        browser = _block(self.text, "browser")
+        self.assertIn("- ./docker/web:/web:ro", browser)
+        self.assertNotIn("./workspace", browser)
+
+
+if __name__ == "__main__":
+    unittest.main()
