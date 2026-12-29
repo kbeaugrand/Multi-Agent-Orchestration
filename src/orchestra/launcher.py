@@ -73,6 +73,10 @@ class ContainerRequest:
     network: str = "none"
     secrets: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+    #: Environment the container reads but that never appears in argv: `docker run --env NAME`
+    #: takes the value from the docker client's own environment, which the launcher sets for
+    #: that one call. A store credential goes here, so it is not visible in `ps` on the host.
+    secret_env: dict[str, str] = field(default_factory=dict)
     #: Requests written to the container's stdin, one JSON-RPC message per line.
     #: Empty means no stdin stream at all, which is what a plain command wants.
     stdin: str = ""
@@ -102,6 +106,12 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
     for key in request.env:
         if not re.match(r"^[A-Z][A-Z0-9_]{0,63}$", key):
             raise LaunchRefused(f"invalid environment name: {key!r}")
+    for key in request.secret_env:
+        if not re.match(r"^[A-Z][A-Z0-9_]{0,63}$", key):
+            raise LaunchRefused(f"invalid environment name: {key!r}")
+    both = sorted(set(request.env) & set(request.secret_env))
+    if both:
+        raise LaunchRefused(f"environment set twice: {both[0]!r}")
     unit_dir = workspace / "runs" / "exec" / request.unit_id
     if store in unit_dir.parents or unit_dir == store:
         raise LaunchRefused("the unit directory may not contain the store")
@@ -162,6 +172,9 @@ def docker_args(
     ]
     for key, value in sorted(request.env.items()):
         args += ["--env", f"{key}={value}"]
+    # Name only: the value travels in the docker client's environment, never in argv.
+    for key in sorted(request.secret_env):
+        args += ["--env", key]
     args.append(request.image)
     args += request.argv[1:]
     return args
@@ -217,6 +230,9 @@ def execute(
             timeout=request.timeout_s,
             check=False,
             text=True,
+            # The values of `--env NAME` come from here. The launcher's own environment is
+            # passed through so docker keeps finding its configuration.
+            env={**os.environ, **request.secret_env},
             **({"input": request.stdin} if request.stdin else {}),
         )
         code = int(completed.returncode)

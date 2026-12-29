@@ -286,3 +286,24 @@ class IamAdmin:
         credential = self.create_access_key(name)
         self.put_user_policy(name, policy_document(grant, bucket))
         return credential
+
+
+def unit_env(run_id: str, unit_id: str, credential: Credential,
+             config: S3Config) -> tuple[dict[str, str], dict[str, str]]:
+    """What one container is told about the store: plain environment, and the secret part.
+
+    The credential's key and secret come back separately because they must not reach the
+    container's argv. The prefixes are not secrets and are given plainly, so a unit can say
+    where it is writing without being able to widen it: the credential decides, not the name.
+    """
+    plain = {
+        "ORCH_S3_URL": config.endpoint,
+        "ORCH_S3_BUCKET": config.bucket,
+        "ORCH_SHARED_PREFIX": shared_prefix(run_id),
+        "ORCH_SHARED_WRITE_PREFIX": unit_prefix(run_id, unit_id),
+    }
+    secret = {
+        "ORCH_S3_ACCESS_KEY": credential.access_key,
+        "ORCH_S3_SECRET_KEY": credential.secret_key,
+    }
+    return plain, secret
