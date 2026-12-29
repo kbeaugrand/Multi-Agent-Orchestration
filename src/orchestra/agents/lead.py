@@ -413,8 +413,9 @@ class Lead:
 
         store = Path(self.config.memory_dir) if self.config.memory_dir else self.config.workspace / "memory"
         vault = Vault(Path(self.config.vault_file)) if self.config.vault_file else None
-        # The graph when the environment configures one, the JSON file otherwise: the
-        # caller gets the same three methods either way, and nothing here decides.
+        # The graph when the environment configures one, the JSON file otherwise. This
+        # used to build LongTerm directly, so a run with a database configured wrote
+        # memory to a file and nothing said so.
         return open_long_term(store, vault)
 
     def _knowledge(self) -> Any:
@@ -432,11 +433,21 @@ class Lead:
         return KnowledgeGraph(client, vault)
 
     def _memory_retrieve(self) -> list[Any]:
-        """What the store already knows, and a record that it was used."""
+        """What the store already knows, and a record that it was used.
+
+        A store that cannot be read is a warning, never a failed run: a database that
+        is configured but unreachable (a container started without it, a network that
+        is not up yet) must not stop the work the person asked for.
+        """
         store = self._long_term()
         if store is None:
             return []
-        entries = store.current()
+        try:
+            entries = store.current()
+        except Exception as exc:
+            self.registry.log("memory_refused", None, {"reason": f"recall failed: {exc}"})
+            self.log.emit("warn", f"memory not read: {exc}")
+            return []
         self.registry.log(
             "memory_retrieved",
             None,
