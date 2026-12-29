@@ -49,6 +49,20 @@ def submit(queue_dir: Path, request: ContainerRequest) -> str:
     request_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"
     payload = asdict(request)
     payload["secrets"] = list(request.secrets)
+    # A credential never goes into the request file: it would be one more copy of it on disk,
+    # in a directory the trigger reads. Each value is written to its own file, readable by its
+    # owner only, and the launcher deletes it once the container is gone.
+    secret_env = payload.pop("secret_env", {}) or {}
+    if secret_env:
+        secrets_dir = Path(queue_dir) / "secrets"
+        secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        files = {}
+        for name, value in secret_env.items():
+            path = secrets_dir / f"{request_id}-{name}"
+            path.write_text(str(value), encoding="utf-8")
+            path.chmod(0o600)
+            files[name] = str(path)
+        payload["secret_env_files"] = files
     target = requests / f"{request_id}.json"
     tmp = target.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
@@ -90,6 +104,9 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
             network=str(payload.get("network", "none")),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),
             env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
+            secret_env_files={
+                str(k): str(v) for k, v in dict(payload.get("secret_env_files", {})).items()
+            },
             stdin=str(payload.get("stdin", "")),
         )
         kwargs: dict[str, Any] = {"workspace": workspace, "store": store}
