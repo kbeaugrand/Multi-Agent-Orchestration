@@ -20,6 +20,7 @@ import hmac
 import html
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -93,11 +94,12 @@ class S3Client:
 
     # -- signing ------------------------------------------------------------
     def _authorization_for(self, method: str, canonical_uri: str, payload_hash: str,
-                           amz_date: str, date: str, service: str = "s3") -> str:
+                           amz_date: str, date: str, service: str = "s3",
+                           canonical_query: str = "") -> str:
         canonical_headers = f"host:{self._host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
         signed_headers = "host;x-amz-content-sha256;x-amz-date"
         canonical_request = "\n".join(
-            [method, canonical_uri, "", canonical_headers, signed_headers, payload_hash]
+            [method, canonical_uri, canonical_query, canonical_headers, signed_headers, payload_hash]
         )
         if self._debug():
             print(f"S3DEBUG canonical_uri={canonical_uri}", file=sys.stderr)
@@ -126,13 +128,24 @@ class S3Client:
         return urllib.parse.urlparse(self.config.endpoint).netloc
 
     def _request(self, method: str, key: str, data: bytes | None = None,
-                 content_type: str = "application/octet-stream") -> bytes:
+                 content_type: str = "application/octet-stream",
+                 query: dict[str, str] | None = None) -> bytes:
         payload = data if data is not None else b""
         payload_hash = hashlib.sha256(payload).hexdigest()
         stamp = self._now()
         amz_date = stamp.strftime("%Y%m%dT%H%M%SZ")
         date = stamp.strftime("%Y%m%d")
         path = f"/{self.config.bucket}/{urllib.parse.quote(key.lstrip('/'), safe='/-_.~')}"
+        # SigV4 signs the query sorted by name and percent-encoded, so the canonical form is
+        # built here and the URL is built from the same pairs: two orderings would produce a
+        # signature the store recomputes differently, which reads as a wrong secret.
+        canonical_query = ""
+        if query:
+            canonical_query = "&".join(
+                f"{urllib.parse.quote(name, safe='-_.~')}={urllib.parse.quote(value, safe='-_.~')}"
+                for name, value in sorted(query.items())
+            )
+            path = f"{path}?{canonical_query}"
         url = f"{self.config.endpoint}{path}"
         request = urllib.request.Request(url, data=payload if data is not None else None, method=method)  # noqa: S310
         # No explicit Host header: http.client already sends one, and a duplicate made
@@ -143,7 +156,9 @@ class S3Client:
         # the key alone made SeaweedFS answer SignatureDoesNotMatch, because the server signs
         # what it received (/<bucket>/<key>) and not what we meant.
         request.add_header(
-            "Authorization", self._authorization_for(method, path, payload_hash, amz_date, date)
+            "Authorization",
+            self._authorization_for(method, path.split("?")[0], payload_hash, amz_date, date,
+                                    canonical_query=canonical_query),
         )
         if data is not None:
             request.add_header("Content-Type", content_type)
@@ -204,6 +219,26 @@ class S3Client:
             return ""
         parts = [part.group(1).strip() for part in (code, message) if part]
         return " " + " - ".join(parts)
+
+    def list_prefix(self, prefix: str) -> list[str]:
+        """Every key under a prefix, in one page per thousand.
+
+        A shared area is asked "what did this unit write?" before anyone reads it, and a store
+        answers that with ListObjectsV2: `list-type=2&prefix=...`. Continuation is followed so
+        a prefix with more than a thousand objects still comes back whole.
+        """
+        keys: list[str] = []
+        token = ""
+        while True:
+            query = {"list-type": "2", "prefix": prefix}
+            if token:
+                query["continuation-token"] = token
+            body = self._request("GET", "", query=query).decode("utf-8", "replace")
+            keys += [match.group(1) for match in re.finditer(r"<Key>([^<]*)</Key>", body)]
+            token_match = re.search(r"<NextContinuationToken>([^<]*)</NextContinuationToken>", body)
+            if not token_match:
+                return keys
+            token = token_match.group(1)
 
     def put(self, key: str, data: bytes, content_type: str = "text/html; charset=utf-8") -> str:
         self._request("PUT", key, data, content_type=content_type)

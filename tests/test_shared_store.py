@@ -337,3 +337,88 @@ class LauncherCredentialTests(unittest.TestCase):
         with self.assertRaises(LaunchRefused) as caught:
             validate(request, workspace=Path("/w"), store=Path("/w/store"))
         self.assertIn("ORCH_S3_SECRET_KEY", str(caught.exception))
+
+
+class ListingTests(unittest.TestCase):
+    """The shared area answers "what is in it" from the store, not from a local guess."""
+
+    def test_listing_asks_for_the_shared_prefix_and_returns_relative_names(self):
+        calls = []
+
+        from orchestra.shared_store import SharedArea
+
+        class Client:
+            def list_prefix(self, prefix):
+                calls.append(prefix)
+                if prefix.endswith("notes/"):
+                    return [f"{prefix}b.md"]
+                return [f"{prefix}a.md", f"{prefix}notes/b.md"]
+
+        area = SharedArea(Client(), "run-1", quota_bytes=10)
+        self.assertEqual(area.names(), ["a.md", "notes/b.md"])
+        self.assertEqual(area.names("notes"), ["b.md"])
+        self.assertEqual(calls, ["runs/run-1/shared/", "runs/run-1/shared/notes/"])
+
+    def test_exists_asks_the_store_for_the_key_itself(self):
+        from orchestra.publish import PublishError
+        from orchestra.shared_store import SharedArea
+
+        seen = []
+
+        class Client:
+            def get(self, key):
+                seen.append(key)
+                if key.endswith("missing.md"):
+                    raise PublishError("the store refused GET: HTTP 404")
+                return b"there"
+
+        area = SharedArea(Client(), "run-1", quota_bytes=10)
+        self.assertTrue(area.exists("there.md"))
+        self.assertFalse(area.exists("missing.md"))
+        self.assertEqual(seen, ["runs/run-1/shared/there.md", "runs/run-1/shared/missing.md"])
+
+    def test_a_listing_query_is_signed_in_its_canonical_form(self):
+        import hashlib
+        import hmac
+
+        from orchestra.publish import S3Client, S3Config
+
+        captured = {}
+
+        class Response:
+            def read(self):
+                return b"<ListBucketResult><Key>pages/runs/run-1/shared/a.md</Key></ListBucketResult>"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def opener(request, timeout=None):
+            captured["url"] = request.full_url
+            captured["authorization"] = request.headers.get("Authorization", "")
+            return Response()
+
+        config = S3Config(endpoint="http://seaweedfs:8333", access_key="AK", secret_key=SECRET, bucket="pages")
+        client = S3Client(config, opener=opener, now=lambda: __import__("datetime").datetime(
+            2026, 12, 29, 12, 0, 0, tzinfo=__import__("datetime").timezone.utc))
+        self.assertEqual(client.list_prefix("runs/run-1/shared/"), ["pages/runs/run-1/shared/a.md"])
+        # The query goes on the URL sorted by name, and the signature covers that same string.
+        self.assertIn("?list-type=2&prefix=runs%2Frun-1%2Fshared%2F", captured["url"])
+        canonical_query = "list-type=2&prefix=runs%2Frun-1%2Fshared%2F"
+        canonical_request = "\n".join([
+            "GET", "/pages/", canonical_query,
+            "host:seaweedfs:8333\nx-amz-content-sha256:"
+            + hashlib.sha256(b"").hexdigest() + "\nx-amz-date:20261229T120000Z\n",
+            "host;x-amz-content-sha256;x-amz-date", hashlib.sha256(b"").hexdigest(),
+        ])
+        string_to_sign = "\n".join([
+            "AWS4-HMAC-SHA256", "20261229T120000Z", "20261229/us-east-1/s3/aws4_request",
+            hashlib.sha256(canonical_request.encode()).hexdigest(),
+        ])
+        key = ("AWS4" + SECRET).encode()
+        for part in ("20261229", "us-east-1", "s3", "aws4_request"):
+            key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+        expected = hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest()
+        self.assertIn(f"Signature={expected}", captured["authorization"])
