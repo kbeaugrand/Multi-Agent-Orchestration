@@ -128,7 +128,7 @@ class MemoryWiringTest(unittest.TestCase):
         # a person fills .env and starts the stack. The unseal key lives in its own volume.
         openbao = block(self.text, "openbao")
         self.assertIn("openbao:/openbao/data", openbao)
-        self.assertIn("openbao-keys:/openbao/keys", openbao)
+        self.assertIn("openbao-keys:/openbao/keyring", openbao)
         self.assertIn("openbao-entrypoint.sh", openbao)
         self.assertNotIn("-dev", openbao)
         self.assertIn("./docker/openbao.hcl:/openbao/config/openbao.hcl:ro", openbao)
@@ -143,7 +143,7 @@ class MemoryWiringTest(unittest.TestCase):
         ]
         self.assertEqual(mounts, ["- openbao-keys:/openbao/keyring"])
         openbao = block(self.text, "openbao")
-        self.assertIn("- openbao-keys:/openbao/keys", openbao)
+        self.assertIn("- openbao-keys:/openbao/keyring", openbao)
 
     def test_the_console_never_gets_vault_credentials(self) -> None:
         # It never reads a secret, and the application token can now write.
