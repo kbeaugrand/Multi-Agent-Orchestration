@@ -284,28 +284,52 @@ in the arrow's `<title>`, and the entries with the entities they mention. Inline
 script, no external asset, read-only, with a `verify` that re-hashes every node and
 reports a hand-edited one.
 
-## Seeding the vault, once
+## The vault: one init, one unseal per start
 
-The vault starts empty. Put the memory password in it once, with the vault up, so the
-orchestrator reads it by name instead of falling back to `.env`:
+Secrets live in OpenBao, on file storage in a Docker volume, so a restart keeps them. The
+price is that the server starts **sealed**: until someone unseals it, nothing can read a
+secret. That is deliberate - auto-unseal would put the key next to the data it protects -
+and `orchestra chat --start` says so plainly when the vault is sealed, with the command
+below in the message.
+
+The stack never holds the root token or an unseal key. It holds a token carrying
+`docker/openbao-policy.hcl`, which can read `secret/data/ORCH_*` and nothing else.
+
+**Once**, after the first start, initialise the vault and create that token. The keys are
+printed in your terminal, once: write them down and keep them outside this repository.
 
 ```sh
 docker compose up -d openbao
+docker compose exec openbao bao operator init
+docker compose exec -e BAO_TOKEN=<root token> openbao bao policy write orchestra /openbao/config/openbao-policy.hcl
+docker compose exec -e BAO_TOKEN=<root token> openbao bao token create -policy=orchestra -ttl=0 -display-name=orchestra
+# put the token that command prints into .env as ORCH_VAULT_TOKEN
+```
+
+Those commands work unchanged in PowerShell and in `cmd`; only the shell you type them in
+differs. `bao operator init` prints five keys and needs three to unseal. If you would
+rather hold one key than three, initialise with
+`bao operator init -key-shares=1 -key-threshold=1` - simpler, and a single key to lose.
+
+**After every restart** of the vault, unseal it (no token needed - the unseal key is the
+credential):
+
+```sh
+docker compose exec openbao bao operator unseal      # paste one key, repeat until the threshold is met
+```
+
+Then put the memory password in the vault once, so the orchestrator reads it by name instead
+of falling back to `.env`:
+
+```sh
 printf '%s\n' "$ORCH_NEO4J_PASSWORD" | \
   docker compose --profile demo run --rm -T orchestra vault put ORCH_NEO4J_PASSWORD
 docker compose --profile demo run --rm -T orchestra vault ls     # names only, never values
 ```
 
 `vault put` reads the value from stdin and refuses it as an argument, because a value in
-argv is in your shell history and in `ps`. The command prints the name it stored, never the
-value. There is deliberately no `vault get`.
-
-**Dev mode keeps the store in memory.** Restarting `openbao` - or rebooting - loses every
-secret, and the next run falls back to `.env` with a named warning. Re-run the `put` after
-a restart. A non-dev server keeps the data in the named volume but needs an init and an
-unseal by someone holding the keys; which posture this demo should ship is
-[#130](https://github.com/kbeaugrand/Multi-Agent-Orchestration/issues/130), open and not
-decided.
+argv is in your shell history and in `ps`. It prints the name it stored, never the value.
+There is deliberately no `vault get`.
 
 ## Quickstart
 
