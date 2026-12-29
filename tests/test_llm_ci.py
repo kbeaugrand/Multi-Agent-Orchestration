@@ -120,6 +120,19 @@ class WorkflowRunsTheProofTest(unittest.TestCase):
         self.assertIn("-e ORCH_BASE_URL=not-a-url modelrelay", self.text)
         self.assertIn("--profile llm down -v", self.text)
 
+    def test_no_line_breaks_out_of_a_block_scalar(self) -> None:
+        # An inline script written flush-left ends the `run: |` block and the whole
+        # workflow stops parsing - GitHub only says "line N", so the guard belongs
+        # here, where it costs nothing. At the top level this file has no other keys.
+        allowed = {"name:", "on:", "jobs:", "permissions:", "env:", "concurrency:", "defaults:"}
+        for number, line in enumerate(self.text.splitlines(), start=1):
+            if not line or line[0] in " #":
+                continue
+            self.assertTrue(
+                any(line.startswith(key) for key in allowed),
+                f"line {number} starts at column 0 inside a block scalar: {line!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
