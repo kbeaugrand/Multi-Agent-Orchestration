@@ -51,6 +51,63 @@ class MakefilePlatformTest(unittest.TestCase):
         self.assertIn("-m orchestra serve --port 8080", printed)
         self.assertNotIn("set \"ORCH_WORKSPACE", printed)
 
+    def test_the_host_workspace_prefix_is_per_platform(self) -> None:
+        windows_block = self.text.split("ifeq ($(OS),Windows_NT)", 1)[1].split("else", 1)[0]
+        self.assertIn('HOST_ENV := set "ORCH_HOST_WORKSPACE=$(WORKSPACE)" &&', windows_block)
+        posix_block = self.text.split("ifeq ($(OS),Windows_NT)", 1)[1].split("else", 1)[1].split("endif", 1)[0]
+        self.assertIn("HOST_ENV := ORCH_HOST_WORKSPACE=$(WORKSPACE)", posix_block)
+
+
+class IsolatedModeTargetsTest(unittest.TestCase):
+    """`docker-demo` runs agent code in the orchestrator's own container.
+
+    The sibling-container mode needs the trigger up and the queue pointed at, and
+    nothing in the Makefile said so until a user noticed the volumes were unused.
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("Makefile").read_text(encoding="utf-8")
+
+    def _target(self, name: str) -> str:
+        lines = self.text.splitlines()
+        start = next(index for index, line in enumerate(lines) if line == f"{name}:")
+        out = [lines[start]]
+        for line in lines[start + 1 :]:
+            if line and not line.startswith("\t"):
+                break
+            out.append(line)
+        return "\n".join(out)
+
+    def test_the_isolated_variables_are_both_passed(self) -> None:
+        self.assertIn(
+            "ISOLATED_ENV := ORCH_QUEUE_DIR=/queue ORCH_LAUNCHER_IMAGE=orchestra-demo:local",
+            self.text,
+        )
+
+    def test_docker_isolated_starts_the_trigger_and_uses_the_queue(self) -> None:
+        target = self._target("docker-isolated")
+        self.assertIn("docker compose up -d trigger", target)
+        self.assertIn("$(HOST_ENV)", target)
+        self.assertIn("$(addprefix -e ,$(ISOLATED_ENV))", target)
+        self.assertIn("orchestra run", target)
+
+    def test_docker_llm_isolated_uses_the_llm_profile(self) -> None:
+        target = self._target("docker-llm-isolated")
+        self.assertIn("--profile llm up -d trigger", target)
+        self.assertIn("orchestra-llm run", target)
+        self.assertIn("$(addprefix -e ,$(ISOLATED_ENV))", target)
+
+    def test_down_stops_the_stack(self) -> None:
+        self.assertIn("docker compose --profile llm down", self._target("docker-isolated-down"))
+
+    def test_the_targets_expand_to_the_documented_command(self) -> None:
+        printed = subprocess.run(
+            ["make", "-n", "docker-isolated"], capture_output=True, text=True, check=True
+        ).stdout
+        self.assertIn("ORCH_HOST_WORKSPACE=", printed)
+        self.assertIn("-e ORCH_QUEUE_DIR=/queue", printed)
+        self.assertIn("docker compose up -d trigger", printed)
+
 
 if __name__ == "__main__":
     unittest.main()

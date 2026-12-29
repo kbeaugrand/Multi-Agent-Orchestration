@@ -11,15 +11,18 @@ ifeq ($(OS),Windows_NT)
 PYTHON ?= python
 ENV := set "ORCH_WORKSPACE=$(WORKSPACE)" && set "ORCH_INPUTS=$(INPUTS)" && set "ORCH_PROVIDER=mock" &&
 RUN_ENV := set "ORCH_RUN_ID=$(RUN_ID)" &&
+HOST_ENV := set "ORCH_HOST_WORKSPACE=$(WORKSPACE)" &&
 else
 PYTHON ?= python3
 ENV := ORCH_WORKSPACE=$(WORKSPACE) ORCH_INPUTS=$(INPUTS) ORCH_PROVIDER=mock
 RUN_ENV := ORCH_RUN_ID=$(RUN_ID)
+HOST_ENV := ORCH_HOST_WORKSPACE=$(WORKSPACE)
 endif
 
 export PYTHONPATH := src
 
-.PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-demo docker-check docker-llm docker-netcheck docker-export
+.PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-demo docker-check docker-llm docker-netcheck docker-export \
+                docker-isolated docker-llm-isolated docker-isolated-down
 
 help:
 	@echo "make demo          run the demo locally (no Docker, no network)"
@@ -35,6 +38,9 @@ help:
 	@echo "make docker-check  prove the container isolation from inside"
 	@echo "make docker-llm    run the demo against the model in .env (LM Studio)"
 	@echo "make docker-netcheck  show what the container can actually reach"
+	@echo "make docker-isolated      run with agent code in throwaway sibling containers"
+	@echo "make docker-llm-isolated  the same, with the llm profile (real model)"
+	@echo "make docker-isolated-down stop the trigger and the scheduler"
 	@echo "make clean         remove run artifacts and caches"
 
 demo:
@@ -88,6 +94,26 @@ docker-llm:
 
 docker-netcheck:
 	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm netcheck
+
+# The sibling-container mode. `docker-demo` and `docker-llm` run the orchestrator as
+# a one-off container: agent code then runs inside it, under the uid barrier and the
+# sandbox, but not in a throwaway sibling - the queue volume is mounted and nobody
+# drains it. Here the trigger (the only container holding the Docker socket) starts
+# first, and the run is pointed at the queue it drains.
+# ORCH_HOST_WORKSPACE is the HOST path of the workspace: the daemon resolves bind
+# sources on the host, so a sibling gets an empty mount without it.
+ISOLATED_ENV := ORCH_QUEUE_DIR=/queue ORCH_LAUNCHER_IMAGE=orchestra-demo:local
+
+docker-isolated:
+	$(DOCKER_ENV) $(HOST_ENV) docker compose up -d trigger
+	$(DOCKER_ENV) docker compose run --rm $(addprefix -e ,$(ISOLATED_ENV)) orchestra run
+
+docker-llm-isolated:
+	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile llm up -d trigger
+	$(DOCKER_ENV) docker compose --profile llm run --rm $(addprefix -e ,$(ISOLATED_ENV)) orchestra-llm run
+
+docker-isolated-down:
+	$(DOCKER_ENV) docker compose --profile llm down
 
 # The container publishes no port by design: the console is exported as files.
 docker-export:

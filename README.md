@@ -354,6 +354,32 @@ The risk is reduced, not removed: run this on a VM or a machine you are willing 
 lose. The arrangement, the residual risk and the alternatives (socket proxy, rootless
 Docker, sysbox/gVisor) are in [docs/security-model.md](docs/security-model.md).
 
+### Running with agent code in sibling containers
+
+`make docker-demo` and `make docker-llm` run the orchestrator as a one-off container:
+agent code runs inside it, under the uid barrier and the sandbox, but not in a
+throwaway sibling. The `queue`, `schedule` and `fired` volumes are mounted there and
+nothing drains them, because neither the `trigger` nor the `scheduler` is started.
+
+The sibling-container mode is three commands, and the Makefile wraps them:
+
+```sh
+make docker-isolated        # demo, agent code in throwaway sibling containers
+make docker-llm-isolated    # same, with the llm profile and a real model
+make docker-isolated-down   # stop the trigger and the scheduler
+```
+
+What the mode buys: each unit runs in its own container with one mount, no
+capabilities, a read-only root and a timeout, so a unit cannot see the store, the
+vault or another unit's files. What it costs: the `trigger` container holds the
+Docker socket, and a process with that socket can own the host - the risk
+[docs/security-model.md](docs/security-model.md) describes and nothing here removes.
+
+Two things worth knowing: `ORCH_HOST_WORKSPACE` must be the host path of `workspace`
+(the daemon resolves bind sources on the host, so a sibling gets an empty mount
+without it), and the `llm` + sibling combination is not exercised in CI - the
+`container isolation` job proves the mock stack, not the model one.
+
 ## Contributing
 
 Every change goes through the same loop: an issue carrying the specification and its
