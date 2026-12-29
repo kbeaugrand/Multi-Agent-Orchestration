@@ -258,6 +258,53 @@ class Lead:
             for contract in plan
         ]
 
+    # -- memory -------------------------------------------------------------
+    def _long_term(self) -> Any:
+        """The long-term store, or None when memory is off."""
+        if not self.config.memory:
+            return None
+        from ..memory import LongTerm
+        from ..vault import Vault
+
+        store = Path(self.config.memory_dir) if self.config.memory_dir else self.config.workspace / "memory"
+        vault = Vault(Path(self.config.vault_file)) if self.config.vault_file else None
+        return LongTerm(store, vault)
+
+    def _memory_retrieve(self) -> list[Any]:
+        """What the store already knows, and a record that it was used."""
+        store = self._long_term()
+        if store is None:
+            return []
+        entries = store.current()
+        self.registry.log(
+            "memory_retrieved",
+            None,
+            {"count": len(entries), "ids": [entry.id for entry in entries][:50]},
+        )
+        if entries:
+            self.log.emit("session", f"recalled {len(entries)} memory entr(ies)")
+        return entries
+
+    def _memory_record(self, status: str, plan: list[TaskContract]) -> None:
+        """Keep what this run established, with the run as its source."""
+        store = self._long_term()
+        if store is None:
+            return
+        text = (
+            f"Run {self.config.run_id} on task {self.task[:120]!r} finished {status} "
+            f"with {len(plan)} unit(s)."
+        )
+        try:
+            entry = store.write("task", text, source=f"run:{self.config.run_id}")
+        except Exception as exc:  # a memory that cannot be written must not fail a run
+            self.registry.log("memory_refused", None, {"reason": str(exc)})
+            self.log.emit("warn", f"memory not written: {exc}")
+            return
+        self.registry.log(
+            "memory_written", None, {"id": entry.id, "scope": entry.scope, "sha256": entry.sha256,
+                                     "source": entry.source}
+        )
+
     # -- console ------------------------------------------------------------
     def _console_open(self) -> None:
         """Open the two-way link when asked, and record what the person says."""
@@ -432,6 +479,7 @@ class Lead:
     def execute(self) -> dict[str, Any]:
         self._open_session()
         self._console_open()
+        self._memory_retrieve()
         plan = self.plan()
         self._progress("lead", "planned", units=len(plan))
         plan = self._attach_skill(plan)
@@ -553,6 +601,7 @@ class Lead:
             self.waves.append(Wave(wave_index, [t.id for t in ready], round(time.monotonic() - wave_started, 3)))
 
         self._record_execs()
+        self._memory_record(status, plan)
         report = self._close(status, plan, plan_markdown)
         self._progress("lead", "done", status=status)
         self._console_close()
