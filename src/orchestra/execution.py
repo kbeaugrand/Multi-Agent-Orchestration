@@ -148,6 +148,8 @@ def run_python(
     agent_gid = config.agent_gid if agent_uid else None
     _hand_over(exec_dir, agent_uid, agent_gid)
 
+    if config.queue_dir:
+        return _through_queue(config, unit_id, rel_dir, registry, run)
     if config.launcher_socket:
         return _through_launcher(config, unit_id, rel_dir, registry, run)
 
@@ -206,6 +208,60 @@ def run_python(
             duration_ms=int(duration * 1000),
             stdout_sha256=digest,
             stdout_truncated=len(out) > MAX_STDOUT,
+        )
+    return result
+
+
+def _through_queue(
+    config: Config, unit_id: str, rel_dir: str, registry: Registry | None, run: str
+) -> ExecResult:
+    """Run the script in a sibling container, through the request queue.
+
+    The orchestrator has no Docker socket and no network to the trigger: it writes
+    one request file and reads one answer file. The trigger validates every field
+    and builds the container itself.
+    """
+    from .launcher import ContainerRequest
+    from .queue import await_result, submit
+
+    queue_dir = Path(config.queue_dir)
+    request_id = submit(
+        queue_dir,
+        ContainerRequest(
+            unit_id=unit_id,
+            image=config.launcher_image,
+            argv=["python", "-I", "-S", "main.py"],
+            timeout_s=config.exec_timeout_s,
+            network="none",
+        ),
+    )
+    answer = await_result(queue_dir, request_id, timeout=config.exec_timeout_s + 60)
+    if not answer.get("ok"):
+        raise ExecutionError(
+            f"trigger refused the request: {answer.get('refused') or answer.get('error')}"
+        )
+    outcome = answer["outcome"]
+    result = ExecResult(
+        unit_id=unit_id,
+        command=["trigger", config.launcher_image, "python", "-I", "-S", "main.py"],
+        cwd=rel_dir,
+        exit_code=int(outcome["exit_code"]),
+        duration_s=float(outcome["duration_s"]),
+        timed_out=bool(outcome["timed_out"]),
+        stdout=str(outcome["stdout"]),
+        stderr=str(outcome["stderr"]),
+        stdout_sha256=hashlib.sha256(str(outcome["stdout"]).encode("utf-8")).hexdigest(),
+        files=[],
+    )
+    if registry is not None:
+        registry.record_exec(
+            run_id=run,
+            unit_id=unit_id,
+            command=" ".join(result.command),
+            exit_code=result.exit_code,
+            duration_ms=int(result.duration_s * 1000),
+            stdout_sha256=result.stdout_sha256,
+            stdout_truncated=len(result.stdout) >= MAX_STDOUT,
         )
     return result
 

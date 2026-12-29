@@ -23,9 +23,9 @@ x-orchestra: &orchestra
   volumes:
     - ./workspace:/workspace
     - ./data:/data:ro
-    # The launcher socket, never the Docker socket. Set ORCH_LAUNCHER_SOCKET to
-    # /run/launcher/launcher.sock to run agent code in sibling containers.
-    - launcher:/run/launcher
+    # The request queue, never the Docker socket. Set ORCH_QUEUE_DIR=/queue to run
+    # agent code in sibling containers.
+    - queue:/queue
   # The orchestrator runs as root, and keeps exactly two capabilities: SETUID and
   # SETGID. That is the price of the barrier that matters - agent-run code drops
   # to ORCH_AGENT_UID, so it cannot write the catalog or the registry, whatever
@@ -52,25 +52,28 @@ x-orchestra: &orchestra
   stop_grace_period: 10s
 
 services:
-  # The launcher is the only process that holds the Docker socket, and that makes
-  # it the most privileged part of this stack: whoever holds the socket holds the
-  # host. It is therefore kept as small as possible - no network at all, read-only
-  # root, no capabilities, a tiny request schema, and the socket as its only
-  # mount. It talks to the orchestrator over a unix socket in a shared volume.
-  # docs/security-model.md states the risk; nothing here removes it.
-  launcher:
+  # The trigger is the only process that holds the Docker socket, and that makes it
+  # the most privileged part of this stack: whoever holds the socket holds the host.
+  # It is kept as small as possible - no network at all, read-only root, no
+  # capabilities, and a closed request queue instead of an API: the orchestrator
+  # writes JSON files into a shared volume, the trigger validates every field and
+  # builds the container itself. docs/security-model.md states the risk; nothing
+  # here removes it.
+  trigger:
     build:
       context: .
       dockerfile: docker/Dockerfile
     image: orchestra-demo:local
-    command: ["launcher", "--socket", "/run/launcher/launcher.sock"]
+    command: ["trigger", "--queue", "/queue"]
     network_mode: none
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
     volumes:
+      # It must see the same workspace paths as the orchestrator: it bind-mounts a
+      # unit directory into the sibling container it creates.
       - ./workspace:/workspace
-      - launcher:/run/launcher
+      - queue:/queue
       - /var/run/docker.sock:/var/run/docker.sock
     cap_drop:
       - ALL
@@ -132,7 +135,7 @@ services:
       ORCH_GID: ${ORCH_GID:-1000}
 
 volumes:
-  launcher:
+  queue:
 
 networks:
   # internal: no route off the Docker host network. The host gateway entry above

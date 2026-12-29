@@ -254,6 +254,17 @@ def _assert_the_store_resists_agent_code(config: Config) -> bool:
     return ok
 
 
+def _cmd_trigger(args: argparse.Namespace) -> int:
+    """Run the trigger: the only process that holds the Docker socket."""
+    from .queue import serve
+
+    config = Config.from_env()
+    queue_dir = Path(args.queue)
+    print(f"trigger watching {queue_dir}; workspace={config.workspace}", flush=True)
+    serve(queue_dir, workspace=config.workspace, store=config.workspace)
+    return 0
+
+
 def _cmd_launcher(args: argparse.Namespace) -> int:
     """Run the launcher: the only process that holds the Docker socket."""
     from .launcher import serve
@@ -466,6 +477,10 @@ def build_parser() -> argparse.ArgumentParser:
     exec_parser.add_argument("--unit", default="manual", help="unit id this execution belongs to")
     exec_parser.add_argument("--timeout", type=int, default=None, help="seconds before the run is killed")
     exec_parser.set_defaults(func=_cmd_exec)
+
+    trigger_parser = sub.add_parser("trigger", help="run the container trigger")
+    trigger_parser.add_argument("--queue", default="/queue")
+    trigger_parser.set_defaults(func=_cmd_trigger)
 
     launcher_parser = sub.add_parser("launcher", help="serve the container launcher")
     launcher_parser.add_argument("--socket", default="/run/launcher/launcher.sock")

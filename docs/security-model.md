@@ -117,34 +117,50 @@ Out of scope, and stated plainly:
   is passed to child processes only when the provider needs it, and it is never
   written to an artifact or a log.
 
-## The launcher holds the Docker socket
+## The trigger holds the Docker socket
 
-Agent code, and later MCP servers, are meant to run in throwaway sibling containers.
-Something has to talk to the Docker daemon, and that something holds the host: a
-process with the socket can start a privileged container, mount `/`, and own the
-machine. There is no clever way around this - it is the shape of the Docker API.
+Agent code, and later MCP servers, run in throwaway sibling containers. Something has
+to talk to the Docker daemon, and that something holds the host: a process with the
+socket can start a privileged container, mount `/`, and own the machine. There is no
+clever way around this - it is the shape of the Docker API. Kevin's constraint fixed
+the rest of the shape: the whole stack must start with `docker compose`, the
+orchestrator must be its own container, and it must not be reachable from the
+containers that run agent code.
 
-What this repository does about it, and what it does not:
+How it is arranged:
 
-- **Reduced, not removed.** The launcher is its own service: no network at all
-  (`network_mode: none`), read-only root, `cap_drop: ALL`, `no-new-privileges`, a
-  pids and memory cap, and two mounts - the workspace and the socket. It accepts one
-  JSON line per request over a unix socket, validates it against an allowlist, and
-  builds the container itself. It cannot be asked to run `--privileged`, a host
-  network, a device, or an arbitrary mount.
-- **The socket is never in an agent's container.** Not in the orchestrator's either:
-  only the launcher mounts it.
-- **The residual risk is real.** A bug in the launcher's validation, or a request
-  that slips through, is a host compromise. Run this on a machine you are willing to
-  lose: a VM, or a workstation with nothing sensitive on it. If that is not
-  acceptable, the alternatives are a socket proxy in front of the daemon (narrower
-  API, same trust boundary), rootless Docker (no root daemon, weaker isolation
-  guarantees), or a runtime like sysbox/gVisor (a real boundary, a host dependency).
-  None of them is implemented here; naming them is not the same as doing them.
-- **What is proven today.** The launcher's validation and the argv it builds are
-  covered by tests, including the refusal of `--network=host`. What is not proven yet
-  is the end-to-end path: the attack test that runs a real sibling container and
-  asserts the store is absent from it is the next slice of #15.
+- **`trigger`** - its own container, `network_mode: none`, read-only root,
+  `cap_drop: ALL`, `no-new-privileges`, pids and memory caps. It is the only process
+  that mounts `/var/run/docker.sock`. It has no API: it polls a directory.
+- **The queue** - a shared volume with `requests/` and `results/`. The orchestrator
+  writes one JSON file per request (atomically, via rename); the trigger validates
+  every field against the schema, builds the container itself, and writes the answer.
+  A request is data that must match a schema, never a command.
+- **`orchestra`** - its own container, no socket, `network_mode: none`, with the queue
+  volume and the workspace. It cannot reach the trigger over any network because
+  there is no network between them: the only channel is the queue directory.
+- **Agent containers** - created by the trigger, with one bind mount (their unit
+  directory), no socket, no queue, no store, no network unless the request declares
+  the model network. Nothing in them points at the orchestrator, so "the orchestrator
+  is not reachable from an agent" is a topology fact, not a policy.
+- **The store and the history** - `catalog.sqlite` and `registry.sqlite` live in the
+  workspace, mounted into the orchestrator only. No sibling container ever sees them.
+
+What this reduces, and what it does not:
+
+- **Reduced:** the socket is out of the orchestrator and out of every agent container;
+  the trigger's surface is a directory of files rather than an API; every field is
+  validated; the container is built from an allowlist, so `--privileged`, a host
+  network, a device or an arbitrary mount cannot be requested at all.
+- **Not removed:** the trigger can still create a container, and that is a host-level
+  power. A bug in its validation is a host compromise. The queue is a write surface -
+  anything that can write to `requests/` can ask for work, so the volume must not be
+  mounted anywhere that runs agent code (it is not), and the trigger must keep
+  validating rather than trusting.
+- **Alternatives not implemented:** a socket proxy (narrower API, same trust
+  boundary), rootless Docker (no root daemon, weaker isolation guarantees), or a
+  runtime like sysbox/gVisor (a real boundary, a host dependency). Naming them is not
+  the same as doing them. Run this on a VM or a machine you are willing to lose.
 
 ## Switching to a real provider
 
