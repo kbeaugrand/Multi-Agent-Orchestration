@@ -467,6 +467,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@unittest.skipUnless(hasattr(__import__("socket"), "AF_UNIX"), "a real console socket needs AF_UNIX")
 class StartupAttachTest(unittest.TestCase):
     """The real socket, no probe: one seat, taken by the person who will use it.
 
