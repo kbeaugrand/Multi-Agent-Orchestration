@@ -303,39 +303,53 @@ credentials, and the store publishes no host port.
 ## The vault: one init, one unseal per start
 
 Secrets live in OpenBao, on file storage in a Docker volume, so a restart keeps them. The
-price is that the server starts **sealed**: until someone unseals it, nothing can read a
-secret. That is deliberate - auto-unseal would put the key next to the data it protects -
-and `orchestra chat --start` says so plainly when the vault is sealed, with the command
-below in the message.
+server starts **sealed**: until someone unseals it, nothing can read a secret. That is
+deliberate - auto-unseal would put the key next to the data it protects - and
+`orchestra chat --start` says so plainly when the vault is sealed, with the command below in
+the message.
 
-The stack never holds the root token or an unseal key. It holds a token carrying
-`docker/openbao-policy.hcl`, which can read `secret/data/ORCH_*` and nothing else.
+The stack uses **one token, in `.env`**, for everything it does with the vault, including
+depositing a secret. You choose its value; the one-time setup registers it with a policy that
+reads and writes `secret/data/ORCH_*` and nothing else. That token is never the root token:
+it cannot mint tokens, change policy or read another path.
 
-**Once**, after the first start, initialise the vault and create that token. The keys are
-printed in your terminal, once: write them down and keep them outside this repository.
+### Once
+
+1. Put a long random value in `.env` as `ORCH_VAULT_TOKEN`. Compose refuses to start without
+   it, so nothing starts half configured.
+
+2. Start the vault, initialise it, and register your token. `bao operator init` prints five
+   unseal keys and a root token **once**: write the keys down and keep them outside this
+   repository. The root token is used for the three commands below and then you can forget
+   it - it is not stored by the stack.
 
 ```sh
 docker compose up -d openbao
 docker compose exec openbao bao operator init
-docker compose exec -e BAO_TOKEN=<root token> openbao bao policy write orchestra /openbao/config/openbao-policy.hcl
-docker compose exec -e BAO_TOKEN=<root token> openbao bao token create -policy=orchestra -ttl=0 -display-name=orchestra
-# put the token that command prints into .env as ORCH_VAULT_TOKEN
+docker compose --profile demo run --rm -T -e ORCH_VAULT_ROOT_TOKEN=<root token> orchestra vault setup
 ```
 
-Those commands work unchanged in PowerShell and in `cmd`; only the shell you type them in
-differs. `bao operator init` prints five keys and needs three to unseal. If you would
-rather hold one key than three, initialise with
-`bao operator init -key-shares=1 -key-threshold=1` - simpler, and a single key to lose.
+`vault setup` writes the policy and registers the token **already in your `.env`** with it
+(`bao token create -id=<that value>`), so nothing is printed for you to copy, and the root
+token is used for that one command only.
 
-**After every restart** of the vault, unseal it (no token needed - the unseal key is the
-credential):
+Those commands work unchanged in PowerShell and in `cmd`; only the shell you type them in
+differs. `bao operator init` needs three of the five keys to unseal; if you would rather hold
+one key than three, initialise with `bao operator init -key-shares=1 -key-threshold=1` -
+simpler, and a single key to lose.
+
+### After every restart
+
+Unseal the vault. No token is involved: the unseal key is the credential.
 
 ```sh
 docker compose exec openbao bao operator unseal      # paste one key, repeat until the threshold is met
 ```
 
-Then put the memory password in the vault once, so the orchestrator reads it by name instead
-of falling back to `.env`:
+### Then, once
+
+Put the memory password in the vault with the token from `.env` - no root token, no second
+identity:
 
 ```sh
 printf '%s\n' "$ORCH_NEO4J_PASSWORD" | \
@@ -343,9 +357,13 @@ printf '%s\n' "$ORCH_NEO4J_PASSWORD" | \
 docker compose --profile demo run --rm -T orchestra vault ls     # names only, never values
 ```
 
-`vault put` reads the value from stdin and refuses it as an argument, because a value in
-argv is in your shell history and in `ps`. It prints the name it stored, never the value.
-There is deliberately no `vault get`.
+`vault put` reads the value from stdin and refuses it as an argument, because a value in argv
+is in your shell history and in `ps`. It prints the name it stored, never the value. There is
+deliberately no `vault get`.
+
+If you changed `ORCH_VAULT_TOKEN` in `.env`, register the new value with the same
+`bao token create -id=...` command; a token from the old dev-mode vault is void, because that
+store lived in memory and no longer exists.
 
 ## Quickstart
 

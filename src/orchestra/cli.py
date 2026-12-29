@@ -1196,6 +1196,47 @@ def _cmd_vault_put(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_vault_setup() -> int:
+    """Register the stack's own token with its policy, using the root token once.
+
+    The value of the token is the one already in `.env`: setup registers it instead of
+    printing a new one for someone to copy. The root token is read from
+    `ORCH_VAULT_ROOT_TOKEN`, used for these two calls, and never stored.
+    """
+    from .vault_client import OpenBaoClient, VaultError_, config_from_env
+
+    try:
+        config = config_from_env(dict(os.environ))
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 2
+    if config is None:
+        print("vault: no vault configured: set ORCH_VAULT_URL and ORCH_VAULT_TOKEN", file=sys.stderr)
+        return 2
+    root = str(os.environ.get("ORCH_VAULT_ROOT_TOKEN", "")).strip()
+    if not root:
+        print(
+            "vault: setup needs the root token from `bao operator init`, in ORCH_VAULT_ROOT_TOKEN",
+            file=sys.stderr,
+        )
+        return 2
+    policy_path = Path(os.environ.get("ORCH_VAULT_POLICY", "/openbao/config/openbao-policy.hcl"))
+    if not policy_path.is_file():
+        print(f"vault: no policy file at {policy_path}", file=sys.stderr)
+        return 2
+    client = OpenBaoClient(config)
+    try:
+        client.write_policy("orchestra", policy_path.read_text(encoding="utf-8"), token=root)
+        client.create_token(config.token, ["orchestra"], token=root)
+    except VaultError_ as exc:
+        print(f"vault: {exc}", file=sys.stderr)
+        return 1
+    # The token value itself is never printed: it is already in .env, and printing it would
+    # put a credential in a terminal and in a CI log.
+    print("vault: policy 'orchestra' written and the token from .env registered with it")
+    return 0
+
+
 def _cmd_vault_ls() -> int:
     """List the names the vault holds. Never the values."""
     from .vault_client import OpenBaoClient, VaultError_
@@ -1224,6 +1265,8 @@ def _cmd_vault(args: argparse.Namespace) -> int:
 
     if args.action == "put":
         return _cmd_vault_put(args)
+    if args.action == "setup":
+        return _cmd_vault_setup()
     if args.action == "ls":
         return _cmd_vault_ls()
 
@@ -1575,7 +1618,7 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser.set_defaults(func=_cmd_publish)
 
     vault_parser = sub.add_parser("vault", help="list secret names, or check for leaks")
-    vault_parser.add_argument("action", choices=["list", "check", "put", "ls"])
+    vault_parser.add_argument("action", choices=["list", "check", "put", "ls", "setup"])
     vault_parser.add_argument("name", nargs="?", default="", help="with put: the secret name")
     # Accepted only so it can be refused without echoing: a value in argv is in the shell
     # history and in `ps`, and argparse's own error message would print it.
