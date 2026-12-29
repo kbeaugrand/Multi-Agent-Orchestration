@@ -254,6 +254,17 @@ def _assert_the_store_resists_agent_code(config: Config) -> bool:
     return ok
 
 
+def _cmd_launcher(args: argparse.Namespace) -> int:
+    """Run the launcher: the only process that holds the Docker socket."""
+    from .launcher import serve
+
+    config = Config.from_env()
+    socket_path = Path(args.socket)
+    print(f"launcher listening on {socket_path}; workspace={config.workspace}")
+    serve(socket_path, workspace=config.workspace, store=config.workspace)
+    return 0
+
+
 def _cmd_vault(args: argparse.Namespace) -> int:
     """List secret names, or prove that no value leaked into the workspace."""
     from .vault import Vault, VaultError
@@ -455,6 +466,10 @@ def build_parser() -> argparse.ArgumentParser:
     exec_parser.add_argument("--unit", default="manual", help="unit id this execution belongs to")
     exec_parser.add_argument("--timeout", type=int, default=None, help="seconds before the run is killed")
     exec_parser.set_defaults(func=_cmd_exec)
+
+    launcher_parser = sub.add_parser("launcher", help="serve the container launcher")
+    launcher_parser.add_argument("--socket", default="/run/launcher/launcher.sock")
+    launcher_parser.set_defaults(func=_cmd_launcher)
 
     vault_parser = sub.add_parser("vault", help="list secret names, or check for leaks")
     vault_parser.add_argument("action", choices=["list", "check"])

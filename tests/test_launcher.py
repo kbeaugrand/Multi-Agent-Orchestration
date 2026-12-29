@@ -10,6 +10,8 @@ from orchestra.launcher import (
     ContainerRequest,
     LaunchRefused,
     docker_args,
+    execute,
+    handle,
     validate,
 )
 
@@ -88,6 +90,179 @@ class LauncherTest(unittest.TestCase):
     def test_the_store_is_never_mounted(self) -> None:
         args = docker_args(self.request(), workspace=self.workspace, unit_dir=self.unit, name="c1")
         self.assertNotIn(str(self.store), " ".join(args))
+
+
+class FakeRunner:
+    """Stands in for subprocess.run: records the argv, returns what it was told to."""
+
+    def __init__(self, returncode: int = 0, stdout: str = "ok", stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], **kwargs: object) -> object:
+        self.calls.append(list(args))
+
+        class Completed:
+            pass
+
+        completed = Completed()
+        completed.returncode = self.returncode  # type: ignore[attr-defined]
+        completed.stdout = self.stdout  # type: ignore[attr-defined]
+        completed.stderr = self.stderr  # type: ignore[attr-defined]
+        return completed
+
+
+class LauncherExecuteTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.workspace = root / "workspace"
+        self.store = self.workspace / "store"
+        self.store.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def request(self, **overrides: object) -> ContainerRequest:
+        base = {
+            "unit_id": "u1",
+            "image": "python:3.12-slim",
+            "argv": ["python", "-I", "-S", "main.py"],
+        }
+        base.update(overrides)
+        return ContainerRequest(**base)  # type: ignore[arg-type]
+
+    def test_one_container_is_created_and_its_output_returned(self) -> None:
+        runner = FakeRunner(returncode=0, stdout="42")
+        outcome = execute(self.request(), workspace=self.workspace, store=self.store, runner=runner)
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertEqual(outcome.stdout, "42")
+        self.assertFalse(outcome.timed_out)
+        argv = runner.calls[0]
+        self.assertEqual(argv[0], "docker")
+        self.assertIn("--rm", argv)
+        self.assertEqual(outcome.container, argv[argv.index("--name") + 1])
+
+    def test_a_refused_request_never_reaches_docker(self) -> None:
+        runner = FakeRunner()
+        with self.assertRaises(LaunchRefused):
+            execute(
+                self.request(image="alpine:latest"),
+                workspace=self.workspace,
+                store=self.store,
+                runner=runner,
+            )
+        self.assertEqual(runner.calls, [])
+
+    def test_a_timeout_removes_the_container(self) -> None:
+        import subprocess
+
+        class Completed:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        def runner(args: list[str], **kwargs: object) -> object:
+            if args[:2] == ["docker", "rm"]:
+                runner.removed.append(args)  # type: ignore[attr-defined]
+                return Completed()
+            raise subprocess.TimeoutExpired(args, 1)
+
+        runner.removed = []  # type: ignore[attr-defined]
+        outcome = execute(
+            self.request(timeout_s=1), workspace=self.workspace, store=self.store, runner=runner
+        )
+        self.assertTrue(outcome.timed_out)
+        self.assertEqual(outcome.exit_code, 124)
+        self.assertEqual(len(runner.removed), 1)  # type: ignore[attr-defined]
+
+    def test_secret_references_are_refused_rather_than_dropped(self) -> None:
+        with self.assertRaises(LaunchRefused):
+            execute(
+                self.request(secrets=("GITHUB_TOKEN",)),
+                workspace=self.workspace,
+                store=self.store,
+                runner=FakeRunner(),
+            )
+
+    def test_handle_round_trip(self) -> None:
+        import json
+
+        line = json.dumps(
+            {"unit_id": "u2", "image": "python:3.12-slim", "argv": ["python", "-c", "print(1)"]}
+        )
+        response = json.loads(handle(line, workspace=self.workspace, store=self.store, runner=FakeRunner()))
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["outcome"]["unit_id"], "u2")
+
+    def test_handle_refuses_a_bad_request_without_raising(self) -> None:
+        import json
+
+        for line in ("not json", "[]", '{"unit_id": "u1"}'):
+            response = json.loads(handle(line, workspace=self.workspace, store=self.store, runner=FakeRunner()))
+            self.assertFalse(response["ok"])
+
+    def test_handle_reports_a_refusal(self) -> None:
+        import json
+
+        line = json.dumps({"unit_id": "u1", "image": "evil:latest", "argv": ["sh"]})
+        response = json.loads(handle(line, workspace=self.workspace, store=self.store, runner=FakeRunner()))
+        self.assertFalse(response["ok"])
+        self.assertIn("allowlist", response["refused"])
+
+
+class LauncherSocketTest(unittest.TestCase):
+    """The orchestrator never touches the Docker socket: it calls this instead."""
+
+    def setUp(self) -> None:
+        import threading
+
+        from orchestra.launcher import serve
+
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.workspace = root / "workspace"
+        self.store = self.workspace / "store"
+        self.store.mkdir(parents=True)
+        self.socket_path = root / "run" / "launcher.sock"
+        self.thread = threading.Thread(
+            target=serve,
+            args=(self.socket_path,),
+            kwargs={"workspace": self.workspace, "store": self.store, "runner": FakeRunner(stdout="7")},
+            daemon=True,
+        )
+        self.thread.start()
+        for _ in range(100):
+            if self.socket_path.exists():
+                break
+            import time as _time
+
+            _time.sleep(0.01)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a_request_round_trips_over_the_socket(self) -> None:
+        from orchestra.launcher import call
+
+        response = call(
+            self.socket_path,
+            ContainerRequest(unit_id="u3", image="python:3.12-slim", argv=["python", "-c", "print(7)"]),
+        )
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["outcome"]["stdout"], "7")
+
+    def test_a_refusal_comes_back_as_a_refusal(self) -> None:
+        from orchestra.launcher import call
+
+        response = call(
+            self.socket_path,
+            ContainerRequest(unit_id="u4", image="evil:latest", argv=["sh"]),
+        )
+        self.assertFalse(response["ok"])
+        self.assertIn("allowlist", response["refused"])
 
 
 if __name__ == "__main__":

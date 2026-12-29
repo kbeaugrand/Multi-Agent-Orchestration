@@ -15,9 +15,14 @@ without a daemon.
 
 from __future__ import annotations
 
+import json
 import re
-from dataclasses import dataclass, field
+import secrets as _secrets
+import subprocess
+import time
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 IMAGE_ALLOWLIST = frozenset(
     {
@@ -125,3 +130,131 @@ def docker_args(request: ContainerRequest, *, workspace: Path, unit_dir: Path, n
     args.append(request.image)
     args += request.argv
     return args
+
+
+@dataclass
+class LaunchOutcome:
+    unit_id: str
+    exit_code: int
+    stdout: str
+    stderr: str
+    duration_s: float
+    timed_out: bool
+    container: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def execute(
+    request: ContainerRequest,
+    *,
+    workspace: Path,
+    store: Path,
+    runner: Any = subprocess.run,
+    clock: Any = time.monotonic,
+) -> LaunchOutcome:
+    """Validate, run one container, remove it. The only place that talks to Docker."""
+    validate(request, workspace=workspace, store=store)
+    if request.secrets:
+        # Secrets are handed to a container by the launcher, and the launcher has no
+        # vault. Refusing is better than silently dropping them and pretending.
+        raise LaunchRefused("secret references are not wired into the launcher yet")
+
+    unit_dir = workspace / "runs" / "exec" / request.unit_id
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    name = f"orchestra-unit-{request.unit_id}-{_secrets.token_hex(4)}"
+    args = docker_args(request, workspace=workspace, unit_dir=unit_dir, name=name)
+    started = clock()
+    timed_out = False
+    try:
+        completed = runner(
+            args, capture_output=True, timeout=request.timeout_s, check=False, text=True
+        )
+        code = int(completed.returncode)
+        out, err = completed.stdout or "", completed.stderr or ""
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        code = 124
+        out = exc.stdout if isinstance(exc.stdout, str) else ""
+        err = f"timeout after {request.timeout_s}s; container removed"
+        runner(["docker", "rm", "-f", name], capture_output=True, check=False)
+    return LaunchOutcome(
+        unit_id=request.unit_id,
+        exit_code=code,
+        stdout=out[-64_000:],
+        stderr=err[-16_000:],
+        duration_s=round(clock() - started, 3),
+        timed_out=timed_out,
+        container=name,
+    )
+
+
+def handle(line: str, *, workspace: Path, store: Path, runner: Any = subprocess.run) -> str:
+    """One request, one response. Kept pure so it can be tested without a socket."""
+    try:
+        payload = json.loads(line)
+    except ValueError:
+        return json.dumps({"ok": False, "error": "malformed request"})
+    if not isinstance(payload, dict):
+        return json.dumps({"ok": False, "error": "request must be an object"})
+    try:
+        request = ContainerRequest(
+            unit_id=str(payload["unit_id"]),
+            image=str(payload["image"]),
+            argv=[str(part) for part in payload["argv"]],
+            timeout_s=int(payload.get("timeout_s", 30)),
+            network=str(payload.get("network", "none")),
+            secrets=tuple(str(name) for name in payload.get("secrets", ())),
+            env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        return json.dumps({"ok": False, "error": f"bad request: {exc}"})
+    try:
+        outcome = execute(request, workspace=workspace, store=store, runner=runner)
+    except LaunchRefused as exc:
+        return json.dumps({"ok": False, "refused": str(exc)})
+    return json.dumps({"ok": True, "outcome": outcome.as_dict()})
+
+
+def serve(socket_path: Path, *, workspace: Path, store: Path, runner: Any = subprocess.run) -> None:
+    """Serve requests on a unix socket. The only process that holds the Docker socket."""
+    import socketserver
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:  # pragma: no cover - exercised through call() in tests
+            line = self.rfile.readline(64 * 1024).decode("utf-8", "replace")
+            response = handle(line, workspace=workspace, store=store, runner=runner)
+            self.wfile.write((response + "\n").encode("utf-8"))
+
+    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    if socket_path.exists():
+        socket_path.unlink()
+    with socketserver.ThreadingUnixStreamServer(str(socket_path), Handler) as server:
+        server.serve_forever()
+
+
+def call(socket_path: Path, request: ContainerRequest, timeout: float = 900.0) -> dict[str, Any]:
+    """Ask the launcher to run one container, and return what it said."""
+    import socket
+
+    payload = {
+        "unit_id": request.unit_id,
+        "image": request.image,
+        "argv": request.argv,
+        "timeout_s": request.timeout_s,
+        "network": request.network,
+        "secrets": list(request.secrets),
+        "env": request.env,
+    }
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(str(socket_path))
+        sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return json.loads(data.decode("utf-8", "replace") or "{}")

@@ -117,6 +117,35 @@ Out of scope, and stated plainly:
   is passed to child processes only when the provider needs it, and it is never
   written to an artifact or a log.
 
+## The launcher holds the Docker socket
+
+Agent code, and later MCP servers, are meant to run in throwaway sibling containers.
+Something has to talk to the Docker daemon, and that something holds the host: a
+process with the socket can start a privileged container, mount `/`, and own the
+machine. There is no clever way around this - it is the shape of the Docker API.
+
+What this repository does about it, and what it does not:
+
+- **Reduced, not removed.** The launcher is its own service: no network at all
+  (`network_mode: none`), read-only root, `cap_drop: ALL`, `no-new-privileges`, a
+  pids and memory cap, and two mounts - the workspace and the socket. It accepts one
+  JSON line per request over a unix socket, validates it against an allowlist, and
+  builds the container itself. It cannot be asked to run `--privileged`, a host
+  network, a device, or an arbitrary mount.
+- **The socket is never in an agent's container.** Not in the orchestrator's either:
+  only the launcher mounts it.
+- **The residual risk is real.** A bug in the launcher's validation, or a request
+  that slips through, is a host compromise. Run this on a machine you are willing to
+  lose: a VM, or a workstation with nothing sensitive on it. If that is not
+  acceptable, the alternatives are a socket proxy in front of the daemon (narrower
+  API, same trust boundary), rootless Docker (no root daemon, weaker isolation
+  guarantees), or a runtime like sysbox/gVisor (a real boundary, a host dependency).
+  None of them is implemented here; naming them is not the same as doing them.
+- **What is proven today.** The launcher's validation and the argv it builds are
+  covered by tests, including the refusal of `--network=host`. What is not proven yet
+  is the end-to-end path: the attack test that runs a real sibling container and
+  asserts the store is absent from it is the next slice of #15.
+
 ## Switching to a real provider
 
 `ORCH_PROVIDER=openai` or `lmstudio` removes the offline guarantee: the container

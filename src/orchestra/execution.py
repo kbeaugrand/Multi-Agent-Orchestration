@@ -148,6 +148,9 @@ def run_python(
     agent_gid = config.agent_gid if agent_uid else None
     _hand_over(exec_dir, agent_uid, agent_gid)
 
+    if config.launcher_socket:
+        return _through_launcher(config, unit_id, rel_dir, registry, run)
+
     command = [sys.executable, "-I", "-S", "main.py"]
     budget = timeout_s or config.exec_timeout_s
     started = time.monotonic()
@@ -203,6 +206,54 @@ def run_python(
             duration_ms=int(duration * 1000),
             stdout_sha256=digest,
             stdout_truncated=len(out) > MAX_STDOUT,
+        )
+    return result
+
+
+def _through_launcher(
+    config: Config, unit_id: str, rel_dir: str, registry: Registry | None, run: str
+) -> ExecResult:
+    """Run the script in a sibling container: no shared mount, no shared uid.
+
+    The orchestrator does not hold the Docker socket; it asks the launcher, which
+    validates the request and builds the container itself.
+    """
+    from .launcher import ContainerRequest, call
+
+    response = call(
+        Path(config.launcher_socket),
+        ContainerRequest(
+            unit_id=unit_id,
+            image=config.launcher_image,
+            argv=["python", "-I", "-S", "main.py"],
+            timeout_s=config.exec_timeout_s,
+            network="none",
+        ),
+    )
+    if not response.get("ok"):
+        raise ExecutionError(f"launcher refused the request: {response.get('refused') or response.get('error')}")
+    outcome = response["outcome"]
+    result = ExecResult(
+        unit_id=unit_id,
+        command=["launcher", config.launcher_image, "python", "-I", "-S", "main.py"],
+        cwd=rel_dir,
+        exit_code=int(outcome["exit_code"]),
+        duration_s=float(outcome["duration_s"]),
+        timed_out=bool(outcome["timed_out"]),
+        stdout=str(outcome["stdout"]),
+        stderr=str(outcome["stderr"]),
+        stdout_sha256=hashlib.sha256(str(outcome["stdout"]).encode("utf-8")).hexdigest(),
+        files=[],
+    )
+    if registry is not None:
+        registry.record_exec(
+            run_id=run,
+            unit_id=unit_id,
+            command=" ".join(result.command),
+            exit_code=result.exit_code,
+            duration_ms=int(result.duration_s * 1000),
+            stdout_sha256=result.stdout_sha256,
+            stdout_truncated=len(result.stdout) >= MAX_STDOUT,
         )
     return result
 
