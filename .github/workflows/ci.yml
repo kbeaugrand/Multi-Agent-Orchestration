@@ -382,6 +382,18 @@ jobs:
             sleep 2
           done
           echo "seaweedfs never answered"; docker logs seaweedfs; exit 1
+      - name: what a reference client sends
+        env:
+          AWS_ACCESS_KEY_ID: ci-pages-access
+          AWS_SECRET_ACCESS_KEY: ci-pages-secret
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          # The store rejected our signature; a reference client's canonical request is
+          # the shortest path to seeing what differs.
+          echo hi > /tmp/probe.txt
+          aws --endpoint-url http://localhost:8333 s3api put-object \
+            --bucket pages --key probe.txt --body /tmp/probe.txt --debug 2>&1 \
+            | grep -iE "canonical|stringtosign|signature=|signed headers|authorization" | head -40 || true
       - name: publish against a real store
         env:
           PYTHONPATH: src
@@ -389,7 +401,8 @@ jobs:
           ORCH_S3_ACCESS_KEY: ci-pages-access
           ORCH_S3_SECRET_KEY: ci-pages-secret
           ORCH_S3_BUCKET: pages
-        run: python -m unittest tests.test_publish -v
+          ORCH_S3_DEBUG: "1"
+        run: python -m unittest tests.test_publish -v 2>&1 | grep -E "S3DEBUG|FAIL:|ERROR:|Ran |OK" | head -60
 
   container:
     name: container isolation

@@ -19,6 +19,8 @@ import hashlib
 import hmac
 import html
 import json
+import os
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -102,6 +104,10 @@ class S3Client:
         canonical_request = "\n".join(
             [method, canonical_uri, "", canonical_headers, signed_headers, payload_hash]
         )
+        if self._debug():
+            print(f"S3DEBUG canonical_uri={canonical_uri}", file=sys.stderr)
+            print(f"S3DEBUG canonical_headers={canonical_headers!r}", file=sys.stderr)
+            print(f"S3DEBUG canonical_request={canonical_request!r}", file=sys.stderr)
         scope = f"{date}/{self.config.region}/s3/aws4_request"
         string_to_sign = "\n".join(
             ["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical_request.encode()).hexdigest()]
@@ -115,6 +121,10 @@ class S3Client:
             f"AWS4-HMAC-SHA256 Credential={self.config.access_key}/{scope}, "
             f"SignedHeaders={signed_headers}, Signature={signature}"
         )
+
+    @staticmethod
+    def _debug() -> bool:
+        return bool(os.environ.get("ORCH_S3_DEBUG", "").strip())
 
     @property
     def _host(self) -> str:
