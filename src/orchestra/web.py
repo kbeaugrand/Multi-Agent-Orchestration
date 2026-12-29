@@ -844,6 +844,17 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
             )
         superseded = {entry.supersedes for entry in entries if entry.supersedes}
         current = [entry for entry in entries if entry.id not in superseded]
+        entities, themes, relations, membership = [], [], [], []
+        try:
+            from .knowledge import KnowledgeGraph
+
+            knowledge = KnowledgeGraph(client)
+            entities = knowledge.entities()
+            themes = knowledge.themes()
+            relations = knowledge.relations()
+            membership = knowledge.membership()
+        except Exception:  # the page must still show the entries when the graph is empty
+            entities, themes, relations, membership = [], [], [], []
         rows = "".join(
             f"<tr><td><span class=\"mono\">{esc(entry.id)}</span></td><td>{esc(entry.scope)}</td>"
             f"<td>{esc(entry.text[:160])}</td><td><span class=\"mono\">{esc(entry.source)}</span></td>"
@@ -874,6 +885,7 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
             if str(getattr(exchange, "kind", "")) == "memory_refused"
         )
         counted = f"{len(entries)} {'entry' if len(entries) == 1 else 'entries'}"
+        knowledge_sections = self._knowledge_sections(entities, themes, relations, membership)
         body = f"""<h1>Long-term memory</h1>
 <p class="muted">{counted}, {len(current)} current, read from the graph.
 Every entry carries its source; a correction supersedes the entry it replaces and the
@@ -885,8 +897,108 @@ old one stays readable.</p>
 <h2>Correction chains</h2>
 <ul>{chains or '<li class="muted">no corrections yet</li>'}</ul>
 <h2>Graph</h2>
-{graph}"""
+{graph}
+{knowledge_sections}"""
         return Page("Memory", body, "memory")
+
+    def _knowledge_sections(self, entities: list[Any], themes: list[Any], relations: list[Any],
+                            membership: list[dict[str, str]]) -> str:
+        """Themes, entities and the relations that carry their own knowledge."""
+        if not entities and not relations:
+            return (
+                '<h2>Knowledge graph</h2><p class="muted">No entity or relation yet: the entries '
+                "above are the whole memory.</p>"
+            )
+        names = {entity.id: entity.name for entity in entities}
+        kinds = {entity.id: entity.kind for entity in entities}
+        members: dict[str, list[str]] = {}
+        for row in membership:
+            members.setdefault(row["theme"], []).append(row["entity_name"])
+        theme_rows = "".join(
+            f"<tr><td>{esc(name)}</td><td>{esc(', '.join(members.get(name, [])) or '-')}</td></tr>"
+            for name in (theme.name for theme in themes)
+        )
+        superseded = {relation.supersedes for relation in relations if relation.supersedes}
+        relation_rows = "".join(
+            f"<tr><td>{esc(names.get(relation.subject, relation.subject))}</td>"
+            f"<td><span class=\"mono\">{esc(relation.predicate)}</span></td>"
+            f"<td>{esc(names.get(relation.object, relation.object))}</td>"
+            f"<td>{esc(relation.statement)}</td>"
+            f"<td><span class=\"mono\">{esc(relation.source)}</span></td>"
+            f"<td>{esc(relation.ts)}</td>"
+            f"<td>{'superseded' if relation.id in superseded else 'current'}</td></tr>"
+            for relation in relations
+        )
+        entity_rows = "".join(
+            f"<tr><td>{esc(entity.name)}</td><td>{esc(entity.kind)}</td>"
+            f"<td>{esc(', '.join(entity.aliases) or '-')}</td><td>{esc(entity.scope)}</td>"
+            f"<td><span class=\"mono\">{esc(entity.source)}</span></td><td>{esc(entity.ts)}</td></tr>"
+            for entity in entities
+        )
+        return f"""<h2>Themes</h2>
+<table><thead><tr><th>theme</th><th>entities</th></tr></thead>
+<tbody>{theme_rows or '<tr><td colspan="2" class="muted">no theme yet</td></tr>'}</tbody></table>
+<h2>Entities</h2>
+<p class="muted">A merged entity keeps the names it absorbed, so a relation that pointed at a
+duplicate still answers.</p>
+<table><thead><tr><th>name</th><th>kind</th><th>absorbed</th><th>scope</th><th>source</th><th>when</th></tr></thead>
+<tbody>{entity_rows or '<tr><td colspan="6" class="muted">no entity yet</td></tr>'}</tbody></table>
+<h2>Relations</h2>
+<p class="muted">A relation is a statement with two ends, sourced like an entry:
+the predicate is on the arrow; the sentence, the source and the state are in the table.</p>
+<table><thead><tr><th>subject</th><th>relation</th><th>object</th><th>what it says</th>
+<th>source</th><th>when</th><th>state</th></tr></thead>
+<tbody>{relation_rows or '<tr><td colspan="7" class="muted">no relation yet</td></tr>'}</tbody></table>
+<h2>Knowledge graph</h2>
+{self._knowledge_svg(entities, relations, kinds)}"""
+
+    def _knowledge_svg(self, entities: list[Any], relations: list[Any], kinds: dict[str, str]) -> str:
+        """Entities as nodes, relations as labelled arrows, all inline."""
+        if not entities:
+            return '<p class="muted">nothing to draw</p>'
+        ordered = sorted(entities, key=lambda entity: entity.name)
+        positions: dict[str, tuple[int, int]] = {}
+        for index, entity in enumerate(ordered):
+            column, row = index % 3, index // 3
+            positions[entity.id] = (40 + column * 300, 40 + row * 130)
+        width = 40 + min(3, len(ordered)) * 300
+        height = 40 + ((len(ordered) - 1) // 3 + 1) * 130
+        superseded = {relation.supersedes for relation in relations if relation.supersedes}
+        edges = ""
+        for relation in relations:
+            start = positions.get(relation.subject)
+            end = positions.get(relation.object)
+            if start is None or end is None:
+                continue
+            dash = ' stroke-dasharray="6 4"' if relation.id in superseded else ""
+            edges += (
+                f'<line x1="{start[0]}" y1="{start[1]}" x2="{end[0]}" y2="{end[1]}"'
+                f' stroke="#3f4757" stroke-width="1.5"{dash} marker-end="url(#karrow)">'
+                f"<title>{esc(relation.predicate)}: {esc(relation.statement)} "
+                f"(source {esc(relation.source)})</title></line>"
+            )
+            mid_x = (start[0] + end[0]) // 2
+            mid_y = (start[1] + end[1]) // 2
+            edges += (
+                f'<text x="{mid_x}" y="{mid_y - 4}" fill="#8ab4ff" font-size="10"'
+                f' font-family="monospace">{esc(relation.predicate)}</text>'
+            )
+        nodes = "".join(
+            f'<g><rect x="{positions[entity.id][0] - 20}" y="{positions[entity.id][1] - 16}"'
+            f' rx="6" width="170" height="34" fill="#1b1f27" stroke="#3f4757"/>'
+            f'<text x="{positions[entity.id][0] - 12}" y="{positions[entity.id][1] + 3}"'
+            f' fill="#e6e8ee" font-size="11">{esc(entity.name)}</text>'
+            f'<text x="{positions[entity.id][0] - 12}" y="{positions[entity.id][1] + 15}"'
+            f' fill="#a7adba" font-size="9">{esc(kinds.get(entity.id, ""))}</text></g>'
+            for entity in ordered
+        )
+        return (
+            f'<svg viewBox="0 0 {width} {height}" width="100%" height="{height}" role="img"'
+            ' aria-label="knowledge graph">'
+            '<defs><marker id="karrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">'
+            '<path d="M0,0 L6,3 L0,6 z" fill="#3f4757"/></marker></defs>'
+            f"{edges}{nodes}</svg>"
+        )
 
     def _memory_graph_svg(self, current: list[Any], entries: list[Any]) -> str:
         """The current chains, drawn inline: no script, no external asset."""

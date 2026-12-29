@@ -99,6 +99,25 @@ class MemoryPageTest(unittest.TestCase):
         page = self.console.page_memory()
         self.assertIn("verify failed", page.body)
 
+    def test_the_knowledge_sections_appear_when_the_graph_has_content(self):
+        from orchestra.knowledge import KnowledgeGraph
+
+        graph = KnowledgeGraph(self.memory.client)
+        queue = graph.write_entity("the queue", "service", "repository", "unit:u-1")
+        scheduler = graph.write_entity("the scheduler", "service", "repository", "unit:u-1")
+        theme = graph.write_theme("isolation", "unit:u-1")
+        graph.file_under(queue, theme, "unit:u-1")
+        graph.write_relation(
+            queue, "uses", "the queue hands work to the scheduler", scheduler, "unit:u-1"
+        )
+        body = self.console.page_memory().body
+        self.assertIn("Themes", body)
+        self.assertIn("Entities", body)
+        self.assertIn("Relations", body)
+        self.assertIn("the queue hands work to the scheduler", body)
+        self.assertIn("Knowledge graph", body)
+        self.assertIn("isolation", body)
+
     def test_an_empty_store_says_nothing_is_remembered(self):
         page = self.console.page_memory()
         self.assertIn("nothing remembered yet", page.body)
