@@ -408,12 +408,15 @@ class Lead:
         """The long-term store, or None when memory is off."""
         if not self.config.memory:
             return None
-        from ..memory import LongTerm
+        from ..memory import open_long_term
         from ..vault import Vault
 
         store = Path(self.config.memory_dir) if self.config.memory_dir else self.config.workspace / "memory"
         vault = Vault(Path(self.config.vault_file)) if self.config.vault_file else None
-        return LongTerm(store, vault)
+        # The graph when the environment configures one, the JSON file otherwise. This
+        # used to build LongTerm directly, so a run with a database configured wrote
+        # memory to a file and nothing said so.
+        return open_long_term(store, vault)
 
     def _memory_retrieve(self) -> list[Any]:
         """What the store already knows, and a record that it was used."""
