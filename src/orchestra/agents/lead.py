@@ -107,6 +107,9 @@ def _mentions(text: str, name: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(cleaned)}(?!\w)", text, re.IGNORECASE) is not None
 
 
+_DEMO_NAMES = re.compile(r"\b(?:sample[ _-]?repo(?:sitory)?|R00[1-6])\b", re.IGNORECASE)
+
+
 class Lead:
     def __init__(self, config: Config, task: str) -> None:
         self.config = config
@@ -146,12 +149,16 @@ class Lead:
             return ""
         return SessionHistory(path).context()
 
-    def _modules(self) -> list[str]:
+    def _demo_modules(self, request: str) -> list[str]:
+        """Offer the demo only for a target named in this request, never by chat history alone."""
         if not self.sandbox.exists("sample_repo", where="inputs"):
             return []
-        return [name for name in self.sandbox.listdir("sample_repo", where="inputs") if name.endswith(".py")]
+        modules = [name for name in self.sandbox.listdir("sample_repo", where="inputs") if name.endswith(".py")]
+        if _DEMO_NAMES.search(request) or any(_mentions(request, Path(name).stem) for name in modules):
+            return modules
+        return []
 
-    def _inputs_overview(self, limit: int = 80) -> list[str]:
+    def _inputs_overview(self, limit: int = 80, *, include_demo: bool = False) -> list[str]:
         """Read-only input paths, two levels deep: what a unit could actually read."""
         try:
             top = list(self.sandbox.listdir(".", where="inputs"))
@@ -159,6 +166,8 @@ class Lead:
             return []
         paths: list[str] = []
         for name in top:
+            if name == "sample_repo" and not include_demo:
+                continue
             try:
                 children = list(self.sandbox.listdir(name, where="inputs"))
             except Exception:
@@ -173,12 +182,14 @@ class Lead:
 
     def _runtime_context(self, modules: list[str], installed: list[str]) -> str:
         """What this runtime can execute, so the lead plans with real capabilities."""
-        inputs = self._inputs_overview()
+        inputs = self._inputs_overview(include_demo=bool(modules))
         tools = sorted(KNOWN_TOOLS - {"audit.scan", "audit.classify"}) + [f"mcp:{name}" for name in installed]
         lines = [
+            "Runtime context for delegated work only:",
             f"Run prefix for deliverables: {self.run_dir}",
             f"Maximum units: {self.config.max_units}; parallel workers: {self.config.max_workers}.",
-            "Read-only inputs: " + (", ".join(inputs) if inputs else "none"),
+            "Read-only inputs: " + (", ".join(inputs) if inputs else "none shown"),
+            "For a complete inventory, a unit can use `inputs.list`.",
             "",
             "Unit kinds this runtime executes:",
             "- generic: a model-driven worker for analysis, research over the inputs or tool results, "
@@ -214,18 +225,17 @@ class Lead:
         return "\n".join(lines) + "\n"
 
     def plan(self) -> list[TaskContract] | str:
-        modules = self._modules()
         earlier = self._session_context()
+        modules = self._demo_modules(self.task)
         installed = self._installed_mcp()
         recalled = self._recall_block()
         user = (
             (earlier + "\n\n" if earlier else "")
             + (recalled + "\n\n" if recalled else "")
             + f"Task: {self.task}\n\n"
-            + self._runtime_context(modules, installed)
         )
         system = plan_system_prompt(installed)
-        prompt = user
+        prompt = user + self._runtime_context(modules, installed)
         raw = ""
         for attempt in (0, 1):
             completion = self.provider.complete(
@@ -258,12 +268,18 @@ class Lead:
                 self.log.emit("warn", "the lead asked a second question; ignoring it")
                 break
             answer = self._ask_question(question)
-            prompt = plan_after_question(user, question, answer)
+            if answer and not modules:
+                modules = self._demo_modules(answer)
+                if modules:
+                    prompt = user + self._runtime_context(modules, installed)
+            prompt = plan_after_question(prompt, question, answer)
 
         def decision(text: str) -> list[TaskContract] | str:
             result = parse_plan_or_reply(text, installed_mcp=installed)
             if isinstance(result, str):
                 return result
+            if not modules and any(unit.kind in {"audit", "synthesis"} for unit in result):
+                raise ContractError("Use only unit kinds offered for the current request, or reply directly.")
             return validate_plan(result, self.config.max_units, installed_mcp=installed)
 
         try:
@@ -402,6 +418,8 @@ class Lead:
 
     def _attach_skill(self, plan: list[TaskContract]) -> list[TaskContract]:
         """Reuse the newest validated skill for this kind of task, if the catalog has one."""
+        if not any(contract.kind == "audit" for contract in plan):
+            return plan
         skill = self.catalog.usable_skill("audit")
         if not skill:
             return plan
