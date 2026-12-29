@@ -246,3 +246,53 @@ class ChatRecordsItsRequestsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContinuityIsReachableTest(unittest.TestCase):
+    """A follow-up run has to be able to *read* what the previous one produced.
+
+    The history block gives the lead the previous report's path. That is only worth
+    something if a worker can open it with the tools it is granted: `workspace.read`
+    resolves against the workspace root, so a path under `runs/<other>/` is inside it.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.workspace = self.root / "workspace"
+        (self.workspace / "runs" / "chat-1").mkdir(parents=True)
+        (self.workspace / "runs" / "chat-1" / "report.md").write_text("# previous report\n", encoding="utf-8")
+        (self.root / "data").mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _toolbox(self):
+        from orchestra.agents.worker import Toolbox
+        from orchestra.sandbox import Sandbox
+
+        sandbox = Sandbox(self.workspace, self.root / "data", 8 * 1024 * 1024)
+        return Toolbox(("workspace.read",), sandbox, provider=None)
+
+    def test_a_worker_reads_the_previous_runs_report(self) -> None:
+        toolbox = self._toolbox()
+        self.assertEqual(toolbox.call("workspace.read", relative="runs/chat-1/report.md"), "# previous report\n")
+
+    def test_the_recorded_path_is_the_one_workspace_read_takes(self) -> None:
+        # The history stores `runs/<id>/report.md`, which is what `workspace.read` wants:
+        # a path relative to the workspace, not to the run.
+        history = SessionHistory(self.root / "workspace" / "chats" / "chat-1.jsonl")
+        history.append(
+            Entry(at=1.0, run_id="chat-1", task="audit", status="accepted", report="runs/chat-1/report.md")
+        )
+        recorded = history.entries()[0].report
+        toolbox = self._toolbox()
+        self.assertIn("previous report", toolbox.call("workspace.read", relative=recorded))
+
+    def test_another_runs_directory_is_not_out_of_bounds(self) -> None:
+        # Reading across runs must stay possible; escaping the workspace must not.
+        from orchestra.sandbox import PathEscape
+
+        toolbox = self._toolbox()
+        with self.assertRaises(PathEscape):
+            toolbox.call("workspace.read", relative="../../etc/passwd")
