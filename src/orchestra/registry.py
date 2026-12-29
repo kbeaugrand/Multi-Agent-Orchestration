@@ -8,6 +8,7 @@ references, never the workers' reasoning, which is what keeps its context flat.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -98,6 +99,8 @@ class Registry:
         self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        # Only this process may touch the store: the agent uid must not.
+        os.chmod(self.path, 0o600)
 
     def close(self) -> None:
         self._conn.close()

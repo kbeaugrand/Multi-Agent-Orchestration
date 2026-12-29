@@ -27,6 +27,24 @@ command, the exit code, the duration, the SHA-256 of stdout, and whether stdout 
 truncated. The output itself stays in the run directory as an artifact, so the
 registry stays small and the evidence stays complete.
 
+## The barrier that matters
+
+The child does not keep the orchestrator's uid. Before the script runs, the exec
+directory is handed to `ORCH_AGENT_UID` (default 10001) and the child drops to that
+uid: `setgroups`, `setgid`, `setuid`, in that order, inside the preexec hook. The
+store files are `0600` and owned by the orchestrator, so agent-run code cannot open
+them for writing, cannot replace them, and cannot delete them.
+
+That costs one guarantee to buy another: the orchestrator must be root to be allowed
+to drop privileges, so it runs as root with only `CAP_SETUID` and `CAP_SETGID`, and
+the isolation gate asserts the capability set rather than a non-root uid. It is a
+trade, and `docs/security-model.md` says so.
+
+Without root (on a bare host, or on Docker Desktop for macOS where the bind mount's
+ownership is virtualised), the child keeps our uid and the barrier is absent.
+`orchestra isolation-check --container` runs the attack for real and reports what it
+finds, instead of assuming.
+
 ## What this does not protect against
 
 The confinement above keeps a script inside its directory and inside its budget.

@@ -91,6 +91,8 @@ class Config:
     write_quota_mb: int
     unit_timeout_s: int
     exec_timeout_s: int
+    agent_uid: int
+    agent_gid: int
     run_id: str
     inject_fault: bool
     log_level: str
@@ -168,6 +170,9 @@ class Config:
             write_quota_mb=_int("ORCH_WRITE_QUOTA_MB", 64, minimum=1),
             unit_timeout_s=_int("ORCH_UNIT_TIMEOUT_S", 300, minimum=5),
             exec_timeout_s=_int("ORCH_EXEC_TIMEOUT_S", 30, minimum=1),
+            # Agent-run code must not share our uid, or it can write the store.
+            agent_uid=_int("ORCH_AGENT_UID", 10001, minimum=1),
+            agent_gid=_int("ORCH_AGENT_GID", 10001, minimum=1),
             run_id=run_id,
             inject_fault=_str("ORCH_DEMO_INJECT_FAULT", "1") not in {"0", "false", "no"},
             log_level=_str("ORCH_LOG_LEVEL", "info").lower(),

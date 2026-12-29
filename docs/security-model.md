@@ -58,7 +58,7 @@ route out, so the `llm` profile changes one thing and keeps everything else:
 | Read-only root filesystem | `network_mode: none` becomes one bridge network |
 | One writable volume | That network is declared `internal: true`: no route off the host |
 | Read-only inputs | `host.docker.internal` resolves to the host gateway |
-| No capabilities, non-root, limits | The client refuses any host outside `ORCH_ALLOWED_HOSTS` |
+| No capabilities beyond SETUID/SETGID, limits | The client refuses any host outside `ORCH_ALLOWED_HOSTS` |
 
 What that honestly means: the container can reach your model server, and it is not
 supposed to reach anything else. Whether it can is a property of your Docker version
@@ -100,6 +100,17 @@ Out of scope, and stated plainly:
   runtime is compromised, so is everything above it.
 - **Multi-tenant isolation.** One run, one workspace. Two runs on the same volume
   share it by design.
+- **A root orchestrator.** The orchestrator runs as root, holding only `CAP_SETUID`
+  and `CAP_SETGID`, because dropping agent-run code to another uid requires it. The
+  guarantee that buys is the one that matters: a script an agent wrote cannot write,
+  replace or delete `catalog.sqlite` or `registry.sqlite`. The guarantee it costs is
+  "nothing runs as root": that is no longer true, and the isolation gate asserts the
+  capability set instead of the uid. A root process inside the container can still
+  destroy everything.
+- **uid separation on Docker Desktop for macOS.** The bind mount's ownership is
+  virtualised there, so the uid barrier may not hold. The attack test in
+  `isolation-check --container` is what tells you, on your machine, which case you
+  are in.
 - **Secrets.** The demo needs none. If you switch to a real provider, `ORCH_API_KEY`
   is passed to child processes only when the provider needs it, and it is never
   written to an artifact or a log.

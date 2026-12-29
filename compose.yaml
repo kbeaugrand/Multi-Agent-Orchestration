@@ -23,12 +23,20 @@ x-orchestra: &orchestra
   volumes:
     - ./workspace:/workspace
     - ./data:/data:ro
-  # Run as the host user so the bind-mounted workspace is writable without a
-  # chown. Still non-root as long as the host user is not root; the image's own
-  # default is 10001, used when ORCH_UID is not set.
-  user: "${ORCH_UID:-10001}:${ORCH_GID:-10001}"
+  # The orchestrator runs as root, and keeps exactly two capabilities: SETUID and
+  # SETGID. That is the price of the barrier that matters - agent-run code drops
+  # to ORCH_AGENT_UID, so it cannot write the catalog or the registry, whatever
+  # SQLite triggers say. Everything else is still dropped, the root filesystem is
+  # still read-only, and there is still no network.
+  #
+  # Trade-off, stated plainly: the orchestrator is no longer non-root. The
+  # guarantee is "agent code cannot alter the store", not "nothing runs as root".
+  user: "0:0"
   cap_drop:
     - ALL
+  cap_add:
+    - SETUID
+    - SETGID
   security_opt:
     - no-new-privileges:true
   pids_limit: 256
@@ -51,6 +59,10 @@ services:
       ORCH_UNIT_TIMEOUT_S: "300"
       ORCH_DEMO_INJECT_FAULT: "1"
       ORCH_LOG_LEVEL: info
+      ORCH_AGENT_UID: "10001"
+      ORCH_AGENT_GID: "10001"
+      ORCH_UID: "${ORCH_UID:-1000}"
+      ORCH_GID: "${ORCH_GID:-1000}"
 
   orchestra-llm:
     <<: *orchestra
@@ -80,6 +92,10 @@ services:
       ORCH_UNIT_TIMEOUT_S: ${ORCH_UNIT_TIMEOUT_S:-600}
       ORCH_DEMO_INJECT_FAULT: ${ORCH_DEMO_INJECT_FAULT:-0}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
+      ORCH_AGENT_UID: "10001"
+      ORCH_AGENT_GID: "10001"
+      ORCH_UID: ${ORCH_UID:-1000}
+      ORCH_GID: ${ORCH_GID:-1000}
 
 networks:
   # internal: no route off the Docker host network. The host gateway entry above

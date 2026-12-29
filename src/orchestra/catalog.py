@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -204,6 +205,8 @@ class Catalog:
         self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        # Only this process may touch the store: the agent uid must not.
+        os.chmod(self.path, 0o600)
 
     # -- lifecycle ----------------------------------------------------------
     def close(self) -> None:

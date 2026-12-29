@@ -106,6 +106,17 @@ class ExecutionTest(unittest.TestCase):
         finally:
             lead.registry.close()
 
+    def test_the_child_drops_to_the_agent_uid(self) -> None:
+        if os.geteuid() != 0:
+            self.skipTest("privilege drop needs a root orchestrator; the container job covers it")
+        result = run_python(
+            self.config, self.sandbox, None, "u10", "import os; print(os.getuid(), os.getgid())"
+        )
+        uid, gid = (int(part) for part in result.stdout.split())
+        self.assertEqual(uid, self.config.agent_uid)
+        self.assertEqual(gid, self.config.agent_gid)
+        self.assertNotEqual(uid, 0)
+
     def test_empty_script_is_refused(self) -> None:
         with self.assertRaises(ExecutionError):
             run_python(self.config, self.sandbox, self.registry, "u7", "   ")

@@ -15,6 +15,7 @@ confinement is advisory and the docs say so.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import resource
 import shlex
@@ -67,16 +68,38 @@ class ExecResult:
         }
 
 
-def _limits(timeout_s: int) -> Callable[[], None]:
-    """Return a preexec hook that bounds what the child can consume."""
+def _limits(timeout_s: int, agent_uid: int | None, agent_gid: int | None) -> Callable[[], None]:
+    """Return a preexec hook that bounds the child and drops its privileges.
+
+    Dropping to another uid is the barrier that matters: with our own uid the
+    child could write the catalog and the registry, whatever the triggers say.
+    It only works when we are root and hold CAP_SETUID/CAP_SETGID; otherwise the
+    child keeps our uid and the container is the only barrier left, which the
+    isolation gate reports instead of hiding.
+    """
 
     def apply() -> None:  # pragma: no cover - runs in the child
         resource.setrlimit(resource.RLIMIT_CPU, (timeout_s + 1, timeout_s + 2))
         resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
         resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+        if agent_uid and os.geteuid() == 0:
+            os.setgroups([])
+            os.setgid(agent_gid or agent_uid)
+            os.setuid(agent_uid)
 
     return apply
+
+
+def _hand_over(path: Path, agent_uid: int | None, agent_gid: int | None) -> None:
+    """Give the exec directory to the agent uid, and only that directory."""
+    if not agent_uid or os.geteuid() != 0:
+        return
+    for target in (path, *path.rglob("*")):
+        try:
+            os.chown(target, agent_uid, agent_gid or agent_uid)
+        except OSError:
+            continue
 
 
 def _env(exec_dir: Path) -> dict[str, str]:
@@ -121,6 +144,9 @@ def run_python(
     sandbox.write_text(f"{rel_dir}/main.py", script)
     sandbox.write_text(f"{rel_dir}/.tmp/.keep", "")
     exec_dir = sandbox.wpath(rel_dir, write=True)
+    agent_uid = config.agent_uid if os.geteuid() == 0 else None
+    agent_gid = config.agent_gid if agent_uid else None
+    _hand_over(exec_dir, agent_uid, agent_gid)
 
     command = [sys.executable, "-I", "-S", "main.py"]
     budget = timeout_s or config.exec_timeout_s
@@ -134,7 +160,7 @@ def run_python(
             capture_output=True,
             timeout=budget,
             check=False,
-            preexec_fn=_limits(budget),
+            preexec_fn=_limits(budget, agent_uid, agent_gid),
         )
         exit_code = completed.returncode
         out = completed.stdout.decode("utf-8", errors="replace")

@@ -7,9 +7,15 @@
 source = src/orchestra
 omit =
     src/orchestra/__main__.py
+    # These two run in their own subprocesses, so the in-process line counter
+    # cannot see them; counting them as 0% would be a measurement artifact, not a
+    # quality signal. They are exercised by the end-to-end test and by the
+    # container job, which runs the whole demo.
+    src/orchestra/agents/worker.py
+    src/orchestra/agents/verifier.py
 
 [report]
-fail_under = 70
+fail_under = 75
 show_missing = true
 skip_covered = false
 precision = 0
