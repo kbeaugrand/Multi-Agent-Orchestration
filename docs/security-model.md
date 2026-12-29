@@ -287,8 +287,9 @@ none`. The guarantee is narrower and exact:
 - the `memory` network is `internal: true`: it has no gateway, so no container on it
   can reach the host, the LAN, or the internet, and DNS for anything outside it does
   not resolve;
-- its only two members are `orchestra` and `neo4j`; the worker, the browser, the proxy
-  and the relay are not on it;
+- its members are `orchestra` (in either profile), `console` and `neo4j`; the worker,
+  the browser, the proxy and the relay are not on it. The console joins it to read the
+  graph for its memory page, and reads only:
 - `neo4j` binds no host port, so it is reachable from the compose network and from
   nothing else - not from the host, not from another stack;
 - the password comes from `ORCH_NEO4J_PASSWORD` in `.env`; compose refuses to start

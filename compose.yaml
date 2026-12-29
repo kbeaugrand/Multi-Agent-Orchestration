@@ -192,9 +192,15 @@ services:
     # internal network, not to a host address this container has no route to.
     networks:
       - model
+      # Long-term memory is the same graph in this profile as in the default one:
+      # without this the run would quietly write memory to a file instead.
+      - memory
     depends_on:
       - modelrelay
+      - neo4j
     environment:
+      ORCH_NEO4J_URL: http://neo4j:7474
+      ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       # Model connection: everything comes from .env (see .env.example).
       ORCH_PROVIDER: ${ORCH_PROVIDER:-lmstudio}
       ORCH_BASE_URL: ${ORCH_BASE_URL:-http://host.docker.internal:1234/v1}
@@ -389,6 +395,12 @@ services:
       - ./data:/data:ro
     networks:
       - console
+      # Read-only use of the graph, for the memory page. The console already reads the
+      # workspace; this adds one more thing it can reach, and nothing more.
+      - memory
+    environment:
+      ORCH_NEO4J_URL: http://neo4j:7474
+      ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
     ports:
       - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
     cap_drop:

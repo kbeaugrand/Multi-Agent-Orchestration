@@ -833,7 +833,9 @@ def _start_and_attach(args: argparse.Namespace) -> int:
     if not getattr(args, "no_build", False) and _compose(["build"]) != 0:
         print("chat: docker compose could not build the image", file=sys.stderr)
         return 1
-    started = _compose([*profile, "up", "-d", "trigger", "scheduler", "console"])
+    # neo4j is part of the stack now: long-term memory lives there, and a person who
+    # runs one command should not have to know to start a database first.
+    started = _compose([*profile, "up", "-d", "neo4j", "trigger", "scheduler", "console"])
     if started != 0:
         print("chat: docker compose could not start the stack", file=sys.stderr)
         return started
