@@ -131,6 +131,11 @@ services:
       ORCH_UNIT_TIMEOUT_S: "300"
       ORCH_DEMO_INJECT_FAULT: "1"
       ORCH_LOG_LEVEL: info
+      # MCP: manifests live in the workspace, the index is a read-only input. With
+      # ORCH_MCP_REQUIRE_APPROVAL unset the lead proposes an install and the run
+      # carries on; with it set to 0 the lead installs and the record says so.
+      ORCH_MCP_DIR: /workspace/mcp
+      ORCH_MCP_INDEX: /data/mcp/index.json
       ORCH_AGENT_UID: "10001"
       ORCH_AGENT_GID: "10001"
       ORCH_UID: "${ORCH_UID:-1000}"
@@ -164,6 +169,8 @@ services:
       ORCH_UNIT_TIMEOUT_S: ${ORCH_UNIT_TIMEOUT_S:-600}
       ORCH_DEMO_INJECT_FAULT: ${ORCH_DEMO_INJECT_FAULT:-0}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
+      ORCH_MCP_DIR: /workspace/mcp
+      ORCH_MCP_INDEX: /data/mcp/index.json
       ORCH_AGENT_UID: "10001"
       ORCH_AGENT_GID: "10001"
       ORCH_UID: ${ORCH_UID:-1000}

@@ -126,6 +126,45 @@ def search(index_path: Path, query: str) -> list[Manifest]:
     return found
 
 
+def search_for_task(index_path: Path, task: str) -> list[Manifest]:
+    """Rank the index against the words of a task, not against the whole sentence.
+
+    `search` matches the query as one substring, which is what a person typing a
+    name wants. A task is a sentence, so it is split into words and the entries are
+    ranked by how many of them they mention. Still one file read, still no network.
+    """
+    if not index_path.is_file():
+        return []
+    try:
+        entries = json.loads(index_path.read_text(encoding="utf-8"))
+    except ValueError:
+        return []
+    words = set(re.findall(r"[a-z0-9_-]{4,}", task.lower()))
+    if not words:
+        return []
+    scored: list[tuple[int, int, Manifest]] = []
+    for position, entry in enumerate(entries):
+        haystack = json.dumps(entry).lower()
+        score = sum(1 for word in words if word in haystack)
+        if score == 0:
+            continue
+        try:
+            manifest = Manifest(
+                name=str(entry["name"]),
+                version=str(entry.get("version", "0")),
+                description=str(entry.get("description", "")),
+                transport=str(entry.get("transport", "stdio")),
+                command=str(entry["command"]),
+                args=[str(a) for a in entry.get("args", [])],
+                secrets=[str(s) for s in entry.get("secrets", [])],
+            )
+        except (KeyError, TypeError):
+            continue
+        scored.append((score, -position, manifest))
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [manifest for _, _, manifest in scored]
+
+
 def approval_required() -> bool:
     return os.environ.get("ORCH_MCP_REQUIRE_APPROVAL", "1").strip() not in {"0", "false", "no"}
 
@@ -137,6 +176,7 @@ def install(
     approved: bool,
     approver: str,
     require_approval: bool | None = None,
+    agent: str = "user",
 ) -> Path:
     """Record an installation. Refuses without approval unless that was turned off."""
     manifest.validate()
@@ -152,6 +192,7 @@ def install(
         "manifest_sha256": manifest.digest(),
         "approved_by": approver if approved else "none (approval disabled)",
         "approval_required": required,
+        "installed_by": agent,
     }
     target = install_dir / f"{manifest.name}.json"
     tmp = target.with_suffix(".json.tmp")
