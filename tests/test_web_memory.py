@@ -84,7 +84,8 @@ class MemoryPageTest(unittest.TestCase):
         self.assertIn("&rarr;", page.body)
 
     def test_the_graph_is_inline_svg_with_no_script_or_external_asset(self):
-        self.memory.write("repository", "one", "unit:u-1")
+        first = self.memory.write("repository", "one", "unit:u-1")
+        self.memory.write("repository", "two", "unit:u-2", supersedes=first.id)
         body = self.console.page_memory().body
         self.assertIn("<svg", body)
         self.assertIn("<line", body)
