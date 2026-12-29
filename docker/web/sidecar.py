@@ -30,7 +30,9 @@ class Sidecar:
             self._playwright = sync_playwright().start()
             self._browser = self._playwright.chromium.launch(
                 proxy={"server": f"http://{self.proxy}"} if self.proxy else None,
-                args=["--disable-dev-shm-usage"],
+                # No setuid sandbox: the container already drops every capability and
+                # runs with a read-only root, and Chromium refuses to start otherwise.
+                args=["--disable-dev-shm-usage", "--no-sandbox"],
             )
         return self._browser
 

@@ -237,7 +237,13 @@ services:
     restart: "no"
 
   browser:
-    image: ${ORCH_BROWSER_IMAGE:-mcr.microsoft.com/playwright/python:v1.49.0-noble}
+    # Built here rather than pulled: the sidecar needs the python package on the
+    # interpreter it runs, and that is one line in a Dockerfile instead of a guess
+    # about which image tag ships it. This image needs the network at build time.
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    image: orchestra-browser:local
     profiles: ["web"]
     # The only container in this stack with a route out, and it goes through the
     # proxy: --proxy-server is set by the sidecar, not by the caller.
