@@ -85,7 +85,8 @@ class TaskContract:
         granted_mcp = {f"{MCP_PREFIX}{name}" for name in installed_mcp}
         unknown = sorted(set(self.allowed_tools) - KNOWN_TOOLS - granted_mcp)
         if unknown:
-            problems.append(f"unknown tools: {', '.join(unknown)}")
+            accepted = ", ".join(sorted(KNOWN_TOOLS | granted_mcp))
+            problems.append(f"unknown tools: {', '.join(unknown)} (accepted: {accepted})")
         if not self.out_of_scope:
             problems.append("out_of_scope must say what the worker must not do")
         if self.id in self.depends_on:
@@ -185,6 +186,16 @@ def validate_plan(contracts: Iterable[TaskContract], max_units: int) -> list[Tas
     for contract in plan:
         visit(contract.id, [])
     return plan
+
+
+def tool_catalogue(installed_mcp: Iterable[str] = ()) -> str:
+    """The tool names a contract may use, as one line for a prompt or an error.
+
+    Built from the same set the validator checks, so a prompt cannot drift from the
+    rule it is supposed to describe.
+    """
+    names = sorted(KNOWN_TOOLS | {f"{MCP_PREFIX}{name}" for name in installed_mcp})
+    return ", ".join(f"`{name}`" for name in names)
 
 
 def parse_plan(raw: str) -> list[TaskContract]:
