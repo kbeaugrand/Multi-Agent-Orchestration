@@ -108,7 +108,7 @@ repair round gives it one second chance.
 Every run appends to `workspace/catalog.sqlite`: prompts, responses, session
 boundaries, agent prompt versions and skill versions, chained by hash. `make catalog`
 prints the summary and the chain head; `make serve` opens the console; `make export`
-writes it as static files for a container that publishes no port. What the chain
+writes it as static files, which needs no port at all. What the chain
 guarantees, and what it does not, is spelled out in [registry.md](registry.md).
 
 ## Reading a failure

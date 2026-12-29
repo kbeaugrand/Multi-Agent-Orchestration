@@ -77,6 +77,34 @@ did not grant raises `ToolDenied` before the tool runs; naming a tool that does 
 exist in the closed list is rejected at contract validation, before the process
 starts. There is no shell tool in the list at all.
 
+## Serving the console, and the one published port
+
+`make docker-up` starts a `console` service that serves `./workspace` read-only on
+`http://127.0.0.1:8080`. It is the only container in this repository that publishes a
+port, and this page used to claim there were none - so here is exactly what changed.
+
+Kept: no Docker socket, no `queue`, `schedule` or `fired` volume, no agent network, a
+read-only root, `cap_drop: ALL`, and a server that opens the catalog read-only and
+never appends. It cannot change a run through its API; it can only show one.
+
+Not kept: the workspace mount is read-write. The catalog is a WAL database, so SQLite
+needs a shared-memory file next to it, and a read-only mount answers "unable to open
+database file" - the first version of this service failed exactly that way in CI. The
+write access exists for that file; the process opens the catalog read-only. Saying
+"read-only mount" would have been a nicer sentence and a false one.
+
+Changed: the port binding is `127.0.0.1:8080`, so only the machine can reach it, and
+`ORCH_CONSOLE_PORT` moves it. What is **not** a guarantee: a published port needs an
+ordinary bridge network, so this container does have a route off the host in
+principle. Nothing in it needs one, and nothing stops it from using one except that
+its process is a static file server. Anyone who wants the old posture - no published
+port at all - should keep using `make serve` on the host or `make export`, which
+write the same pages without a port.
+
+One capability is granted for a specific reason: `DAC_OVERRIDE`, because the catalog
+is written `0600` by the orchestrator, which runs as root, and on a bind mount its
+owner is whatever the host says. The console needs to read it and never writes it.
+
 ## Opening exactly one route
 
 The default service has no network. Running against a model on the host requires one
