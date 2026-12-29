@@ -162,6 +162,22 @@ class SharedArea:
     def read(self, relative: str) -> bytes:
         return self.client.get(self.key(relative))
 
+    def names(self, prefix: str = "") -> list[str]:
+        """What is in the shared area, relative to it: what a unit or the lead asks first."""
+        root = f"{shared_prefix(self.run_id)}{_clean(prefix)}" if prefix else shared_prefix(self.run_id)
+        if not root.endswith("/"):
+            root += "/"
+        return [key[len(root):] for key in self.client.list_prefix(root)]
+
+    def exists(self, relative: str) -> bool:
+        """Whether a key is there, asked of the store rather than guessed from a listing."""
+        object_key = self.key(relative)
+        try:
+            self.client.get(object_key)
+        except PublishError:
+            return False
+        return True
+
     def bytes_left(self) -> int:
         return max(0, self.quota_bytes - self.used_bytes)
 
