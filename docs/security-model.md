@@ -298,3 +298,19 @@ none`. The guarantee is narrower and exact:
 What this costs, said plainly: the orchestrator process can now open a socket, and the
 one thing it can reach is the database. A compromised orchestrator could talk to Neo4j
 and to nothing else. The previous guarantee - no socket at all - is gone.
+
+What the graph changes about authority, and what it does not:
+
+- an agent never writes the graph. A worker returns proposals; the lead decides, and
+  only an accepted proposal is written, with the proposing unit as its source. The
+  curator is no exception: a `curate` unit proposes merges, re-filings and re-pointed
+  relations, and the lead decides each one, recorded as `knowledge_reorganised` with
+  what changed, by whom and why;
+- a node without a source is refused before the write, and a value the vault holds is
+  refused before the write, so a credential cannot be filed as knowledge;
+- nothing is deleted and nothing is edited in place. A correction, a merge, a re-filing
+  and a re-pointed relation are all new nodes that supersede the old ones, so a
+  compromised process can add a wrong claim but cannot quietly remove the right one -
+  the supersession chain keeps it readable and `verify` reports a hand-edited node;
+- recall is bounded, and every recalled line carries its source. What enters the lead's
+  prompt is a capped projection of the graph, not the graph.
