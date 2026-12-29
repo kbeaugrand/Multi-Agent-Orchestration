@@ -16,8 +16,13 @@
 # Memory locking stays on (this OpenBao no longer takes `disable_mlock`), so the container
 # needs the IPC_LOCK capability: compose grants it and drops every other one.
 
+# The path matters: a fresh named volume is seeded from the image's own directory, ownership
+# included, and this image ships /openbao/file owned by its own user. A container that runs as
+# root but drops every capability cannot write there - it is not the owner and has no
+# DAC_OVERRIDE - and the server stops with "open /openbao/file/LOCK: permission denied". A path
+# the image does not carry is created root-owned, which is what this stack wants.
 storage "pebbledb" {
-  path = "/openbao/file"
+  path = "/openbao/data"
 }
 
 listener "tcp" {

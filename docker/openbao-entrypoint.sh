@@ -9,7 +9,7 @@
 # POSIX sh on purpose, and LF endings: a CRLF script fails on `\r` in the first line.
 set -eu
 
-KEYS_DIR="${ORCH_VAULT_KEYS_DIR:-/openbao/keys}"
+KEYS_DIR="${ORCH_VAULT_KEYS_DIR:-/openbao/keyring}"
 INIT_FILE="$KEYS_DIR/init.json"
 CONFIG="${ORCH_VAULT_CONFIG:-/openbao/config/openbao.hcl}"
 POLICY="${ORCH_VAULT_POLICY:-/openbao/config/openbao-policy.hcl}"

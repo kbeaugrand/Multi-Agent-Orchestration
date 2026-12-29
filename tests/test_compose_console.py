@@ -127,7 +127,7 @@ class MemoryWiringTest(unittest.TestCase):
         # Persistent store in a volume, and an entrypoint that initialises and unseals it, so
         # a person fills .env and starts the stack. The unseal key lives in its own volume.
         openbao = block(self.text, "openbao")
-        self.assertIn("openbao:/openbao/file", openbao)
+        self.assertIn("openbao:/openbao/data", openbao)
         self.assertIn("openbao-keys:/openbao/keys", openbao)
         self.assertIn("openbao-entrypoint.sh", openbao)
         self.assertNotIn("-dev", openbao)
@@ -141,7 +141,7 @@ class MemoryWiringTest(unittest.TestCase):
             for line in self.text.splitlines()
             if line.strip().startswith("- openbao-keys:")
         ]
-        self.assertEqual(mounts, ["- openbao-keys:/openbao/keys"])
+        self.assertEqual(mounts, ["- openbao-keys:/openbao/keyring"])
         openbao = block(self.text, "openbao")
         self.assertIn("- openbao-keys:/openbao/keys", openbao)
 

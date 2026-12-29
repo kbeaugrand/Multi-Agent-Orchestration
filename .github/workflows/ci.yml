@@ -345,8 +345,8 @@ jobs:
             --cap-add IPC_LOCK --cap-drop ALL --security-opt no-new-privileges \
             -e BAO_ADDR=http://127.0.0.1:8200 \
             -e ORCH_VAULT_TOKEN=ci-vault-token \
-            -v openbao-data:/openbao/file \
-            -v openbao-keys:/openbao/keys \
+            -v openbao-data:/openbao/data \
+            -v openbao-keys:/openbao/keyring \
             -v "$PWD/docker/openbao.hcl:/openbao/config/openbao.hcl:ro" \
             -v "$PWD/docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro" \
             -v "$PWD/docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro" \

@@ -397,8 +397,10 @@ services:
       BAO_ADDR: "http://127.0.0.1:8200"
       ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
     volumes:
-      - openbao:/openbao/file
-      - openbao-keys:/openbao/keys
+      # Fresh paths, not /openbao/file: a named volume seeded from the image inherits that
+      # directory's owner, and this container has no capability to write as someone else.
+      - openbao:/openbao/data
+      - openbao-keys:/openbao/keyring
       - ./docker/openbao.hcl:/openbao/config/openbao.hcl:ro
       - ./docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro
       - ./docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro
