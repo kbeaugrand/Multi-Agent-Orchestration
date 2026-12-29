@@ -2,7 +2,7 @@
 workspace/runs/
 workspace/skills/
 workspace/console/
-workspace/catalog.sqlite*
+workspace/catalog*
 !workspace/.gitkeep
 
 # Python

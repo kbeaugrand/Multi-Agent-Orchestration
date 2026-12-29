@@ -83,8 +83,9 @@ Two services share the image and the hardening:
 
 - `orchestra` (default): `network_mode: none`, mock provider, no key, no cost.
 - `orchestra-llm` (profile `llm`): same container, one Docker network declared
-  `internal: true`, plus `extra_hosts: host.docker.internal:host-gateway` so the
-  container can reach LM Studio on the host.
+  `internal: true`. On that network `host.docker.internal` is the `modelrelay`
+  container, which forwards to the host and port in `ORCH_BASE_URL` and nowhere
+  else. `docker compose run` starts it; `docker compose --profile llm down` stops it.
 
 ```sh
 cp .env.example .env     # set the model id LM Studio shows
@@ -127,6 +128,12 @@ guarantees, and what it does not, is spelled out in [registry.md](registry.md).
 - **`connection refused` to the model** - LM Studio's server is not started, or it
   is bound to `127.0.0.1` only. Start it in the Developer tab and allow local
   network access, then run `make docker-netcheck`.
+- **`Network is unreachable` to the model** - the container is on the internal
+  network without the relay in front of it (an old `compose.yaml`, or `run
+  --no-deps`). `docker compose --profile llm logs modelrelay` shows each relayed
+  connection.
+- **`HTTP 401` / `invalid_api_key`** - LM Studio has authentication enabled. Put
+  its API token in `ORCH_API_KEY` in `.env`.
 - **`no JSON object found`** - the model answered in prose. Lower the temperature,
   raise `ORCH_LLM_MAX_TOKENS`, or pick a model with better instruction following;
   the unit fails rather than inventing a plan.

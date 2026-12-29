@@ -86,13 +86,25 @@ route out, so the `llm` profile changes one thing and keeps everything else:
 | --- | --- |
 | Read-only root filesystem | `network_mode: none` becomes one bridge network |
 | One writable volume | That network is declared `internal: true`: no route off the host |
-| Read-only inputs | `host.docker.internal` resolves to the host gateway |
+| Read-only inputs | `host.docker.internal` resolves to the `modelrelay` container on that network |
 | No capabilities beyond SETUID/SETGID, limits | The client refuses any host outside `ORCH_ALLOWED_HOSTS` |
+
+The relay is the only member of the internal network with a way out (a second,
+ordinary bridge, `modelegress`). It relays bytes to the one host and port named in
+`ORCH_BASE_URL`; the destination is fixed when it starts, so nothing the
+orchestrator sends can point it elsewhere. It runs non-root, read-only, with no
+capabilities. This is also what makes the profile work on Docker Desktop, where
+`host-gateway` is an address off the internal network and so has no route from it.
+
+Said without softening it: **the relay has general egress.** What keeps it to the
+model server is its code - the destination is read once from `ORCH_BASE_URL` and the
+relay dials nothing else - not a network rule. If `ORCH_BASE_URL` named a public host,
+the relay would reach it. Anyone who wants a network-level guarantee has to add an
+egress rule on `modelegress`, or point `ORCH_BASE_URL` at a host they control.
 
 What that honestly means: the container can reach your model server, and it is not
 supposed to reach anything else. Whether it can is a property of your Docker version
-and firewall - `internal: true` removes the default route but the host gateway is
-reachable by design. So the claim is tested instead of asserted:
+and firewall, so the claim is tested instead of asserted:
 
 ```sh
 docker compose --profile llm run --rm orchestra-llm netcheck

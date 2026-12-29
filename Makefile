@@ -54,7 +54,13 @@ export:
 	$(ENV) $(PYTHON) -m orchestra export --out $(WORKSPACE)/console
 
 # The container runs as your uid so it can write to the bind-mounted workspace.
+# On Windows make falls back to cmd.exe, which cannot parse VAR=value prefixes, and
+# Docker Desktop bind mounts ignore Unix ownership, so compose.yaml's defaults apply.
+ifeq ($(OS),Windows_NT)
+DOCKER_ENV :=
+else
 DOCKER_ENV := ORCH_UID=$$(id -u) ORCH_GID=$$(id -g)
+endif
 
 docker-build:
 	docker compose build
