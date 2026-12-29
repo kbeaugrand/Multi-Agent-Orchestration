@@ -76,11 +76,12 @@ class OpenBaoClient:
         self.config = config
         self._open = opener or urllib.request.urlopen
 
-    def _request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _request(self, method: str, path: str, payload: dict[str, Any] | None = None,
+                 token: str = "") -> dict[str, Any]:
         url = f"{self.config.url}/v1/{path}"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = urllib.request.Request(url, data=data, method=method)  # noqa: S310
-        request.add_header("X-Vault-Token", self.config.token)
+        request.add_header("X-Vault-Token", token or self.config.token)
         if data is not None:
             request.add_header("Content-Type", "application/json")
         try:
@@ -152,6 +153,32 @@ class OpenBaoClient:
         except json.JSONDecodeError:
             raise VaultUnavailable(f"the vault answered {method} /v1/{path} with something that is not JSON") from None
         return parsed if isinstance(parsed, dict) else {}
+
+    def write_policy(self, name: str, rules: str, *, token: str = "") -> None:
+        """Write an ACL policy. Needs a token that may write policy - the root token."""
+        self._request("PUT", f"sys/policies/acl/{name}", {"policy": rules}, token=token)
+
+    def create_token(self, token_id: str, policies: list[str], *, token: str = "",
+                     display_name: str = "orchestra") -> str:
+        """Register a token with a value the operator chose, and return it.
+
+        `id` is the point: the stack's token already exists in `.env`, so setup registers
+        that value instead of printing a new one for someone to copy.
+        """
+        self._request(
+            "POST",
+            "auth/token/create",
+            {
+                "id": token_id,
+                "policies": policies,
+                "no_parent": True,
+                "no_default_policy": True,
+                "ttl": "0",
+                "display_name": display_name,
+            },
+            token=token,
+        )
+        return token_id
 
     def has(self, name: str) -> bool:
         try:
