@@ -307,12 +307,15 @@ The rules above follow the published evidence on multi-agent systems, not taste:
 
 ## The one privileged piece
 
-Agents and code are meant to run in throwaway sibling containers, which needs a
-process that can talk to the Docker daemon - and a process with that socket can own
-the host. It is isolated as far as it can be (own service, no network, read-only
-root, no capabilities, a minimal JSON request schema with an allowlist) but the risk
-is not removable by configuration: run this on a VM or a machine you are willing to
-lose. The details, the residual risk and the alternatives (socket proxy, rootless
+Agents and code run in throwaway sibling containers, so one process must talk to the
+Docker daemon - and a process with that socket can own the host. It is the `trigger`
+service: its own container, no network, read-only root, no capabilities, no API at
+all - it polls a directory of validated JSON requests, builds each container itself,
+and is the only thing that mounts the socket. The orchestrator has no socket and no
+network route to it, and agent containers see neither.
+
+The risk is reduced, not removed: run this on a VM or a machine you are willing to
+lose. The arrangement, the residual risk and the alternatives (socket proxy, rootless
 Docker, sysbox/gVisor) are in [docs/security-model.md](docs/security-model.md).
 
 ## Contributing

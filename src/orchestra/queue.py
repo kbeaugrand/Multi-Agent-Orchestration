@@ -1,0 +1,116 @@
+"""The request queue between the orchestrator and the trigger.
+
+Kevin's constraint shaped this: the whole stack must start with ``docker compose``,
+the trigger must be its own container, the orchestrator must be unreachable from
+the agent containers, and only the trigger may hold the Docker socket.
+
+So the two never share a network. They share a directory:
+
+* the orchestrator writes one JSON file per request into ``requests/``;
+* the trigger - the only process with the socket - polls that directory, validates
+  every field, runs the container, and writes the answer into ``results/``.
+
+The queue is *closed* in the sense that matters: a request is data that must match
+a schema, never a command. The trigger builds the container itself from the
+allowlist, so a malformed or hostile request is refused with a reason instead of
+being executed.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .launcher import ContainerRequest, LaunchOutcome, LaunchRefused, execute
+
+POLL_INTERVAL_S = 0.1
+DEFAULT_TIMEOUT_S = 900.0
+
+
+class QueueError(RuntimeError):
+    """Raised when the queue cannot be read, written or answered."""
+
+
+def _dirs(queue_dir: Path) -> tuple[Path, Path]:
+    requests = queue_dir / "requests"
+    results = queue_dir / "results"
+    requests.mkdir(parents=True, exist_ok=True)
+    results.mkdir(parents=True, exist_ok=True)
+    return requests, results
+
+
+def submit(queue_dir: Path, request: ContainerRequest) -> str:
+    """Write one request. Returns its id; the answer lands in results/<id>.json."""
+    requests, _ = _dirs(queue_dir)
+    request_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"
+    payload = asdict(request)
+    payload["secrets"] = list(request.secrets)
+    target = requests / f"{request_id}.json"
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    tmp.replace(target)  # atomic: the trigger never reads half a request
+    return request_id
+
+
+def await_result(queue_dir: Path, request_id: str, timeout: float = DEFAULT_TIMEOUT_S) -> dict[str, Any]:
+    """Block until the trigger answers, or fail with a reason."""
+    _, results = _dirs(queue_dir)
+    deadline = time.monotonic() + timeout
+    target = results / f"{request_id}.json"
+    while time.monotonic() < deadline:
+        if target.is_file():
+            try:
+                return json.loads(target.read_text(encoding="utf-8"))
+            except ValueError as exc:  # pragma: no cover - the trigger writes atomically
+                raise QueueError(f"unreadable result for {request_id}: {exc}") from exc
+        time.sleep(POLL_INTERVAL_S)
+    raise QueueError(f"no answer from the trigger after {timeout}s for request {request_id}")
+
+
+def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = None) -> str | None:
+    """Process the oldest request. Returns the request id, or None when idle."""
+    requests, results = _dirs(queue_dir)
+    pending = sorted(path for path in requests.glob("*.json"))
+    if not pending:
+        return None
+    path = pending[0]
+    request_id = path.stem
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        request = ContainerRequest(
+            unit_id=str(payload["unit_id"]),
+            image=str(payload["image"]),
+            argv=[str(part) for part in payload["argv"]],
+            timeout_s=int(payload.get("timeout_s", 30)),
+            network=str(payload.get("network", "none")),
+            secrets=tuple(str(name) for name in payload.get("secrets", ())),
+            env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
+        )
+        kwargs: dict[str, Any] = {"workspace": workspace, "store": store}
+        if runner is not None:
+            kwargs["runner"] = runner
+        outcome: LaunchOutcome = execute(request, **kwargs)
+        answer: dict[str, Any] = {"ok": True, "outcome": outcome.as_dict()}
+    except (KeyError, TypeError, ValueError) as exc:
+        answer = {"ok": False, "error": f"bad request: {exc}"}
+    except LaunchRefused as exc:
+        answer = {"ok": False, "refused": str(exc)}
+    except QueueError as exc:  # pragma: no cover - defensive
+        answer = {"ok": False, "error": str(exc)}
+    target = results / f"{request_id}.json"
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(answer, sort_keys=True), encoding="utf-8")
+    tmp.replace(target)
+    path.unlink(missing_ok=True)
+    return request_id
+
+
+def serve(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = None) -> None:
+    """The trigger loop. The only process that holds the Docker socket."""
+    while True:
+        if handle_one(queue_dir, workspace=workspace, store=store, runner=runner) is None:
+            time.sleep(POLL_INTERVAL_S)
