@@ -282,7 +282,7 @@ class SessionCommandTest(unittest.TestCase):
         # build first: a stale image would run the previous code in the container.
         self.assertEqual(
             compose.call_args_list,
-            [mock.call(["build"]), mock.call(["up", "-d", "neo4j", "trigger", "scheduler", "console"])],
+            [mock.call(["build"]), mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"])],
         )
         # `orchestra` carries the demo profile, so `docker compose up` never runs a
         # task nobody asked for; `run` has to name the profile to reach the service.
@@ -301,7 +301,7 @@ class SessionCommandTest(unittest.TestCase):
             compose.call_args_list,
             [
                 mock.call(["build"]),
-                mock.call(["--profile", "llm", "up", "-d", "neo4j", "trigger", "scheduler", "console"]),
+                mock.call(["--profile", "llm", "up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"]),
             ],
         )
         self.assertIn("orchestra-llm", call.call_args.args[0])
@@ -319,7 +319,7 @@ class SessionCommandTest(unittest.TestCase):
             os.chdir(cwd)
         self.assertEqual(code, 0)
         self.assertEqual(compose.call_args_list[1], mock.call(
-            ["--profile", "llm", "up", "-d", "neo4j", "trigger", "scheduler", "console"]
+            ["--profile", "llm", "up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"]
         ))
         self.assertIn("orchestra-llm", call.call_args.args[0])
 
@@ -329,7 +329,10 @@ class SessionCommandTest(unittest.TestCase):
         ) as compose, mock.patch("subprocess.call", return_value=0):
             code = _cmd_chat(_args(start=True, mock=True, no_build=True))
         self.assertEqual(code, 0)
-        self.assertEqual(compose.call_args_list, [mock.call(["up", "-d", "neo4j", "trigger", "scheduler", "console"])])
+        self.assertEqual(
+            compose.call_args_list,
+            [mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"])],
+        )
 
     def test_start_local_runs_the_session_on_the_host(self) -> None:
         with mock.patch.object(console_link, "probe", return_value=False), mock.patch(

@@ -118,7 +118,9 @@ class MemoryWiringTest(unittest.TestCase):
 
     def test_the_default_service_still_reaches_it(self) -> None:
         orchestra = block(self.text, "orchestra")
-        self.assertIn("networks: [memory]", orchestra)
+        # It also joins `secrets` for the vault, whose only other member is OpenBao:
+        # two reachable peers on two internal networks, and nothing else.
+        self.assertIn("networks: [memory, secrets]", orchestra)
         self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", orchestra)
 
     def test_the_network_is_internal_and_the_database_has_no_host_port(self) -> None:
@@ -126,8 +128,8 @@ class MemoryWiringTest(unittest.TestCase):
         neo4j = block(self.text, "neo4j")
         self.assertNotIn("ports:", neo4j)
 
-    def test_chat_start_brings_the_database_up_with_the_rest(self) -> None:
-        # One command, or a person has to know to start a database first - and the
-        # README does not say so.
+    def test_chat_start_brings_the_database_and_the_vault_up_with_the_rest(self) -> None:
+        # One command, or a person has to know to start a database and a vault first -
+        # and the README does not say so.
         cli = Path("src/orchestra/cli.py").read_text(encoding="utf-8")
-        self.assertIn('"up", "-d", "neo4j", "trigger", "scheduler", "console"', cli)
+        self.assertIn('"up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"', cli)
