@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -55,8 +56,15 @@ def _digest(payload: dict[str, Any]) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def _id(prefix: str, *parts: str) -> str:
-    return f"{prefix}-{hashlib.sha256((''.join(parts) + _now()).encode()).hexdigest()[:12]}"
+def _id(prefix: str, *parts: str, unique: bool = False) -> str:
+    """An id from its parts, plus entropy when two writes must not collide.
+
+    An entity is idempotent: the same name, kind and scope is the same entity. A
+    relation and a filing are not - two corrections in the same second are two
+    statements - so they carry entropy, and the same second cannot merge them into one.
+    """
+    entropy = uuid.uuid4().hex[:8] if unique else ""
+    return f"{prefix}-{hashlib.sha256((''.join(parts) + _now() + entropy).encode()).hexdigest()[:12]}"
 
 
 @dataclass
@@ -272,7 +280,7 @@ class KnowledgeGraph:
         check_relation(predicate, statement, source, self.vault)
         self._ensure()
         relation = Relation(
-            id=_id("rel", subject.id, predicate, object_.id),
+            id=_id("rel", subject.id, predicate, object_.id, unique=True),
             predicate=predicate,
             statement=statement.strip(),
             subject=subject.id,
@@ -316,7 +324,7 @@ class KnowledgeGraph:
         _check_source_and_secrets(entity.name, source, self.vault)
         self._ensure()
         filing = Filing(
-            id=_id("fil", entity.id, theme.id), entity=entity.id, theme=theme.id,
+            id=_id("fil", entity.id, theme.id, unique=True), entity=entity.id, theme=theme.id,
             source=source.strip(), ts=_now(), supersedes=supersedes,
         )
         filing.sha256 = _digest(filing.as_dict())
