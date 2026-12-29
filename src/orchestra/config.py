@@ -99,6 +99,12 @@ class Config:
     web_endpoint: str
     web_proxy: str
     web_allowed_hosts: str
+    console: bool
+    console_socket: str
+    console_timeout_s: int
+    memory: bool
+    memory_dir: str
+    vault_file: str
     launcher_image: str
     agent_gid: int
     run_id: str
@@ -186,6 +192,12 @@ class Config:
             web_endpoint=_str("ORCH_WEB_ENDPOINT", "").strip(),
             web_proxy=_str("ORCH_WEB_PROXY", "").strip(),
             web_allowed_hosts=_str("ORCH_WEB_ALLOWED_HOSTS", "").strip(),
+            console=_str("ORCH_CONSOLE", "0").strip() not in {"0", "false", "no", ""},
+            console_socket=_str("ORCH_CONSOLE_SOCKET", "").strip(),
+            console_timeout_s=_int("ORCH_CONSOLE_TIMEOUT_S", 300, minimum=1),
+            memory=_str("ORCH_MEMORY", "1").strip() not in {"0", "false", "no"},
+            memory_dir=_str("ORCH_MEMORY_DIR", "").strip(),
+            vault_file=_str("ORCH_VAULT_FILE", "").strip(),
             launcher_image=_str("ORCH_LAUNCHER_IMAGE", "orchestra-demo:local").strip(),
             agent_uid=_int("ORCH_AGENT_UID", 10001, minimum=1),
             agent_gid=_int("ORCH_AGENT_GID", 10001, minimum=1),

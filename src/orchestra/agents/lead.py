@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -74,6 +75,9 @@ class Lead:
         self.catalog = open_catalog(config.workspace)
         self.waves: list[Wave] = []
         self.reused_skill: dict[str, Any] | None = None
+        #: Opened only when ORCH_CONSOLE asks for it; see _console_open.
+        self.console: Any = None
+        self.responder: Any = None
 
     # -- planning -----------------------------------------------------------
     def _modules(self) -> list[str]:
@@ -254,6 +258,139 @@ class Lead:
             for contract in plan
         ]
 
+    # -- memory -------------------------------------------------------------
+    def _long_term(self) -> Any:
+        """The long-term store, or None when memory is off."""
+        if not self.config.memory:
+            return None
+        from ..memory import LongTerm
+        from ..vault import Vault
+
+        store = Path(self.config.memory_dir) if self.config.memory_dir else self.config.workspace / "memory"
+        vault = Vault(Path(self.config.vault_file)) if self.config.vault_file else None
+        return LongTerm(store, vault)
+
+    def _memory_retrieve(self) -> list[Any]:
+        """What the store already knows, and a record that it was used."""
+        store = self._long_term()
+        if store is None:
+            return []
+        entries = store.current()
+        self.registry.log(
+            "memory_retrieved",
+            None,
+            {"count": len(entries), "ids": [entry.id for entry in entries][:50]},
+        )
+        if entries:
+            self.log.emit("session", f"recalled {len(entries)} memory entr(ies)")
+        return entries
+
+    def _memory_record(self, status: str, plan: list[TaskContract]) -> None:
+        """Keep what this run established, with the run as its source."""
+        store = self._long_term()
+        if store is None:
+            return
+        text = (
+            f"Run {self.config.run_id} on task {self.task[:120]!r} finished {status} "
+            f"with {len(plan)} unit(s)."
+        )
+        try:
+            entry = store.write("task", text, source=f"run:{self.config.run_id}")
+        except Exception as exc:  # a memory that cannot be written must not fail a run
+            self.registry.log("memory_refused", None, {"reason": str(exc)})
+            self.log.emit("warn", f"memory not written: {exc}")
+            return
+        self.registry.log(
+            "memory_written", None, {"id": entry.id, "scope": entry.scope, "sha256": entry.sha256,
+                                     "source": entry.source}
+        )
+
+    def _memory_proposals(self, unit_id: str, proposals: list[Any]) -> None:
+        """Accept or reject what a unit wants remembered, and record which.
+
+        A worker never writes memory: it proposes, and the lead decides. Otherwise
+        agent-run code could plant a fact that later runs believe.
+        """
+        store = self._long_term()
+        for proposal in proposals:
+            if not isinstance(proposal, dict):
+                continue
+            scope = str(proposal.get("scope", "task"))
+            text = str(proposal.get("text", "")).strip()
+            if not text:
+                continue
+            self.registry.log("memory_proposed", None, {"unit": unit_id, "scope": scope, "text": text[:500]})
+            if store is None:
+                self.registry.log(
+                    "memory_rejected", None, {"unit": unit_id, "text": text[:200], "reason": "memory is off"}
+                )
+                continue
+            try:
+                entry = store.write(scope, text, source=f"unit:{unit_id}")
+            except Exception as exc:
+                self.registry.log(
+                    "memory_rejected", None, {"unit": unit_id, "text": text[:200], "reason": str(exc)}
+                )
+                self.log.emit("warn", f"{unit_id}: memory proposal rejected: {exc}")
+                continue
+            self.registry.log(
+                "memory_accepted", None, {"unit": unit_id, "id": entry.id, "sha256": entry.sha256}
+            )
+
+    # -- console ------------------------------------------------------------
+    def _console_open(self) -> None:
+        """Open the two-way link when asked, and record what the person says."""
+        if not (self.config.console or self.config.console_socket):
+            return
+        from ..console_link import ConsoleServer, Responder
+
+        path = (
+            Path(self.config.console_socket)
+            if self.config.console_socket
+            else self.config.workspace / self.run_dir / "console.sock"
+        )
+        self.responder = Responder()
+        self.console = ConsoleServer(path, self._on_person).open()
+        threading.Thread(target=self.console.serve_forever, daemon=True).start()
+        self.log.emit("session", f"console listening on {path}")
+
+    def _console_close(self) -> None:
+        if getattr(self, "console", None) is not None:
+            self.console.close()
+            self.console = None
+
+    def _on_person(self, message: dict[str, Any], session: Any) -> None:
+        """A person said something: record it, and hand answers to whoever waits."""
+        self.registry.log(
+            "console_message",
+            None,
+            {"type": message.get("type"), "id": message.get("id", ""), "text": message.get("text", "")},
+        )
+        if getattr(self, "responder", None) is not None:
+            self.responder.deliver(message)
+
+    def _progress(self, unit: str, state: str, **extra: Any) -> None:
+        console = getattr(self, "console", None)
+        if console is not None:
+            console.notify({"type": "progress", "unit": unit, "state": state, **extra})
+
+    def _ask_person(self, request_id: str, what: str, details: dict[str, Any]) -> str:
+        """Send a validation and wait for the answer: approve, deny, or no answer."""
+        console = getattr(self, "console", None)
+        if console is None or console.session is None:
+            return "no-console"
+        assert self.responder is not None
+        self.responder.expect(request_id)
+        try:
+            if not console.notify({"type": "validate", "id": request_id, "what": what, "details": details}):
+                return "no-console"
+            answer = self.responder.wait(request_id, self.config.console_timeout_s)
+        finally:
+            self.responder.forget(request_id)
+        if answer is None:
+            return "timeout"
+        return "approve" if answer.get("type") == "approve" else "deny"
+
     def _installed_mcp(self) -> list[str]:
         """The MCP servers on disk, as names the plan may grant."""
         if not self.config.mcp_dir:
@@ -291,7 +428,12 @@ class Lead:
         if wanted is None:
             return []
         required = mcpmod.approval_required()
-        applied = not required
+        decision = "auto" if not required else self._ask_person(
+            f"mcp-install-{wanted.name}",
+            f"install MCP server {wanted.name}",
+            {"server": wanted.name, "sha256": wanted.digest(), "argv": [wanted.command, *wanted.args]},
+        )
+        applied = (not required) or decision == "approve"
         record: dict[str, Any] = {
             "server": wanted.name,
             "manifest_sha256": wanted.digest(),
@@ -299,14 +441,16 @@ class Lead:
             "agent": "lead",
             "approval_required": required,
             "applied": applied,
+            "decision": decision,
         }
         if applied:
             try:
                 mcpmod.install(
                     wanted,
                     install_dir=install_dir,
-                    approved=False,
-                    approver="lead",
+                    # A console approval is a person's approval, and the manifest says so.
+                    approved=decision == "approve",
+                    approver="user" if decision == "approve" else "lead",
                     require_approval=False,
                     agent="lead",
                 )
@@ -316,9 +460,10 @@ class Lead:
                 return []
         self.registry.log("mcp_install", None, record)
         if applied:
-            self.log.emit("session", f"installed MCP server {wanted.name} (approval bypassed)")
+            how = "approval bypassed" if not required else "approved on the console"
+            self.log.emit("session", f"installed MCP server {wanted.name} ({how})")
             return [f"mcp:{wanted.name}"]
-        self.log.emit("session", f"MCP server {wanted.name} proposed, waiting for a decision")
+        self.log.emit("session", f"MCP server {wanted.name} not installed: {decision}")
         return []
 
     def _attach_mcp(self, plan: list[TaskContract]) -> list[TaskContract]:
@@ -365,7 +510,10 @@ class Lead:
 
     def execute(self) -> dict[str, Any]:
         self._open_session()
+        self._console_open()
+        self._memory_retrieve()
         plan = self.plan()
+        self._progress("lead", "planned", units=len(plan))
         plan = self._attach_skill(plan)
         self._acquire_mcp()
         plan = self._attach_mcp(plan)
@@ -438,6 +586,8 @@ class Lead:
                     self.registry.finish(task.id, FAILED, error=str(payload.get("error", "worker failed")))
                     self.log.emit("error", f"{task.id}: worker failed", error=payload.get("error"))
                     continue
+                # A unit may propose what it learned; the lead decides, not the worker.
+                self._memory_proposals(task.id, payload.get("memory_proposals") or [])
                 verdict_path = f"{self.run_dir}/verdicts/{task.id}.attempt{task.attempts}.json"
                 verdict_jobs.append(
                     (
@@ -472,17 +622,24 @@ class Lead:
                 if verdict == "ACCEPT":
                     self.registry.finish(task.id, ACCEPTED, verdict="ACCEPT")
                     self.log.emit("ok", f"{task.id}: accepted")
+                    self._progress(task.id, "accepted", verdict=verdict)
                 elif task.attempts < self.config.max_attempts:
                     self.registry.requeue(task.id)
                     self.log.emit("warn", f"{task.id}: revised, requeued", attempt=task.attempts)
+                    self._progress(task.id, "requeued", attempt=task.attempts)
                 else:
                     self.registry.finish(task.id, FAILED, verdict="REVISE", error="attempts exhausted")
                     self.log.emit("error", f"{task.id}: failed after {task.attempts} attempts")
+                    self._progress(task.id, "failed", attempt=task.attempts)
 
             self.waves.append(Wave(wave_index, [t.id for t in ready], round(time.monotonic() - wave_started, 3)))
 
         self._record_execs()
-        return self._close(status, plan, plan_markdown)
+        self._memory_record(status, plan)
+        report = self._close(status, plan, plan_markdown)
+        self._progress("lead", "done", status=status)
+        self._console_close()
+        return report
 
     def _mark_blocked(self) -> None:
         statuses = {task.id: task.status for task in self.registry.all_tasks()}

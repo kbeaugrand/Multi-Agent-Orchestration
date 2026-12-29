@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -96,7 +97,11 @@ class Registry:
         self.path = Path(path)
         self.run_id = run_id
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
+        # The console reader thread records what the person says, so two threads share
+        # this connection. sqlite allows that with check_same_thread=False, and the lock
+        # below is what keeps the writes serial.
+        self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30, check_same_thread=False)
+        self._write_lock = threading.Lock()
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
         # Only this process may touch the store: the agent uid must not.
@@ -275,6 +280,10 @@ class Registry:
         return True
 
     def log(self, kind: str, task_id: str | None, payload: Mapping[str, Any]) -> None:
+        with self._write_lock:
+            self._log(kind, task_id, payload)
+
+    def _log(self, kind: str, task_id: str | None, payload: Mapping[str, Any]) -> None:
         self._conn.execute(
             "INSERT INTO events (ts, task_id, kind, payload) VALUES (?,?,?,?)",
             (_now(), task_id, kind, json.dumps(payload, sort_keys=True)),

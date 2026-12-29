@@ -1,0 +1,345 @@
+"""A two-way line between a person and a running orchestrator.
+
+The transport is a Unix socket inside the run directory, mode 0600, owned by the
+orchestrator's uid. No TCP port, no network: a container that runs agent code mounts
+only its own unit directory, so it has no path to this socket, and the socket refuses
+a peer whose uid is not the orchestrator's even if it somehow reaches it.
+
+Messages are one JSON object per line, in both directions:
+
+  person -> orchestrator  {"type": "message"|"answer"|"approve"|"deny", ...}
+  orchestrator -> person  {"type": "say"|"ask"|"progress"|"validate"|"done", ...}
+
+One client at a time: a second attach is refused with a reason rather than silently
+sharing the stream, because two people answering the same question is worse than one
+being told to wait.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import socket
+import struct
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+MODE = 0o600
+PERSON_TYPES = {"message", "answer", "approve", "deny"}
+ORCHESTRATOR_TYPES = {"say", "ask", "progress", "validate", "done"}
+
+
+class ConsoleLinkError(RuntimeError):
+    """Raised when the link cannot be opened, or a message is not acceptable."""
+
+
+def encode(message: dict[str, Any]) -> bytes:
+    if not isinstance(message.get("type"), str):
+        raise ConsoleLinkError("every message needs a type")
+    return (json.dumps(message, sort_keys=True) + "\n").encode("utf-8")
+
+
+def decode(line: bytes, allowed: set[str]) -> dict[str, Any]:
+    try:
+        message = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ConsoleLinkError(f"not a JSON line: {exc}") from exc
+    if not isinstance(message, dict) or not isinstance(message.get("type"), str):
+        raise ConsoleLinkError("every message needs a type")
+    if message["type"] not in allowed:
+        raise ConsoleLinkError(f"unexpected message type: {message['type']}")
+    return message
+
+
+def peer_uid(connection: socket.socket) -> int | None:
+    """The uid on the other end, when the platform can tell us. None means unknown."""
+    try:
+        if hasattr(socket, "SO_PEERCRED"):  # Linux
+            raw = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            _pid, uid, _gid = struct.unpack("3i", raw)
+            return int(uid)
+        if hasattr(connection, "getpeereid"):  # macOS and the BSDs
+            uid, _gid = connection.getpeereid()
+            return int(uid)
+    except OSError:
+        return None
+    return None
+
+
+@dataclass
+class Session:
+    """What the orchestrator side sees: who is attached, and how to talk back."""
+
+    connection: socket.socket
+    _lock: threading.Lock
+
+    def send(self, message: dict[str, Any]) -> None:
+        if message.get("type") not in ORCHESTRATOR_TYPES:
+            raise ConsoleLinkError(f"the orchestrator cannot send {message.get('type')!r}")
+        with self._lock:
+            try:
+                self.connection.sendall(encode(message))
+            except OSError as exc:
+                raise ConsoleLinkError(f"the person detached: {exc}") from exc
+
+    def say(self, text: str) -> None:
+        self.send({"type": "say", "text": text})
+
+    def progress(self, unit: str, state: str, **extra: Any) -> None:
+        self.send({"type": "progress", "unit": unit, "state": state, **extra})
+
+    def ask(self, question_id: str, text: str, choices: list[str] | None = None) -> None:
+        self.send({"type": "ask", "id": question_id, "text": text, "choices": choices or []})
+
+    def validate(self, request_id: str, what: str, details: dict[str, Any]) -> None:
+        self.send({"type": "validate", "id": request_id, "what": what, "details": details})
+
+
+class Responder:
+    """Where an answer lands: the reader thread delivers, the lead waits.
+
+    A question and its answer share an id. Without this, the lead would have to poll
+    the socket while it works, which is the same as not having a console.
+    """
+
+    def __init__(self) -> None:
+        self._waiters: dict[str, queue.Queue[dict[str, Any]]] = {}
+        self._lock = threading.Lock()
+
+    def expect(self, request_id: str) -> None:
+        with self._lock:
+            self._waiters[request_id] = queue.Queue()
+
+    def forget(self, request_id: str) -> None:
+        with self._lock:
+            self._waiters.pop(request_id, None)
+
+    def deliver(self, message: dict[str, Any]) -> bool:
+        request_id = str(message.get("id", ""))
+        with self._lock:
+            waiter = self._waiters.get(request_id)
+        if waiter is None:
+            return False
+        waiter.put(message)
+        return True
+
+    def wait(self, request_id: str, timeout: float | None) -> dict[str, Any] | None:
+        with self._lock:
+            waiter = self._waiters.get(request_id)
+        if waiter is None:
+            return None
+        try:
+            return waiter.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
+class ConsoleServer:
+    """Own the socket, accept one person, hand each message to a handler."""
+
+    def __init__(
+        self,
+        path: Path,
+        handler: Callable[[dict[str, Any], Session], None],
+        *,
+        expect_uid: int | None = None,
+    ) -> None:
+        self.path = Path(path)
+        self.handler = handler
+        self.expect_uid = os.getuid() if expect_uid is None else expect_uid
+        self._socket: socket.socket | None = None
+        self._attached = False
+        self._lock = threading.Lock()
+        #: The person currently attached, or None. The lead talks through this.
+        self.session: Session | None = None
+
+    def open(self) -> ConsoleServer:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            self.path.unlink()
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(self.path))
+        os.chmod(self.path, MODE)
+        server.listen(1)
+        self._socket = server
+        return self
+
+    @property
+    def mode(self) -> int:
+        return self.path.stat().st_mode & 0o777
+
+    def close(self) -> None:
+        if self._socket is not None:
+            self._socket.close()
+            self._socket = None
+        if self.path.exists():
+            self.path.unlink()
+
+    def serve_forever(self) -> None:  # pragma: no cover - the loop is exercised in tests
+        while self._socket is not None:
+            self.accept_one()
+
+    def notify(self, message: dict[str, Any]) -> bool:
+        """Send to the person if one is attached. No one attached is not an error."""
+        session = self.session
+        if session is None:
+            return False
+        try:
+            session.send(message)
+        except ConsoleLinkError:
+            return False
+        return True
+
+    def accept_one(self, timeout: float | None = None) -> bool:
+        """Accept one person and read until they detach. Returns whether one attached."""
+        if self._socket is None:
+            raise ConsoleLinkError("the console socket is not open")
+        self._socket.settimeout(timeout)
+        try:
+            connection, _ = self._socket.accept()
+        except (TimeoutError, OSError):
+            return False
+        uid = peer_uid(connection)
+        if uid is not None and self.expect_uid is not None and uid != self.expect_uid:
+            connection.sendall(encode({"type": "say", "text": "this console is not for your uid"}))
+            connection.close()
+            return False
+        with self._lock:
+            if self._attached:
+                connection.sendall(encode({"type": "say", "text": "someone is already attached"}))
+                connection.close()
+                return False
+            self._attached = True
+        session = Session(connection, threading.Lock())
+        self.session = session
+        # Read in a thread: the accept loop has to stay free, or a second person would
+        # hang on a queued connection instead of being told to wait. The thread owns the
+        # connection from here and closes it when the person detaches.
+        threading.Thread(target=self._read, args=(connection, session), daemon=True).start()
+        return True
+
+    def _read(self, connection: socket.socket, session: Session) -> None:
+        try:
+            for line in _lines(connection):
+                try:
+                    self.handler(decode(line, PERSON_TYPES), session)
+                except ConsoleLinkError as exc:
+                    session.say(f"ignored: {exc}")
+        finally:
+            connection.close()
+            with self._lock:
+                self._attached = False
+                self.session = None
+
+
+def _lines(connection: socket.socket) -> Iterator[bytes]:
+    buffer = b""
+    while True:
+        try:
+            chunk = connection.recv(65536)
+        except ConnectionResetError:
+            return  # the person closed the terminal: a detach, not an error
+        if not chunk:
+            return
+        buffer += chunk
+        while b"\n" in buffer:
+            line, _, buffer = buffer.partition(b"\n")
+            if line.strip():
+                yield line
+
+
+def render(message: dict[str, Any]) -> str:
+    """One line a person can read, whatever the orchestrator sent."""
+    kind = message.get("type")
+    if kind == "say":
+        return str(message.get("text", ""))
+    if kind == "progress":
+        unit = message.get("unit", "")
+        state = message.get("state", "")
+        extra = ", ".join(f"{key}={value}" for key, value in message.items() if key not in {"type", "unit", "state"})
+        return f"[{unit}] {state}" + (f" ({extra})" if extra else "")
+    if kind == "ask":
+        choices = message.get("choices") or []
+        suffix = f" ({' / '.join(choices)})" if choices else ""
+        return f"? {message.get('text', '')}{suffix}"
+    if kind == "validate":
+        details = message.get("details") or {}
+        shown = ", ".join(f"{key}={value}" for key, value in details.items())
+        return f"! approve {message.get('what', 'this')}: {shown}"
+    if kind == "done":
+        return f"done: {message.get('status', '')} {message.get('run', '')}".strip()
+    return str(message)
+
+
+def reply_for(message: dict[str, Any], answer: str) -> dict[str, Any] | None:
+    """Turn what the person typed into the message the orchestrator expects.
+
+    Only a question or a validation needs an answer; anything else is free text.
+    """
+    kind = message.get("type")
+    text = answer.strip()
+    if kind == "ask":
+        if not text:
+            return None
+        return {"type": "answer", "id": message.get("id", ""), "text": text}
+    if kind == "validate":
+        lowered = text.lower()
+        if lowered in {"y", "yes", "o", "oui"}:
+            return {"type": "approve", "id": message.get("id", "")}
+        if lowered in {"n", "no", "non"}:
+            return {"type": "deny", "id": message.get("id", "")}
+        return None
+    if not text:
+        return None
+    return {"type": "message", "text": text}
+
+
+class ConsoleClient:
+    """The person's side: send, and read what the orchestrator says."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._socket: socket.socket | None = None
+        self._buffer = b""
+
+    def connect(self) -> ConsoleClient:
+        if not self.path.exists():
+            raise ConsoleLinkError(f"no orchestrator listening on {self.path}")
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            client.connect(str(self.path))
+        except OSError as exc:
+            raise ConsoleLinkError(f"cannot attach: {exc}") from exc
+        self._socket = client
+        return self
+
+    def close(self) -> None:
+        if self._socket is not None:
+            self._socket.close()
+            self._socket = None
+
+    def send(self, message: dict[str, Any]) -> None:
+        if self._socket is None:
+            raise ConsoleLinkError("not attached")
+        if message.get("type") not in PERSON_TYPES:
+            raise ConsoleLinkError(f"a person cannot send {message.get('type')!r}")
+        self._socket.sendall(encode(message))
+
+    def receive(self, timeout: float | None = None) -> dict[str, Any] | None:
+        """One message, or None when the orchestrator closed the link."""
+        if self._socket is None:
+            raise ConsoleLinkError("not attached")
+        self._socket.settimeout(timeout)
+        while b"\n" not in self._buffer:
+            chunk = self._socket.recv(65536)
+            if not chunk:
+                return None
+            self._buffer += chunk
+        line, _, self._buffer = self._buffer.partition(b"\n")
+        if not line.strip():
+            return self.receive(timeout)
+        return decode(line, ORCHESTRATOR_TYPES)
