@@ -92,4 +92,5 @@ make export           # static HTML in workspace/console/
 Pages: sessions, one session (units, verdicts, every exchange with its hash), agents,
 skills, and the chain with its head hash. The console opens the catalog read-only and
 never appends; `orchestra export` writes the same pages as files, which is how you
-look at a run inside the isolated container where no port can be published.
+look at a run without publishing a port; `make docker-up` serves the same pages from
+the stack, on the loopback interface only.
