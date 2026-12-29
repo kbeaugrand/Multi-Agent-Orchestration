@@ -333,23 +333,60 @@ jobs:
           python-version: "3.11"
       - name: install
         run: pip install -e .
-      - name: start openbao
+      - name: start openbao the way the stack does
         run: |
+          # The real posture, not a dev fixture: the repo's own entrypoint, file storage in a
+          # volume, and the unseal key in a second volume. If this does not come up unsealed
+          # by itself, a person's first start would not either.
           docker run -d --name openbao -p 8200:8200 \
-            -e BAO_DEV_ROOT_TOKEN_ID=ci-vault-token \
-            quay.io/openbao/openbao:2.7.4 server -dev -dev-listen-address=0.0.0.0:8200
-          for attempt in $(seq 1 30); do
+            -e BAO_ADDR=http://127.0.0.1:8200 \
+            -e ORCH_VAULT_TOKEN=ci-vault-token \
+            -v openbao-data:/openbao/file \
+            -v openbao-keys:/openbao/keys \
+            -v "$PWD/docker/openbao.hcl:/openbao/config/openbao.hcl:ro" \
+            -v "$PWD/docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro" \
+            -v "$PWD/docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro" \
+            --entrypoint /bin/sh \
+            quay.io/openbao/openbao:2.7.4 /openbao/config/openbao-entrypoint.sh
+          for attempt in $(seq 1 45); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8200/v1/sys/health || true)
-            if [ "$code" = "200" ]; then echo "openbao answered after $attempt attempt(s)"; exit 0; fi
+            if [ "$code" = "200" ]; then echo "openbao came up unsealed after $attempt attempt(s)"; exit 0; fi
             sleep 2
           done
-          echo "openbao never answered"; docker logs openbao; exit 1
+          echo "openbao never came up unsealed"; docker logs openbao; exit 1
       - name: the client against a real vault
         env:
           PYTHONPATH: src
           ORCH_VAULT_URL: http://localhost:8200
           ORCH_VAULT_TOKEN: ci-vault-token
         run: python -m unittest tests.test_vault_client -v
+      - name: a secret survives a restart
+        env:
+          PYTHONPATH: src
+          ORCH_VAULT_URL: http://localhost:8200
+          ORCH_VAULT_TOKEN: ci-vault-token
+        run: |
+          python - <<'PY'
+          from orchestra.vault_client import OpenBaoClient, config_from_env
+          import os
+          client = OpenBaoClient(config_from_env(dict(os.environ)))
+          client.put("ORCH_RESTART_PROBE", "kept-across-a-restart")
+          print("written before the restart")
+          PY
+          docker restart openbao
+          for attempt in $(seq 1 45); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8200/v1/sys/health || true)
+            if [ "$code" = "200" ]; then break; fi
+            sleep 2
+          done
+          python - <<'PY'
+          from orchestra.vault_client import OpenBaoClient, config_from_env
+          import os, sys
+          client = OpenBaoClient(config_from_env(dict(os.environ)))
+          value = client.get("ORCH_RESTART_PROBE")
+          print(f"read after the restart: {value}")
+          sys.exit(0 if value == "kept-across-a-restart" else 1)
+          PY
 
   container:
     name: container isolation

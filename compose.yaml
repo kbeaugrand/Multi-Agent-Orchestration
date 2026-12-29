@@ -376,31 +376,29 @@ services:
       - no-new-privileges:true
 
   # The vault. A security component of its own: no published port, an internal network
-  # whose only other members are the orchestrator and the console, and a root token that
-  # comes from .env - compose refuses to start without it, so no literal can live here.
+  # whose only other member is the orchestrator.
   #
-  # Dev mode is the demo posture: the store is in memory and the server starts unsealed,
-  # because a real init/unseal needs a human holding the keys and this stack has to start
-  # with one command. The named volume is what a non-dev server would keep, and
-  # docs/security-model.md says exactly what dev mode does and does not protect.
-  # The vault. A security component of its own: no published port, an internal network
-  # whose only other members are the orchestrator and the console.
+  # File storage in a named volume, so a restart keeps every secret, and an entrypoint that
+  # initialises and unseals it: a person fills .env and starts the stack, nothing else. The
+  # unseal key and the root token are generated once and live in `openbao-keys`, a volume no
+  # other service mounts - so the trade-off is explicit: anyone who can read that volume can
+  # open the vault. docs/security-model.md says so in those words.
   #
-  # File storage in a named volume, so a restart keeps every secret. The server therefore
-  # starts *sealed*: someone holding the unseal keys must unseal it, and `orchestra chat
-  # --start` says so plainly when it is. There is no dev mode here and no root token in
-  # this file: the application gets a token carrying docker/openbao-policy.hcl, which can
-  # read its own secrets and nothing else.
+  # The application token comes from .env and is registered with docker/openbao-policy.hcl:
+  # create, update and read on secret/data/ORCH_*, and nothing else. No root token in .env.
   openbao:
     image: quay.io/openbao/openbao:2.7.4
     restart: "no"
-    command: ["server", "-config=/openbao/config/openbao.hcl"]
+    entrypoint: ["/bin/sh", "/openbao/config/openbao-entrypoint.sh"]
     environment:
       BAO_ADDR: "http://127.0.0.1:8200"
+      ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
     volumes:
       - openbao:/openbao/file
+      - openbao-keys:/openbao/keys
       - ./docker/openbao.hcl:/openbao/config/openbao.hcl:ro
       - ./docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro
+      - ./docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro
     networks: [secrets]
     cap_add:
       - IPC_LOCK
@@ -438,14 +436,12 @@ services:
       # Read-only use of the graph, for the memory page. The console already reads the
       # workspace; this adds one more thing it can reach, and nothing more.
       - memory
-      # And the vault, for the same reason: the console reads a secret by name when it
-      # needs one, and reaches nothing else on that network.
-      - secrets
     environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
-      ORCH_VAULT_URL: "http://openbao:8200"
-      ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
+      # No vault credentials on purpose: the console never reads a secret, and the
+      # application token can now write - handing it to a read-only viewer buys nothing.
+
     ports:
       - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
     cap_drop:
@@ -462,6 +458,7 @@ volumes:
   fired:
   neo4j:
   openbao:
+  openbao-keys:
 
 
 networks:

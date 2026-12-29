@@ -324,12 +324,20 @@ guarantee is exact:
   as memory.
 
 Persistence, and what it costs. The vault runs on file storage in a named volume
-(`docker/openbao.hcl`), so a restart keeps every secret. The server therefore starts
-sealed, and someone holding the unseal keys must unseal it - `orchestra chat --start` says
-so plainly, with the command, when that is the case. Auto-unseal was rejected on purpose: it
-would put the key next to the data it protects, which is the posture the `.env` had before
-this component existed. The keys are printed once, at init, in the operator's terminal; the
-repository, the image and the logs hold neither the keys nor a root token.
+(`docker/openbao.hcl`), so a restart keeps every secret, and an entrypoint
+(`docker/openbao-entrypoint.sh`) initialises it once and unseals it on every start. A person
+fills `.env` and starts the stack; there is no manual step.
+
+That is a deliberate weakening, and it is worth naming: the unseal key and the root token are
+generated at first start and kept in `openbao-keys`, a Docker volume **no other service
+mounts**. The vault therefore opens itself, and anyone who can read that volume - or root on
+the host - can open it too. Manual unseal put the key in a person's hands and no key on the
+machine; auto-unseal puts a key next to the data it protects, and buys a restart that needs
+nobody. The owner of this stack chose the second, and this document says so rather than
+implying the first is still in place.
+
+Neither the root token nor the unseal key is in `.env`, in the repository, in the image or in
+a log: the entrypoint writes them to the key volume with mode 600 and uses them there.
 
 Least privilege, not the root token. The stack's token carries
 `docker/openbao-policy.hcl`: create, update and read on `secret/data/ORCH_*`, list on the
@@ -343,9 +351,10 @@ still cannot read anything outside `ORCH_*`, mint a token or change the policy t
 it. The alternative - a read-only token plus the root token typed for every deposit - was
 rejected by the person who owns this stack, and this is the trade-off he chose.
 
-The one token is the one in `.env`, and setup registers that exact value with
-`bao token create -id=<the value in .env>`; nothing new is printed for someone to copy. The
-root token is used once, for `orchestra vault setup`, and is never stored by the stack.
+The token in `.env` is the application's only credential, and the entrypoint registers that
+exact value with `bao token create -id=<the value in .env>` on start; nothing is printed for
+someone to copy. The console is not given it: it never reads a secret, and a write-capable
+token in a read-only viewer buys nothing.
 
 What this does not claim: a secret still ends up in the memory of the container that uses
 it, and the host's `.env` still holds the application token and the fallback password. The

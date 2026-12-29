@@ -1150,9 +1150,18 @@ def _cmd_vault_put(args: argparse.Namespace) -> int:
     if config is None:
         print("vault: no vault configured: set ORCH_VAULT_URL and ORCH_VAULT_TOKEN", file=sys.stderr)
         return 2
-    if sys.stdin.isatty():
-        print(f"value for {args.name} (read from stdin, not echoed):", file=sys.stderr, flush=True)
-    value = sys.stdin.readline().rstrip("\n")
+    if args.from_env:
+        # The cross-platform form: no pipe, no shell syntax, no CRLF from a Windows pipe.
+        value = os.environ.get(args.name, "").strip()
+        if not value:
+            print(f"vault: {args.name} is not set in the environment", file=sys.stderr)
+            return 2
+    else:
+        if sys.stdin.isatty():
+            print(f"value for {args.name} (read from stdin, not echoed):", file=sys.stderr, flush=True)
+        # A Windows pipe ends the line with \r\n, and a trailing \r in a password fails to
+        # authenticate in a way nobody can see in a listing.
+        value = sys.stdin.readline().rstrip("\r\n")
     if not value.strip():
         print("vault: refusing to store an empty value", file=sys.stderr)
         return 2
@@ -1168,6 +1177,9 @@ def _cmd_vault_put(args: argparse.Namespace) -> int:
 
 def _cmd_vault_setup() -> int:
     """Register the stack's own token with its policy, using the root token once.
+
+    The vault container does this itself on start (docker/openbao-entrypoint.sh), so this is
+    the fallback for a vault started some other way - not a step in the normal path.
 
     The value of the token is the one already in `.env`: setup registers it instead of
     printing a new one for someone to copy. The root token is read from
@@ -1589,6 +1601,12 @@ def build_parser() -> argparse.ArgumentParser:
     # Accepted only so it can be refused without echoing: a value in argv is in the shell
     # history and in `ps`, and argparse's own error message would print it.
     vault_parser.add_argument("--value", default=None, help=argparse.SUPPRESS)
+    vault_parser.add_argument(
+        "--from-env",
+        action="store_true",
+        help="with put: read the value from the environment variable named like the secret "
+             "(works the same in PowerShell, cmd and bash)",
+    )
     vault_parser.add_argument("--vault", default=None, help="vault file (default: ORCH_VAULT_FILE)")
     vault_parser.add_argument("--path", default="workspace", help="tree to scan for leaked values")
     vault_parser.set_defaults(func=_cmd_vault)

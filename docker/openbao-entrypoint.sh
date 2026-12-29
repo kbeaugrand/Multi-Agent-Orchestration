@@ -1,0 +1,67 @@
+#!/bin/sh
+# Initialise, unseal and configure the vault, then hand the container to the server.
+#
+# The unseal key and the root token live in their own volume, mounted only here: the
+# orchestrator and the console never see them, and neither is in .env. That is the trade-off
+# this stack chose - the vault opens itself, so the protection is the key volume's
+# permissions and the host, not the absence of the key.
+#
+# POSIX sh on purpose, and LF endings: a CRLF script fails on `\r` in the first line.
+set -eu
+
+KEYS_DIR="${ORCH_VAULT_KEYS_DIR:-/openbao/keys}"
+INIT_FILE="$KEYS_DIR/init.json"
+CONFIG="${ORCH_VAULT_CONFIG:-/openbao/config/openbao.hcl}"
+POLICY="${ORCH_VAULT_POLICY:-/openbao/config/openbao-policy.hcl}"
+
+mkdir -p "$KEYS_DIR"
+chmod 700 "$KEYS_DIR"
+export BAO_ADDR="${BAO_ADDR:-http://127.0.0.1:8200}"
+
+# The server runs in the background so this script can talk to it, and the container's exit
+# code is the server's.
+bao server -config="$CONFIG" &
+server_pid=$!
+trap 'kill -TERM "$server_pid" 2>/dev/null || true' TERM INT
+
+# Wait for the API: 200 (unsealed) and 503 (sealed) both mean it is up.
+attempts=0
+until code=$(curl -s -o /dev/null -w '%{http_code}' "$BAO_ADDR/v1/sys/health" 2>/dev/null) && [ "$code" != "000" ]; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -gt 60 ]; then
+        echo "openbao: the server never answered" >&2
+        exit 1
+    fi
+    sleep 1
+done
+
+# One init, ever. The file is the record: a restart finds it and skips this.
+if [ ! -f "$INIT_FILE" ]; then
+    echo "openbao: initialising the store" >&2
+    bao operator init -key-shares=1 -key-threshold=1 -format=json > "$INIT_FILE"
+    chmod 600 "$INIT_FILE"
+fi
+
+root_token=$(sed -n 's/.*"root_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$INIT_FILE")
+unseal_key=$(sed -n 's/.*"unseal_keys_b64"[^]]*\[[[:space:]]*"\([^"]*\)".*/\1/p' "$INIT_FILE")
+if [ -z "$root_token" ] || [ -z "$unseal_key" ]; then
+    echo "openbao: $INIT_FILE holds no root token or unseal key" >&2
+    exit 1
+fi
+
+if bao status 2>/dev/null | grep -q 'Sealed *true'; then
+    bao operator unseal "$unseal_key" > /dev/null
+    echo "openbao: unsealed" >&2
+fi
+
+# The application's own token, registered with the policy, idempotently: a restart finds it
+# and nothing changes. The value is the one already in .env, so nothing is printed.
+if [ -n "${ORCH_VAULT_TOKEN:-}" ]; then
+    BAO_TOKEN="$root_token" bao policy write orchestra "$POLICY" > /dev/null
+    BAO_TOKEN="$root_token" bao token create \
+        -id="$ORCH_VAULT_TOKEN" -policy=orchestra -ttl=0 -display-name=orchestra \
+        > /dev/null 2>&1 || true
+    echo "openbao: policy and application token in place" >&2
+fi
+
+wait "$server_pid"

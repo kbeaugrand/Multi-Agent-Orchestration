@@ -123,16 +123,40 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertIn("networks: [memory, secrets]", orchestra)
         self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", orchestra)
 
-    def test_the_vault_keeps_its_store_in_a_volume_and_starts_sealed(self) -> None:
-        # Dev mode loses every secret on restart, so the normal path is file storage in a
-        # named volume - which means the server comes up sealed and a person unseals it.
+    def test_the_vault_keeps_its_store_and_unseals_itself(self) -> None:
+        # Persistent store in a volume, and an entrypoint that initialises and unseals it, so
+        # a person fills .env and starts the stack. The unseal key lives in its own volume.
         openbao = block(self.text, "openbao")
         self.assertIn("openbao:/openbao/file", openbao)
-        self.assertIn("-config=/openbao/config/openbao.hcl", openbao)
+        self.assertIn("openbao-keys:/openbao/keys", openbao)
+        self.assertIn("openbao-entrypoint.sh", openbao)
         self.assertNotIn("-dev", openbao)
         self.assertIn("./docker/openbao.hcl:/openbao/config/openbao.hcl:ro", openbao)
         self.assertIn("./docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro", openbao)
-        self.assertNotIn("ORCH_VAULT_TOKEN", openbao)
+
+    def test_only_the_vault_mounts_the_key_volume(self) -> None:
+        # Anyone who can read the key volume can open the vault, so no other service gets it.
+        mounts = [
+            line.strip()
+            for line in self.text.splitlines()
+            if line.strip().startswith("- openbao-keys:")
+        ]
+        self.assertEqual(mounts, ["- openbao-keys:/openbao/keys"])
+        openbao = block(self.text, "openbao")
+        self.assertIn("- openbao-keys:/openbao/keys", openbao)
+
+    def test_the_console_never_gets_vault_credentials(self) -> None:
+        # It never reads a secret, and the application token can now write.
+        console = block(self.text, "console")
+        self.assertNotIn("ORCH_VAULT_TOKEN", console)
+        self.assertNotIn("ORCH_VAULT_URL", console)
+        self.assertNotIn("- secrets", console)
+
+    def test_the_entrypoint_script_keeps_lf_endings(self) -> None:
+        script = Path("docker/openbao-entrypoint.sh").read_bytes()
+        self.assertNotIn(b"\r", script, "a CRLF script fails on \\r in the first line")
+        attributes = Path(".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("*.sh text eol=lf", attributes)
 
     def test_the_vault_holds_no_secret_of_its_own(self) -> None:
         # No root token, no unseal key, no literal: the stack holds a least-privilege token
@@ -151,16 +175,18 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertNotIn("auth/token", policy)
 
     def test_the_readme_seeds_with_the_token_from_env_and_no_root_token(self) -> None:
-        # One token in .env does the whole job, including seeding. The root token appears
-        # once, at setup, and nowhere near the everyday command.
+        # One token in .env does the whole job, including seeding, and the vault needs no
+        # manual init or unseal. The README must not tell anyone otherwise.
         readme = Path("README.md").read_text(encoding="utf-8")
-        seeding = readme[readme.index("Then, once"):]
-        seeding = seeding[: seeding.index("If you changed `ORCH_VAULT_TOKEN`")]
+        seeding = readme[readme.index("Then put the memory password"):]
+        seeding = seeding[: seeding.index("**What this costs, plainly**")]
         self.assertNotIn("<root token>", seeding)
-        self.assertIn("orchestra vault put ORCH_NEO4J_PASSWORD", seeding)
-        setup = readme[readme.index("### Once"): readme.index("### After every restart")]
-        self.assertIn("vault setup", setup)
-        self.assertIn("ORCH_VAULT_ROOT_TOKEN=<root token>", setup)
+        self.assertIn("vault put ORCH_NEO4J_PASSWORD --from-env", seeding)
+        vault = readme[readme.index("## The vault:"): readme.index("## Quickstart")]
+        self.assertIn("docker compose up -d openbao", vault)
+        self.assertNotIn("bao operator init", vault)
+        self.assertNotIn("bao operator unseal", vault)
+        self.assertNotIn("vault setup", vault)
 
     def test_the_network_is_internal_and_the_database_has_no_host_port(self) -> None:
         self.assertIn("memory:\n    driver: bridge\n    internal: true", self.text)

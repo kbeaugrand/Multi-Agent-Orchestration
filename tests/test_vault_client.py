@@ -324,6 +324,72 @@ class SealedTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
 
 
+class WindowsSeedTests(unittest.TestCase):
+    """Seeding must work on Windows: no pipe required, and no CRLF in the value."""
+
+    def run_put(self, argv, stdin_text, env):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+
+        from orchestra.cli import main
+
+        calls = []
+
+        class Recorder:
+            def __init__(self, config):
+                self.config = config
+
+            def put(self, name, value):
+                calls.append((name, value))
+
+        out, err = io.StringIO(), io.StringIO()
+        saved = {key: os.environ.get(key) for key in
+                 ("ORCH_VAULT_URL", "ORCH_VAULT_TOKEN", "ORCH_NEO4J_PASSWORD")}
+        os.environ.update(env)
+        try:
+            with redirect_stdout(out), redirect_stderr(err), mock.patch(
+                "orchestra.vault_client.OpenBaoClient", Recorder
+            ), mock.patch("sys.stdin", io.StringIO(stdin_text)):
+                code = main(["vault", "put", *argv])
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        return code, out.getvalue(), err.getvalue(), calls
+
+    def test_a_crlf_pipe_stores_the_value_without_the_carriage_return(self):
+        code, out, err, calls = self.run_put(
+            ["ORCH_NEO4J_PASSWORD"], "s3cr3t-value\r\n",
+            {"ORCH_VAULT_URL": "http://openbao:8200", "ORCH_VAULT_TOKEN": TOKEN},
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls, [("ORCH_NEO4J_PASSWORD", "s3cr3t-value")])
+        self.assertNotIn("s3cr3t-value", out + err)
+
+    def test_from_env_reads_the_named_variable_and_prints_only_the_name(self):
+        code, out, err, calls = self.run_put(
+            ["ORCH_NEO4J_PASSWORD", "--from-env"], "",
+            {"ORCH_VAULT_URL": "http://openbao:8200", "ORCH_VAULT_TOKEN": TOKEN,
+             "ORCH_NEO4J_PASSWORD": "  s3cr3t-value \r\n"},
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls, [("ORCH_NEO4J_PASSWORD", "s3cr3t-value")])
+        self.assertEqual(out.strip(), "stored ORCH_NEO4J_PASSWORD")
+        self.assertNotIn("s3cr3t-value", out + err)
+
+    def test_from_env_without_the_variable_says_which_one_is_missing(self):
+        code, out, err, calls = self.run_put(
+            ["ORCH_NEO4J_PASSWORD", "--from-env"], "",
+            {"ORCH_VAULT_URL": "http://openbao:8200", "ORCH_VAULT_TOKEN": TOKEN},
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("ORCH_NEO4J_PASSWORD", err)
+        self.assertEqual(calls, [])
+
+
 class SetupTests(unittest.TestCase):
     """Setup registers the token that is already in .env, with the policy, once."""
 
