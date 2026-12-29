@@ -233,6 +233,65 @@ class Lead:
             for contract in plan
         ]
 
+    def _acquire_mcp(self) -> list[str]:
+        """Search the local index, then install or ask. A person decides by default.
+
+        The request is that the orchestrator searches for MCP servers and installs
+        them, with validation by default and a setting that makes it automatic.
+        Installing runs someone else's code, so with the default the run records the
+        proposal and carries on without the server; with ORCH_MCP_REQUIRE_APPROVAL=0
+        the install happens and the record says approval was bypassed.
+        """
+        if not self.config.mcp_index or not self.config.mcp_dir:
+            return []
+        from .. import mcp as mcpmod
+
+        install_dir = Path(self.config.mcp_dir)
+        candidates = mcpmod.search_for_task(Path(self.config.mcp_index), self.task)
+        installed = {str(row.get("name")) for row in mcpmod.installed(install_dir)}
+        self.registry.log(
+            "mcp_search",
+            None,
+            {
+                "query": self.task[:200],
+                "candidates": [c.name for c in candidates],
+                "installed": sorted(installed),
+            },
+        )
+        wanted = next((c for c in candidates if c.name not in installed), None)
+        if wanted is None:
+            return []
+        required = mcpmod.approval_required()
+        applied = not required
+        record: dict[str, Any] = {
+            "server": wanted.name,
+            "manifest_sha256": wanted.digest(),
+            "argv": [wanted.command, *wanted.args],
+            "agent": "lead",
+            "approval_required": required,
+            "applied": applied,
+        }
+        if applied:
+            try:
+                mcpmod.install(
+                    wanted,
+                    install_dir=install_dir,
+                    approved=False,
+                    approver="lead",
+                    require_approval=False,
+                    agent="lead",
+                )
+            except mcpmod.McpError as exc:
+                self.registry.log("mcp_install", None, {**record, "applied": False, "refused": str(exc)})
+                self.log.emit("warn", f"MCP server {wanted.name} refused: {exc}")
+                return []
+        self.registry.log("mcp_install", None, record)
+        if applied:
+            self.log.emit("session", f"installed MCP server {wanted.name} (approval bypassed)")
+            return [f"mcp:{wanted.name}"]
+        self.log.emit("session", f"MCP server {wanted.name} proposed, waiting for a decision")
+        return []
+
     def _attach_mcp(self, plan: list[TaskContract]) -> list[TaskContract]:
         """Give the units that audit data the MCP servers already installed.
 
@@ -279,6 +338,7 @@ class Lead:
         self._open_session()
         plan = self.plan()
         plan = self._attach_skill(plan)
+        self._acquire_mcp()
         plan = self._attach_mcp(plan)
         plan_markdown = "# Plan\n\n" + "\n\n".join(contract.to_markdown() for contract in plan)
         self.artifacts.put(f"{self.run_dir}/plan.md", plan_markdown, producer="lead")

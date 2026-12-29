@@ -23,6 +23,11 @@ x-orchestra: &orchestra
   volumes:
     - ./workspace:/workspace
     - ./data:/data:ro
+    # MCP: installed manifests live in the workspace, the index is read-only input.
+    # With ORCH_MCP_REQUIRE_APPROVAL unset the lead proposes an install and the run
+    # carries on; with it set to 0 the lead installs and the record says so.
+    - ORCH_MCP_DIR=/workspace/mcp
+    - ORCH_MCP_INDEX=/data/mcp/index.json
     # The request queue, never the Docker socket. Set ORCH_QUEUE_DIR=/queue to run
     # agent code in sibling containers.
     - queue:/queue
