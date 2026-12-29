@@ -333,8 +333,12 @@ def _lines(connection: socket.socket) -> Iterator[bytes]:
     while True:
         try:
             chunk = connection.recv(65536)
-        except ConnectionResetError:
-            return  # the person closed the terminal: a detach, not an error
+        except (ConnectionResetError, ConnectionAbortedError):
+            # The person closed the terminal: a detach, not an error. Windows reports the
+            # same detach as ConnectionAbortedError (WinError 10053) where POSIX reports
+            # ConnectionResetError, and an uncaught one prints a traceback from the reader
+            # thread for something that is only someone leaving.
+            return
         if not chunk:
             return
         buffer += chunk
@@ -424,6 +428,10 @@ def probe(path: Path, timeout: float = 0.5) -> bool:
             return False
         finally:
             client.close()
+    if not hasattr(socket, "AF_UNIX"):
+        # No Unix sockets on this platform: a file left behind by a run whose workspace
+        # was copied here is a leftover, never something listening.
+        return False
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(timeout)
     try:
