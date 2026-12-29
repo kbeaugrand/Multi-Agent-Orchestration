@@ -537,7 +537,7 @@ def _cmd_memory(args: argparse.Namespace) -> int:
 
 def _cmd_assistant(args: argparse.Namespace) -> int:
     """Talk to a running orchestrator: type, read, answer its questions."""
-    from .console_link import ConsoleClient, ConsoleLinkError, render, reply_for
+    from .console_link import ConsoleClient, ConsoleLinkError
 
     config = Config.from_env()
     run_id = args.run or config.run_id
@@ -547,7 +547,66 @@ def _cmd_assistant(args: argparse.Namespace) -> int:
     except ConsoleLinkError as exc:
         print(f"assistant: {exc}", file=sys.stderr)
         return 1
-    print(f"attached to {run_id}. Ctrl-D to detach; the run keeps going.", flush=True)
+    return _talk(client, run_id)
+
+
+def _cmd_chat(args: argparse.Namespace) -> int:
+    """Attach to the session that is actually running, or say what to start.
+
+    `assistant` requires the person to know the run id, which means reading the
+    workspace first. Here the CLI looks for a live console socket itself: the newest
+    one that answers. Nothing is started - that is the next slice - and a stale file
+    is skipped rather than chosen.
+    """
+    import time as _time
+
+    from .console_link import ConsoleClient, ConsoleLinkError, discover
+
+    config = Config.from_env()
+    sessions = discover(config.workspace)
+
+    if args.list:
+        if not sessions:
+            print(f"no console socket under {config.workspace / 'runs'}")
+            print("start a run with ORCH_CONSOLE=1 and it will appear here")
+            return 0
+        now = _time.time()
+        for item in sessions:
+            state = "live " if item.live else "stale"
+            print(f"{item.run_id}\t{state}\t{int(now - item.modified)}s\t{item.path}")
+        return 0
+
+    if args.run:
+        return _cmd_assistant(argparse.Namespace(run=args.run, socket=args.socket))
+
+    live = [item for item in sessions if item.live]
+    if not live:
+        print("no orchestrator is listening.", file=sys.stderr)
+        if sessions:
+            print(
+                f"{len(sessions)} console socket(s) found but none answers - a stale file "
+                "is left behind when a run dies.",
+                file=sys.stderr,
+            )
+        print("start one with:", file=sys.stderr)
+        print("  ORCH_CONSOLE=1 python -m orchestra run", file=sys.stderr)
+        print("  make docker-up   # then: orchestra chat --run <id>", file=sys.stderr)
+        return 1
+    for candidate in live:
+        try:
+            client = ConsoleClient(candidate.path).connect()
+        except ConsoleLinkError:
+            continue  # it answered a probe and stopped between the two calls
+        print(f"attached to {candidate.run_id}. Ctrl-D to detach; the run keeps going.", flush=True)
+        return _talk(client, candidate.run_id)
+    print("no orchestrator is listening.", file=sys.stderr)
+    return 1
+
+
+def _talk(client: Any, run_id: str) -> int:
+    """The conversation loop, shared by `assistant` and `chat`."""
+    from .console_link import render, reply_for
+
     pending: dict[str, Any] | None = None
     try:
         while True:
@@ -953,6 +1012,12 @@ def build_parser() -> argparse.ArgumentParser:
     assistant_parser.add_argument("--run", default="", help="run id to attach to")
     assistant_parser.add_argument("--socket", default="", help="explicit console socket path")
     assistant_parser.set_defaults(func=_cmd_assistant)
+
+    chat_parser = sub.add_parser("chat", help="attach to the session that is running")
+    chat_parser.add_argument("--run", default="", help="run id to attach to (default: the live one)")
+    chat_parser.add_argument("--socket", default="", help="explicit console socket path")
+    chat_parser.add_argument("--list", action="store_true", help="show the sessions found, then exit")
+    chat_parser.set_defaults(func=_cmd_chat)
 
     web_parser = sub.add_parser("web", help="open a page in the browser sidecar")
     web_parser.add_argument("action", choices=["open"])

@@ -298,6 +298,56 @@ def reply_for(message: dict[str, Any], answer: str) -> dict[str, Any] | None:
     return {"type": "message", "text": text}
 
 
+@dataclass(frozen=True)
+class Discovered:
+    """A console socket found on disk, and whether anything answers on it."""
+
+    run_id: str
+    path: Path
+    modified: float
+    live: bool
+
+
+def probe(path: Path, timeout: float = 0.5) -> bool:
+    """True when something is listening on this socket right now.
+
+    A socket file outlives the process that created it, so its presence proves
+    nothing: connecting is the only honest test. The probe connects and closes
+    immediately, which the server treats as a person who changed their mind.
+    """
+    if not path.exists():
+        return False
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(timeout)
+    try:
+        client.connect(str(path))
+        return True
+    except OSError:
+        return False
+    finally:
+        client.close()
+
+
+def discover(workspace: Path) -> list[Discovered]:
+    """Every ``runs/<id>/console.sock`` under the workspace, newest first.
+
+    Newest first is the order a person expects - the session they just started - and
+    ``live`` is what makes it safe to act on: a stale file is skipped, not chosen.
+    """
+    runs = Path(workspace) / "runs"
+    found: list[Discovered] = []
+    if not runs.is_dir():
+        return found
+    for path in runs.glob("*/console.sock"):
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        found.append(Discovered(path.parent.name, path, modified, probe(path)))
+    found.sort(key=lambda item: item.modified, reverse=True)
+    return found
+
+
 class ConsoleClient:
     """The person's side: send, and read what the orchestrator says."""
 
