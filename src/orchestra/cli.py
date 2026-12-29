@@ -7,8 +7,10 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -205,7 +207,15 @@ print(out)
 
 
 def _assert_the_store_resists_agent_code(config: Config) -> bool:
-    """Run the attack for real: agent-run code must not touch the store."""
+    """Never risk the live catalog or its anchor when the isolation check fails."""
+    with tempfile.TemporaryDirectory(dir=config.workspace, prefix=".isolation-") as tmp:
+        workspace = Path(tmp)
+        # The default 0700 would hide a writable bind mount from the check.
+        workspace.chmod(config.workspace.stat().st_mode & 0o1777)
+        return _check_disposable_store(replace(config, workspace=workspace))
+
+
+def _check_disposable_store(config: Config) -> bool:
     import ast
 
     from .catalog import open_catalog
