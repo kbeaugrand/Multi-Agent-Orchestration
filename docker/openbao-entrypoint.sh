@@ -21,9 +21,10 @@ mkdir -p "$KEYS_DIR"
 export BAO_ADDR="${BAO_ADDR:-http://127.0.0.1:8200}"
 
 # The server runs in the background so this script can talk to it, and the container's exit
-# code is the server's. Its own output is kept, so a server that dies on the way up says why.
-SERVER_LOG="${ORCH_VAULT_SERVER_LOG:-/tmp/openbao-server.log}"
-bao server -config="$CONFIG" > "$SERVER_LOG" 2>&1 &
+# code is the server's. Its output stays on the container's stdout: a server that dies on the
+# way up must say why in `docker logs`, and a redirect to a file loses the lines still sitting
+# in a buffer when it dies.
+bao server -config="$CONFIG" &
 server_pid=$!
 trap 'kill -TERM "$server_pid" 2>/dev/null || true' TERM INT
 
@@ -38,8 +39,8 @@ while :; do
     fi
     attempts=$((attempts + 1))
     if [ "$attempts" -gt 60 ]; then
-        echo "openbao: the server never answered" >&2
-        tail -n 20 "$SERVER_LOG" >&2 || true
+        echo "openbao: the server never answered; the client says:" >&2
+        bao status >&2 || true
         exit 1
     fi
     sleep 1
