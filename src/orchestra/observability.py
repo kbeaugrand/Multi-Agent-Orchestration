@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 LEVELS = {"debug": 10, "info": 20, "warn": 30, "error": 40}
 
@@ -38,11 +39,7 @@ class EventLog:
     @staticmethod
     def _render(record: Mapping[str, Any]) -> str:
         head = f"[{record['t']:>7.2f}s] {record['kind']:<16}"
-        extras = {
-            k: v
-            for k, v in record.items()
-            if k not in {"ts", "t", "kind", "message"}
-        }
+        extras = {k: v for k, v in record.items() if k not in {"ts", "t", "kind", "message"}}
         tail = f" {extras}" if extras else ""
         return f"{head} {record['message']}{tail}"
 
@@ -53,8 +50,8 @@ def render_report(
     task: str,
     status: str,
     plan_markdown: str,
-    tasks: list[Mapping[str, Any]],
-    verdicts: list[Mapping[str, Any]],
+    tasks: Sequence[Mapping[str, Any]],
+    verdicts: Sequence[Mapping[str, Any]],
     metrics: Mapping[str, Any],
     skill: Mapping[str, Any] | None,
 ) -> str:
@@ -102,9 +99,7 @@ def render_report(
                 f"{deterministic.get('total', '?')} passed)"
             )
             for defect in report.get("defects", []):
-                lines.append(
-                    f"  - [{defect.get('severity', 'minor')}] {defect.get('detail', '')}"
-                )
+                lines.append(f"  - [{defect.get('severity', 'minor')}] {defect.get('detail', '')}")
 
     if skill:
         lines += ["", "## Generated skill", ""]

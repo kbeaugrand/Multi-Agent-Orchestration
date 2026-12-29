@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 PENDING = "pending"
 RUNNING = "running"
@@ -89,7 +90,7 @@ class Registry:
     def close(self) -> None:
         self._conn.close()
 
-    def __enter__(self) -> "Registry":
+    def __enter__(self) -> Registry:
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -130,9 +131,7 @@ class Registry:
                 "SELECT * FROM tasks WHERE status=? ORDER BY created_at, id", (PENDING,)
             ).fetchall()
             ready: list[sqlite3.Row] = []
-            status_by_id = {
-                r["id"]: r["status"] for r in self._conn.execute("SELECT id, status FROM tasks")
-            }
+            status_by_id = {r["id"]: r["status"] for r in self._conn.execute("SELECT id, status FROM tasks")}
             for row in rows:
                 deps = json.loads(row["contract"]).get("depends_on", [])
                 if all(status_by_id.get(dep) == ACCEPTED for dep in deps):
@@ -207,9 +206,7 @@ class Registry:
         if task_id is None:
             rows = self._conn.execute("SELECT * FROM verdicts ORDER BY seq").fetchall()
         else:
-            rows = self._conn.execute(
-                "SELECT * FROM verdicts WHERE task_id=? ORDER BY seq", (task_id,)
-            ).fetchall()
+            rows = self._conn.execute("SELECT * FROM verdicts WHERE task_id=? ORDER BY seq", (task_id,)).fetchall()
         return [
             {
                 "task_id": row["task_id"],

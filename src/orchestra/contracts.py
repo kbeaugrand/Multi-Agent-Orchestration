@@ -9,8 +9,9 @@ a vague unit is the most common cause of duplicated work and scope creep.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 from .jsonio import JSONExtractionError, extract_json
 
@@ -53,9 +54,7 @@ class TaskContract:
         problems: list[str] = []
 
         if not ID_RE.match(self.id or ""):
-            problems.append(
-                "id must match ^[a-z0-9][a-z0-9._-]{1,48}$ (lowercase, no spaces)"
-            )
+            problems.append("id must match ^[a-z0-9][a-z0-9._-]{1,48}$ (lowercase, no spaces)")
         if len(self.objective.strip()) < 20:
             problems.append("objective must be at least 20 characters and state the goal")
         if len(self.objective) > 600:
@@ -93,7 +92,7 @@ class TaskContract:
 
     # -- (de)serialisation --------------------------------------------------
     @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> "TaskContract":
+    def from_dict(cls, raw: Mapping[str, Any]) -> TaskContract:
         missing = [name for name in MANDATORY_FIELDS if name not in raw]
         if missing:
             raise ContractError(f"missing mandatory field(s): {', '.join(missing)}")

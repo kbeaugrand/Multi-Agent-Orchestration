@@ -112,7 +112,5 @@ class SkillStore:
         if not self.root.is_dir():
             return []
         return sorted(
-            p.name
-            for p in self.root.iterdir()
-            if p.is_dir() and p.name != "_rejected" and (p / "SKILL.md").is_file()
+            p.name for p in self.root.iterdir() if p.is_dir() and p.name != "_rejected" and (p / "SKILL.md").is_file()
         )

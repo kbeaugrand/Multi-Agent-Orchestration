@@ -80,7 +80,14 @@ class CatalogTests(unittest.TestCase):
             session_id="run-1",
             actor="orchestrator",
             kind="agent_registered",
-            data={"role": "lead", "version": 1, "prompt_path": "p.md", "prompt_sha": "sha-a", "model": "m", "tools": []},
+            data={
+                "role": "lead",
+                "version": 1,
+                "prompt_path": "p.md",
+                "prompt_sha": "sha-a",
+                "model": "m",
+                "tools": [],
+            },
         )
         self.assertEqual(self.catalog.next_agent_version("lead", "sha-a"), 1)  # unchanged prompt
         self.assertEqual(self.catalog.next_agent_version("lead", "sha-b"), 2)  # changed prompt
@@ -91,14 +98,28 @@ class CatalogTests(unittest.TestCase):
             session_id="run-1",
             actor="skill-writer",
             kind="skill_registered",
-            data={"name": "s", "version": 1, "task_kind": "audit", "path": "skills/s", "digest": "d", "gate": "rejected"},
+            data={
+                "name": "s",
+                "version": 1,
+                "task_kind": "audit",
+                "path": "skills/s",
+                "digest": "d",
+                "gate": "rejected",
+            },
         )
         self.assertIsNone(self.catalog.usable_skill("audit"))
         self.catalog.append(
             session_id="run-1",
             actor="skill-writer",
             kind="skill_registered",
-            data={"name": "s", "version": 2, "task_kind": "audit", "path": "skills/s", "digest": "d2", "gate": "passed"},
+            data={
+                "name": "s",
+                "version": 2,
+                "task_kind": "audit",
+                "path": "skills/s",
+                "digest": "d2",
+                "gate": "passed",
+            },
         )
         usable = self.catalog.usable_skill("audit")
         self.assertIsNotNone(usable)

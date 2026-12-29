@@ -25,10 +25,11 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 GENESIS = "0" * 64
 
@@ -204,7 +205,7 @@ class Catalog:
     def close(self) -> None:
         self._conn.close()
 
-    def __enter__(self) -> "Catalog":
+    def __enter__(self) -> Catalog:
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -226,7 +227,7 @@ class Catalog:
     ) -> Exchange:
         """Append one row and keep the projections in step."""
         payload = dict(data or {})
-        row = {
+        row: dict[str, Any] = {
             "session_id": session_id,
             "ts": _now(),
             "actor": actor,
@@ -267,7 +268,21 @@ class Catalog:
         except Exception:
             self._conn.execute("ROLLBACK")
             raise
-        return Exchange(seq=seq, prev_hash=prev_hash, hash=row_hash, **row)
+        return Exchange(
+            seq=seq,
+            session_id=str(row["session_id"]),
+            ts=str(row["ts"]),
+            actor=str(row["actor"]),
+            kind=str(row["kind"]),
+            model=str(row["model"]),
+            prompt=str(row["prompt"]),
+            response=str(row["response"]),
+            data=dict(payload),
+            tokens_in=int(row["tokens_in"]),
+            tokens_out=int(row["tokens_out"]),
+            prev_hash=prev_hash,
+            hash=row_hash,
+        )
 
     # -- projections --------------------------------------------------------
     def _apply(self, session_id: str, actor: str, kind: str, data: Mapping[str, Any], row: Mapping[str, Any]) -> None:
@@ -378,7 +393,9 @@ class Catalog:
             }
             expected = _row_hash(prev, row)
             if raw["prev_hash"] != prev:
-                return ChainStatus(count, raw["hash"], False, int(raw["seq"]), "prev_hash does not match the previous row")
+                return ChainStatus(
+                    count, raw["hash"], False, int(raw["seq"]), "prev_hash does not match the previous row"
+                )
             if raw["hash"] != expected:
                 return ChainStatus(count, raw["hash"], False, int(raw["seq"]), "row content does not match its hash")
             prev = raw["hash"]
@@ -433,9 +450,7 @@ class Catalog:
         return [dict(row) for row in rows]
 
     def latest_agent(self, role: str) -> dict[str, Any] | None:
-        row = self._conn.execute(
-            "SELECT * FROM agents WHERE role=? ORDER BY version DESC LIMIT 1", (role,)
-        ).fetchone()
+        row = self._conn.execute("SELECT * FROM agents WHERE role=? ORDER BY version DESC LIMIT 1", (role,)).fetchone()
         return {**dict(row), "tools": json.loads(row["tools"])} if row else None
 
     def next_agent_version(self, role: str, prompt_sha: str) -> int:

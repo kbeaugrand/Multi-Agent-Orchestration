@@ -6,6 +6,10 @@ Two ways to look at the same data:
 * ``orchestra export`` - the same pages written as static HTML, which is what you
   use inside the isolated container, where no port can be published.
 
+Per session the console draws three things, all derived from the log itself: the
+exchange graph (who talked to whom), the timeline of the run's main steps, and the
+raw exchanges with their hashes. A session that is still running refreshes itself.
+
 The console only reads. It opens the catalog read-only, never appends, and never
 touches a run directory beyond reading ``registry.json`` and ``report.md``.
 """
@@ -17,6 +21,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -51,6 +56,7 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .ok { color: #6ee7a8; border-color: #1f4d36; background: #10251a; }
 .bad { color: #ff9b9b; border-color: #4d2121; background: #2a1212; }
 .warn { color: #ffd479; border-color: #4d3d1f; background: #251f10; }
+.live { color: #7dd3fc; border-color: #1d3f52; background: #0d2230; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .card { border: 1px solid #23262f; border-radius: 8px; padding: 12px 14px; background: #12151c; }
 .card .v { font-size: 22px; font-weight: 600; }
@@ -59,8 +65,42 @@ pre { background: #0b0d12; border: 1px solid #23262f; border-radius: 8px; paddin
       white-space: pre-wrap; word-break: break-word; font-size: 12px; }
 details { border: 1px solid #1d2027; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; background: #12151c; }
 summary { cursor: pointer; }
+.panel { border: 1px solid #23262f; border-radius: 10px; background: #12151c; padding: 14px; overflow-x: auto; }
+.tl { display: flex; height: 26px; border-radius: 6px; overflow: hidden; border: 1px solid #23262f; }
+.tl span { display: block; height: 100%; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: #9aa2b1; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
 footer { padding: 0 28px 40px; color: #5f6673; font-size: 12px; }
 """
+
+#: Colour per exchange kind, shared by the timeline and the legend.
+KIND_COLOURS = {
+    "session_started": "#3f4757",
+    "agent_registered": "#2f3540",
+    "plan": "#8ab4ff",
+    "plan_repair": "#ffd479",
+    "classify": "#6ee7a8",
+    "verify": "#c9a3ff",
+    "skill": "#ff9bd2",
+    "skill_registered": "#ff9bd2",
+    "skill_confirmed": "#ff9bd2",
+    "skill_reused": "#7dd3fc",
+    "session_finished": "#3f4757",
+}
+
+STEP_LABELS = {
+    "session_started": "session opened",
+    "agent_registered": "agent definitions registered",
+    "plan": "lead plans",
+    "plan_repair": "lead repairs the plan",
+    "classify": "worker classifies",
+    "verify": "verifier judges",
+    "skill": "skill written",
+    "skill_registered": "skill registered",
+    "skill_confirmed": "skill confirmed",
+    "skill_reused": "skill reused",
+    "session_finished": "session closed",
+}
 
 
 def esc(value: Any) -> str:
@@ -72,10 +112,17 @@ def pill(text: str, kind: str = "") -> str:
 
 
 def status_pill(status: str) -> str:
-    kind = {"accepted": "ok", "running": "warn", "incomplete": "warn", "blocked": "bad", "failed": "bad"}.get(
-        status, ""
-    )
+    if status == "running":
+        return pill("running", "live")
+    kind = {"accepted": "ok", "incomplete": "warn", "blocked": "bad", "failed": "bad"}.get(status, "")
     return pill(status or "?", kind)
+
+
+def _ts(value: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
 
 
 @dataclass
@@ -83,6 +130,16 @@ class Page:
     title: str
     body: str
     active: str = ""
+    refresh_s: int = 0
+
+
+@dataclass
+class Node:
+    name: str
+    column: int
+    row: int
+    x: int
+    y: int
 
 
 class Console:
@@ -97,24 +154,39 @@ class Console:
         return open_catalog(self.workspace)
 
     def _run_json(self, session_id: str) -> dict[str, Any]:
-        path = self.workspace / "runs" / session_id / "registry.json"
-        if not path.is_file():
+        """Units of a run: the exported snapshot, or the live registry while it runs."""
+        run_dir = self.workspace / "runs" / session_id
+        path = run_dir / "registry.json"
+        if path.is_file():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                return {}
+        live = run_dir / "registry.sqlite"
+        if not live.is_file():
             return {}
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            connection = sqlite3.connect(f"file:{live}?mode=ro", uri=True, timeout=2)
+            connection.row_factory = sqlite3.Row
+            try:
+                rows = connection.execute(
+                    "SELECT id, status, attempts, verdict, deliverable FROM tasks ORDER BY created_at, id"
+                ).fetchall()
+            finally:
+                connection.close()
+            return {"tasks": [dict(row) for row in rows]}
+        except sqlite3.Error:
             return {}
 
     def _report_excerpt(self, session_id: str) -> str:
         path = self.workspace / "runs" / session_id / "report.md"
-        if not path.is_file():
-            return ""
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
 
     # -- layout -------------------------------------------------------------
     def _shell(self, page: Page) -> str:
         nav = [
             ("/", "Sessions", "sessions"),
+            ("/live", "Live", "live"),
             ("/agents", "Agents", "agents"),
             ("/skills", "Skills", "skills"),
             ("/chain", "Chain", "chain"),
@@ -123,9 +195,10 @@ class Console:
             f'<a href="{href}" class="{"active" if key == page.active else ""}">{esc(label)}</a>'
             for href, label, key in nav
         )
+        refresh = f'<meta http-equiv="refresh" content="{page.refresh_s}">' if page.refresh_s else ""
         return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">{refresh}
 <title>{esc(page.title)} - orchestra catalog</title>
 <style>{CSS}</style></head>
 <body>
@@ -138,6 +211,179 @@ class Console:
 <footer>Read-only view of the append-only catalog. Nothing on this page can modify a session.</footer>
 </body></html>"""
 
+    # -- graph --------------------------------------------------------------
+    @staticmethod
+    def _columns(actor: str) -> int:
+        if actor in {"orchestrator", "lead"}:
+            return 0
+        if actor.startswith("worker:"):
+            return 1
+        if actor.startswith("verifier:"):
+            return 2
+        if actor == "skill-writer":
+            return 3
+        return 4
+
+    def _graph_svg(self, exchanges: list[Any]) -> str:
+        """Communication graph derived from the log: who spoke to whom, how often."""
+        counts: dict[tuple[str, str], int] = {}
+        actors: set[str] = set()
+        previous: str | None = None
+        for exchange in exchanges:
+            actor = exchange.actor
+            actors.add(actor)
+            if previous is not None and previous != actor:
+                counts[(previous, actor)] = counts.get((previous, actor), 0) + 1
+            previous = actor
+
+        if not actors:
+            return '<p class="muted">no exchange yet</p>'
+
+        grouped: dict[int, list[str]] = {}
+        for actor in sorted(actors, key=lambda a: (self._columns(a), a)):
+            grouped.setdefault(self._columns(actor), []).append(actor)
+
+        column_width = 230
+        row_height = 54
+        margin_x, margin_y = 20, 26
+        tallest = max(len(names) for names in grouped.values())
+        width = margin_x * 2 + column_width * (max(grouped) + 1) + 120
+        height = margin_y * 2 + max(1, tallest - 1) * row_height + 30
+
+        nodes: dict[str, Node] = {}
+        for column, names in grouped.items():
+            offset = (tallest - len(names)) * row_height / 2
+            for row, name in enumerate(names):
+                nodes[name] = Node(
+                    name=name,
+                    column=column,
+                    row=row,
+                    x=margin_x + column * column_width,
+                    y=int(margin_y + offset + row * row_height),
+                )
+
+        def short(name: str) -> str:
+            return name.split(":", 1)[1] if ":" in name else name
+
+        parts = [
+            f'<svg viewBox="0 0 {width} {height}" width="100%" height="{height}" '
+            'xmlns="http://www.w3.org/2000/svg" role="img" aria-label="exchange graph">',
+            '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
+            'orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#5c6474"/></marker></defs>',
+        ]
+
+        box_w, box_h = 168, 34
+        for (source, target), count in sorted(counts.items()):
+            a, b = nodes[source], nodes[target]
+            x1 = a.x + (box_w if b.x > a.x else 0)
+            y1 = a.y + box_h / 2
+            x2 = b.x + (0 if b.x > a.x else box_w)
+            y2 = b.y + box_h / 2
+            if a.column == b.column:
+                x1, x2 = a.x + box_w, b.x + box_w
+                y1, y2 = a.y + box_h / 2, b.y + box_h / 2
+            mid_x = (x1 + x2) / 2
+            parts.append(
+                f'<path d="M {x1:.0f} {y1:.0f} C {mid_x:.0f} {y1:.0f}, {mid_x:.0f} {y2:.0f}, {x2:.0f} {y2:.0f}" '
+                f'fill="none" stroke="#3a4150" stroke-width="{min(4, 1 + count / 4):.1f}" '
+                'marker-end="url(#arrow)"/>'
+            )
+            parts.append(
+                f'<text x="{mid_x:.0f}" y="{(y1 + y2) / 2 - 4:.0f}" fill="#79818f" font-size="10" '
+                f'text-anchor="middle" font-family="ui-monospace, monospace">{count}</text>'
+            )
+
+        palette = {0: "#2b3242", 1: "#17301f", 2: "#241a33", 3: "#33202c", 4: "#1b2027"}
+        for name, node in nodes.items():
+            stroke = "#8ab4ff" if node.column == 0 else "#3a4150"
+            parts.append(
+                f'<rect x="{node.x}" y="{node.y}" width="{box_w}" height="{box_h}" rx="7" '
+                f'fill="{palette.get(node.column, "#1b2027")}" stroke="{stroke}" stroke-width="1"/>'
+            )
+            parts.append(
+                f'<text x="{node.x + 10}" y="{node.y + 15}" fill="#e6e8ee" font-size="11" '
+                f'font-family="ui-monospace, monospace">{esc(short(name))}</text>'
+            )
+            parts.append(
+                f'<text x="{node.x + 10}" y="{node.y + 27}" fill="#79818f" font-size="9">{esc(name.split(":")[0])}</text>'  # noqa: E501
+            )
+        parts.append("</svg>")
+        return '<div class="panel">' + "".join(parts) + "</div>"
+
+    # -- timeline -----------------------------------------------------------
+    def _timeline(self, exchanges: list[Any]) -> tuple[str, str]:
+        """A proportional bar plus the list of main steps."""
+        if not exchanges:
+            return '<p class="muted">no exchange yet</p>', ""
+        stamps: list[datetime] = [stamp for stamp in (_ts(e.ts) for e in exchanges) if stamp is not None]
+        if not stamps:
+            return '<p class="muted">no timestamp</p>', ""
+        start = stamps[0]
+        end = stamps[-1]
+        total = max((end - start).total_seconds(), 1.0)
+
+        segments = []
+        steps = []
+        for index, exchange in enumerate(exchanges):
+            stamp = _ts(exchange.ts)
+            if stamp is None:
+                continue
+            following = _ts(exchanges[index + 1].ts) if index + 1 < len(exchanges) else None
+            end_stamp = following or stamp
+            span = max((end_stamp - stamp).total_seconds(), total * 0.004)
+            offset = (stamp - start).total_seconds()
+            width = max(span / total * 100, 0.6)
+            colour = KIND_COLOURS.get(exchange.kind, "#4a5162")
+            segments.append(
+                f'<span style="width:{width:.3f}%;background:{colour}" '
+                f'title="{esc(exchange.kind)} {esc(exchange.actor)} +{offset:.1f}s"></span>'
+            )
+            steps.append(
+                {
+                    "seq": exchange.seq,
+                    "label": STEP_LABELS.get(exchange.kind, exchange.kind),
+                    "actor": exchange.actor,
+                    "offset": offset,
+                    "kind": exchange.kind,
+                    "tokens": exchange.tokens_in + exchange.tokens_out,
+                }
+            )
+
+        # Merge consecutive identical steps so the list reads like the run's phases.
+        merged: list[dict[str, Any]] = []
+        for step in steps:
+            if merged and merged[-1]["label"] == step["label"] and merged[-1]["actor"] == step["actor"]:
+                merged[-1]["count"] += 1
+                merged[-1]["tokens"] += step["tokens"]
+                continue
+            merged.append({**step, "count": 1})
+
+        bar = '<div class="tl">' + "".join(segments) + "</div>"
+        legend = (
+            '<div class="legend">'
+            + "".join(
+                f'<span><i style="background:{colour}"></i>{esc(kind)}</span>'
+                for kind, colour in KIND_COLOURS.items()
+                if kind in {exchange.kind for exchange in exchanges}
+            )
+            + f'<span class="muted">0 s &rarr; {total:.1f} s</span></div>'
+        )
+
+        rows = "".join(
+            f'<tr><td class="mono muted">+{step["offset"]:.2f}s</td>'
+            f'<td><i class="legend" style="display:inline-block;width:9px;height:9px;border-radius:2px;'
+            f'background:{KIND_COLOURS.get(step["kind"], "#4a5162")}"></i> {esc(step["label"])}</td>'
+            f'<td class="mono">{esc(step["actor"])}</td>'
+            f'<td class="mono muted">{step["count"]}x</td>'
+            f'<td class="mono muted">{step["tokens"]} tok</td></tr>'
+            for step in merged
+        )
+        table = (
+            "<table><thead><tr><th>offset</th><th>step</th><th>actor</th><th>calls</th><th>tokens</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table>"
+        )
+        return bar + legend, table
+
     # -- pages --------------------------------------------------------------
     def page_sessions(self) -> Page:
         catalog = self._catalog()
@@ -147,13 +393,14 @@ class Console:
             counts = catalog.counts()
         finally:
             catalog.close()
+        running = any(session["status"] == "running" for session in sessions)
 
         cards = f"""<div class="cards">
-  <div class="card"><div class="v">{counts['sessions']}</div><div class="l">sessions</div></div>
-  <div class="card"><div class="v">{counts['agents']}</div><div class="l">agent versions</div></div>
-  <div class="card"><div class="v">{counts['skills']}</div><div class="l">skill versions</div></div>
-  <div class="card"><div class="v">{counts['exchanges']}</div><div class="l">exchanges</div></div>
-  <div class="card"><div class="v">{pill('intact' if chain.intact else 'broken', 'ok' if chain.intact else 'bad')}</div>
+  <div class="card"><div class="v">{counts["sessions"]}</div><div class="l">sessions</div></div>
+  <div class="card"><div class="v">{counts["agents"]}</div><div class="l">agent versions</div></div>
+  <div class="card"><div class="v">{counts["skills"]}</div><div class="l">skill versions</div></div>
+  <div class="card"><div class="v">{counts["exchanges"]}</div><div class="l">exchanges</div></div>
+  <div class="card"><div class="v">{pill("intact" if chain.intact else "broken", "ok" if chain.intact else "bad")}</div>
     <div class="l">chain ({chain.rows} rows)</div></div>
 </div>"""
 
@@ -161,22 +408,46 @@ class Console:
         for session in sessions:
             rows.append(
                 f"""<tr>
-  <td><a href="/session/{esc(session['id'])}"><span class="mono">{esc(session['id'])}</span></a></td>
-  <td>{status_pill(session['status'])}</td>
-  <td>{esc(session['units_accepted'])}/{esc(session['units_total'])}</td>
-  <td>{esc(session['attempts'])}</td>
-  <td>{esc(session['tokens'])}</td>
-  <td class="mono">{esc((session['reused_skill'] or '-'))}</td>
-  <td class="mono">{esc((session['produced_skill'] or '-'))}</td>
-  <td class="muted">{esc(session['started_at'])}</td>
+  <td><a href="/session/{esc(session["id"])}"><span class="mono">{esc(session["id"])}</span></a></td>
+  <td>{status_pill(session["status"])}</td>
+  <td>{esc(session["units_accepted"])}/{esc(session["units_total"])}</td>
+  <td>{esc(session["attempts"])}</td>
+  <td>{esc(session["tokens"])}</td>
+  <td class="mono">{esc(session["reused_skill"] or "-")}</td>
+  <td class="mono">{esc(session["produced_skill"] or "-")}</td>
+  <td class="muted">{esc(session["started_at"])}</td>
 </tr>"""
             )
         table = f"""<table>
 <thead><tr><th>session</th><th>status</th><th>units</th><th>attempts</th><th>tokens</th>
 <th>reused skill</th><th>produced skill</th><th>started</th></tr></thead>
-<tbody>{''.join(rows) or '<tr><td colspan="8" class="muted">no session yet: run the demo</td></tr>'}</tbody>
+<tbody>{"".join(rows) or '<tr><td colspan="8" class="muted">no session yet: run the demo</td></tr>'}</tbody>
 </table>"""
-        return Page("Sessions", cards + "<h2>Sessions</h2>" + table, "sessions")
+        return Page("Sessions", cards + "<h2>Sessions</h2>" + table, "sessions", 3 if running else 0)
+
+    def page_live(self) -> Page:
+        catalog = self._catalog()
+        try:
+            sessions = [s for s in catalog.sessions() if s["status"] == "running"]
+        finally:
+            catalog.close()
+        if not sessions:
+            body = (
+                '<h2>Live</h2><p class="muted">No session is running right now. '
+                "Start one with <code>make demo</code> and reload this page.</p>"
+            )
+            return Page("Live", body, "live", 3)
+        links = "".join(
+            f'<li><a href="/session/{esc(session["id"])}" class="mono">{esc(session["id"])}</a> '
+            f"&mdash; {esc(session['task'][:90])}</li>"
+            for session in sessions
+        )
+        body = (
+            "<h2>Live</h2>"
+            f"<p>{pill('live', 'live')} {len(sessions)} session(s) running. This page refreshes every 2 s.</p>"
+            f"<ul>{links}</ul>"
+        )
+        return Page("Live", body, "live", 2)
 
     def page_session(self, session_id: str) -> Page | None:
         catalog = self._catalog()
@@ -188,8 +459,6 @@ class Console:
         if session is None:
             if not exchanges:
                 return None
-            # A session can exist in the log without a start event (a crashed run, an
-            # older catalog): show what the chain has rather than a 404.
             session = {
                 "id": session_id,
                 "task": "(no session_started event)",
@@ -207,16 +476,20 @@ class Console:
                 "produced_skill": None,
             }
 
+        running = session["status"] == "running"
         run = self._run_json(session_id)
         units = run.get("tasks", [])
         unit_rows = "".join(
-            f"""<tr><td class="mono">{esc(unit.get('id'))}</td>
-<td>{status_pill(str(unit.get('status')))}</td>
-<td>{esc(unit.get('attempts'))}</td>
-<td class="mono">{esc(unit.get('verdict') or '-')}</td>
-<td class="mono muted">{esc(unit.get('deliverable'))}</td></tr>"""
+            f"""<tr><td class="mono">{esc(unit.get("id"))}</td>
+<td>{status_pill(str(unit.get("status")))}</td>
+<td>{esc(unit.get("attempts"))}</td>
+<td class="mono">{esc(unit.get("verdict") or "-")}</td>
+<td class="mono muted">{esc(unit.get("deliverable"))}</td></tr>"""
             for unit in units
         )
+
+        graph = self._graph_svg(exchanges)
+        bar, steps = self._timeline(exchanges)
 
         timeline = []
         for exchange in exchanges:
@@ -227,7 +500,7 @@ class Console:
             timeline.append(
                 f"""<details>
 <summary><span class="mono muted">#{exchange.seq}</span>
-  {pill(exchange.kind, 'ok' if exchange.kind in {'session_finished', 'skill_registered'} else '')}
+  {pill(exchange.kind, "ok" if exchange.kind in {"session_finished", "skill_registered"} else "")}
   <strong>{esc(exchange.actor)}</strong>
   <span class="muted mono">{esc(exchange.model)}</span>
   <span class="muted">in {exchange.tokens_in} / out {exchange.tokens_out}</span>
@@ -241,31 +514,45 @@ class Console:
             )
 
         report = self._report_excerpt(session_id)
-        body = f"""<div class="cards">
-  <div class="card"><div class="v">{status_pill(session['status'])}</div><div class="l">status</div></div>
-  <div class="card"><div class="v">{esc(session['units_accepted'])}/{esc(session['units_total'])}</div><div class="l">units accepted</div></div>
-  <div class="card"><div class="v">{esc(session['attempts'])}</div><div class="l">attempts</div></div>
-  <div class="card"><div class="v">{esc(session['tokens'])}</div><div class="l">tokens</div></div>
+        live_note = (
+            f"<p>{pill('live', 'live')} this session is still running: the page refreshes every 2 s.</p>"
+            if running
+            else ""
+        )
+        body = f"""{live_note}
+<div class="cards">
+  <div class="card"><div class="v">{status_pill(session["status"])}</div><div class="l">status</div></div>
+  <div class="card"><div class="v">{esc(session["units_accepted"])}/{esc(session["units_total"])}</div><div class="l">units accepted</div></div>
+  <div class="card"><div class="v">{esc(session["attempts"])}</div><div class="l">attempts</div></div>
+  <div class="card"><div class="v">{esc(session["tokens"])}</div><div class="l">tokens</div></div>
   <div class="card"><div class="v">{len(exchanges)}</div><div class="l">exchanges</div></div>
 </div>
 <h2>Session</h2>
 <table><tbody>
-<tr><th>task</th><td>{esc(session['task'])}</td></tr>
-<tr><th>provider</th><td class="mono">{esc(session['provider'])}</td></tr>
-<tr><th>models</th><td class="mono">lead {esc(session['model_lead'])} / worker {esc(session['model_worker'])}</td></tr>
-<tr><th>started</th><td class="mono">{esc(session['started_at'])}</td></tr>
-<tr><th>ended</th><td class="mono">{esc(session['ended_at'] or '-')}</td></tr>
-<tr><th>reused skill</th><td class="mono">{esc(session['reused_skill'] or '-')}</td></tr>
-<tr><th>produced skill</th><td class="mono">{esc(session['produced_skill'] or '-')}</td></tr>
+<tr><th>task</th><td>{esc(session["task"])}</td></tr>
+<tr><th>provider</th><td class="mono">{esc(session["provider"])}</td></tr>
+<tr><th>models</th><td class="mono">lead {esc(session["model_lead"])} / worker {esc(session["model_worker"])}</td></tr>
+<tr><th>started</th><td class="mono">{esc(session["started_at"])}</td></tr>
+<tr><th>ended</th><td class="mono">{esc(session["ended_at"] or "-")}</td></tr>
+<tr><th>reused skill</th><td class="mono">{esc(session["reused_skill"] or "-")}</td></tr>
+<tr><th>produced skill</th><td class="mono">{esc(session["produced_skill"] or "-")}</td></tr>
 </tbody></table>
+<h2>Exchange graph</h2>
+<p class="muted">Nodes are the agents that spoke; an edge means one spoke after the other, the number is how
+many exchanges travelled that way. Built from the log, so a session that is still running grows as it goes.</p>
+{graph}
+<h2>Timeline</h2>
+<p class="muted">Each segment is one exchange, proportional to the time before the next one.</p>
+{bar}
+{steps}
 <h2>Units</h2>
 <table><thead><tr><th>unit</th><th>status</th><th>attempts</th><th>verdict</th><th>deliverable</th></tr></thead>
 <tbody>{unit_rows or '<tr><td colspan="5" class="muted">no unit recorded</td></tr>'}</tbody></table>
 <h2>Exchanges ({len(exchanges)})</h2>
-{''.join(timeline) or '<p class="muted">no exchange recorded</p>'}
+{"".join(timeline) or '<p class="muted">no exchange recorded</p>'}
 <h2>Report</h2>
-<details><summary>report.md</summary><pre>{esc(report[:12000])}</pre></details>"""
-        return Page(f"Session {session_id}", body, "sessions")
+<details><summary>report.md</summary><pre>{esc(report[:12000])}</pre></details>"""  # noqa: E501
+        return Page(f"Session {session_id}", body, "sessions", 2 if running else 0)
 
     def page_agents(self) -> Page:
         catalog = self._catalog()
@@ -274,19 +561,19 @@ class Console:
         finally:
             catalog.close()
         rows = "".join(
-            f"""<tr><td><strong>{esc(agent['role'])}</strong></td>
-<td class="mono">v{esc(agent['version'])}</td>
-<td class="mono">{esc(agent['model'] or '-')}</td>
-<td class="mono muted">{esc(agent['prompt_path'])}</td>
-<td class="mono">{esc(agent['prompt_sha'][:16])}</td>
-<td class="mono muted">{esc(', '.join(agent['tools']))}</td>
-<td class="muted mono">{esc(agent['created_at'])}</td></tr>"""
+            f"""<tr><td><strong>{esc(agent["role"])}</strong></td>
+<td class="mono">v{esc(agent["version"])}</td>
+<td class="mono">{esc(agent["model"] or "-")}</td>
+<td class="mono muted">{esc(agent["prompt_path"])}</td>
+<td class="mono">{esc(agent["prompt_sha"][:16])}</td>
+<td class="mono muted">{esc(", ".join(agent["tools"]))}</td>
+<td class="muted mono">{esc(agent["created_at"])}</td></tr>"""
             for agent in agents
         )
         body = f"""<p class="muted">Each row is a prompt version the orchestrator can re-consume.
 A changed prompt file becomes a new version; the digest is what a session points at.</p>
 <table><thead><tr><th>role</th><th>version</th><th>model</th><th>prompt</th><th>prompt sha256</th><th>tools</th><th>registered</th></tr></thead>
-<tbody>{rows or '<tr><td colspan="7" class="muted">no agent registered yet</td></tr>'}</tbody></table>"""
+<tbody>{rows or '<tr><td colspan="7" class="muted">no agent registered yet</td></tr>'}</tbody></table>"""  # noqa: E501
         return Page("Agents", body, "agents")
 
     def page_skills(self) -> Page:
@@ -296,20 +583,20 @@ A changed prompt file becomes a new version; the digest is what a session points
         finally:
             catalog.close()
         rows = "".join(
-            f"""<tr><td><strong>{esc(skill['name'])}</strong></td>
-<td class="mono">v{esc(skill['version'])}</td>
-<td>{pill(skill['gate'], 'ok' if skill['gate'] == 'passed' else 'bad')}</td>
-<td class="mono">{esc(skill['task_kind'])}</td>
-<td class="muted">{esc(skill['description'][:120])}</td>
-<td class="mono muted">{esc(skill['path'])}</td>
-<td class="mono">{esc(skill['digest'][:16])}</td>
-<td class="mono muted">{esc(skill['session_id'])}</td></tr>"""
+            f"""<tr><td><strong>{esc(skill["name"])}</strong></td>
+<td class="mono">v{esc(skill["version"])}</td>
+<td>{pill(skill["gate"], "ok" if skill["gate"] == "passed" else "bad")}</td>
+<td class="mono">{esc(skill["task_kind"])}</td>
+<td class="muted">{esc(skill["description"][:120])}</td>
+<td class="mono muted">{esc(skill["path"])}</td>
+<td class="mono">{esc(skill["digest"][:16])}</td>
+<td class="mono muted">{esc(skill["session_id"])}</td></tr>"""
             for skill in skills
         )
         body = f"""<p class="muted">Only a skill whose gate passed can be reused by a later session.
 The digest is the sha256 of its SKILL.md, so a version identifies an exact text.</p>
 <table><thead><tr><th>name</th><th>version</th><th>gate</th><th>task kind</th><th>description</th><th>path</th><th>digest</th><th>session</th></tr></thead>
-<tbody>{rows or '<tr><td colspan="8" class="muted">no skill registered yet</td></tr>'}</tbody></table>"""
+<tbody>{rows or '<tr><td colspan="8" class="muted">no skill registered yet</td></tr>'}</tbody></table>"""  # noqa: E501
         return Page("Skills", body, "skills")
 
     def page_chain(self) -> Page:
@@ -328,7 +615,7 @@ The digest is the sha256 of its SKILL.md, so a version identifies an exact text.
             for exchange in exchanges[-200:]
         )
         body = f"""<div class="cards">
-  <div class="card"><div class="v">{pill('intact' if chain.intact else 'broken', 'ok' if chain.intact else 'bad')}</div>
+  <div class="card"><div class="v">{pill("intact" if chain.intact else "broken", "ok" if chain.intact else "bad")}</div>
     <div class="l">chain status</div></div>
   <div class="card"><div class="v">{chain.rows}</div><div class="l">rows</div></div>
   <div class="card"><div class="v mono" style="font-size:11px;word-break:break-all">{esc(chain.head)}</div>
@@ -346,6 +633,8 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
         route = unquote(urlparse(path).path).rstrip("/") or "/"
         if route == "/":
             return 200, self._shell(self.page_sessions())
+        if route == "/live":
+            return 200, self._shell(self.page_live())
         if route == "/agents":
             return 200, self._shell(self.page_agents())
         if route == "/skills":
@@ -391,7 +680,8 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
 
         def write(name: str, page: Page) -> None:
             target = out / name
-            target.write_text(self._shell(page), encoding="utf-8")
+            # A static page never refreshes: there is no live catalog behind it.
+            target.write_text(self._shell(Page(page.title, page.body, page.active)), encoding="utf-8")
             written.append(target)
 
         write("index.html", self.page_sessions())
@@ -416,6 +706,7 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
             text = text.replace('href="/agents"', 'href="agents.html"')
             text = text.replace('href="/skills"', 'href="skills.html"')
             text = text.replace('href="/chain"', 'href="chain.html"')
+            text = text.replace('href="/live"', 'href="index.html"')
             text = text.replace('href="/"', 'href="index.html"')
             path.write_text(text, encoding="utf-8")
         return written
@@ -442,9 +733,7 @@ class _Handler(BaseHTTPRequestHandler):
 def serve(workspace: Path, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
     console = Console(workspace)
     if not console.catalog_path.is_file():
-        raise FileNotFoundError(
-            f"no catalog at {console.catalog_path}: run the demo first, then open the console"
-        )
+        raise FileNotFoundError(f"no catalog at {console.catalog_path}: run the demo first, then open the console")
     handler = type("ConsoleHandler", (_Handler,), {"console": console})
     return ThreadingHTTPServer((host, port), handler)
 
@@ -457,7 +746,7 @@ def catalog_stats(workspace: Path) -> dict[str, Any]:
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         counts = {
-            table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608
             for table in ("exchanges", "sessions", "agents", "skills")
         }
     finally:

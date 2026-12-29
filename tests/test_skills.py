@@ -23,7 +23,7 @@ description: Use when a Python module must be audited for rules R001-R006 and th
 1. Scan each module with the deterministic rule engine.
 2. Classify every finding with a severity and a fix.
 3. Write one JSON file per module and never edit the audited source.
-"""
+"""  # noqa: E501
 
 
 def scan_script(source: str) -> str:

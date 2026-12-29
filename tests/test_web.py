@@ -177,9 +177,8 @@ class ServerTests(unittest.TestCase):
                 thread_server.server_close()
 
     def test_missing_catalog_is_reported(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(FileNotFoundError):
-                serve(Path(tmp), "127.0.0.1", 0)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(FileNotFoundError):
+            serve(Path(tmp), "127.0.0.1", 0)
 
 
 if __name__ == "__main__":

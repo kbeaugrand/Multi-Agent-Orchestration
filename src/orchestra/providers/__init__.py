@@ -26,7 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 __all__ = ["Completion", "Provider", "ProviderError", "MockProvider", "build_provider"]
 
 
-def build_provider(config: "Config") -> Provider:
+def build_provider(config: Config) -> Provider:
     name = (config.provider or "mock").strip().lower()
     if name == "mock":
         return MockProvider()

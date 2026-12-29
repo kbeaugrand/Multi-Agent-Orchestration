@@ -1,4 +1,4 @@
-# multi-agent-orchestration-demo
+# Multi-Agent-Orchestration
 
 A runnable demo of a multi-agent orchestration stack: one lead agent decomposes a
 task into independent units, spawns workers that each execute one contract, has the

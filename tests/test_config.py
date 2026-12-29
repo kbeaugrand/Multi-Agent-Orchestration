@@ -51,7 +51,7 @@ class ConfigTests(unittest.TestCase):
             Config.from_env()
 
     def test_bad_base_url_is_refused(self):
-        with env(ORCH_PROVIDER="lmstudio", ORCH_MODEL_LEAD="m", ORCH_BASE_URL="host.docker.internal:1234"):
+        with env(ORCH_PROVIDER="lmstudio", ORCH_MODEL_LEAD="m", ORCH_BASE_URL="host.docker.internal:1234"):  # noqa: SIM117
             with self.assertRaises(ConfigError):
                 Config.from_env()
 
@@ -61,7 +61,7 @@ class ConfigTests(unittest.TestCase):
             ORCH_MODEL_LEAD="m",
             ORCH_BASE_URL="http://host.docker.internal:1234/v1",
             ORCH_API_KEY="secret-key",
-            SECRET_THAT_MUST_NOT_LEAK="x",
+            SECRET_THAT_MUST_NOT_LEAK="x",  # noqa: S106
         ):
             child = Config.from_env().child_env()
         self.assertEqual(child["ORCH_MODEL_LEAD"], "m")

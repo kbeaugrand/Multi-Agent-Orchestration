@@ -10,7 +10,7 @@
 # The filesystem isolation is identical in both, and is what the request asked
 # for: read-only root, one writable volume, read-only inputs, no capabilities,
 # non-root, capped.
-name: multi-agent-orchestration-demo
+name: multi-agent-orchestration
 
 x-orchestra: &orchestra
   build:
@@ -63,7 +63,9 @@ services:
       # Model connection: everything comes from .env (see .env.example).
       ORCH_PROVIDER: ${ORCH_PROVIDER:-lmstudio}
       ORCH_BASE_URL: ${ORCH_BASE_URL:-http://host.docker.internal:1234/v1}
-      ORCH_MODEL_LEAD: ${ORCH_MODEL_LEAD:?set ORCH_MODEL_LEAD in .env, e.g. qwen/qwen4-35b-a3b}
+      # Left empty on purpose when .env is absent: compose must parse without one,
+      # and the application raises a clear ConfigError if a real provider has no model.
+      ORCH_MODEL_LEAD: ${ORCH_MODEL_LEAD:-}
       ORCH_MODEL_WORKER: ${ORCH_MODEL_WORKER:-}
       ORCH_API_KEY: ${ORCH_API_KEY:-}
       ORCH_LLM_TEMPERATURE: ${ORCH_LLM_TEMPERATURE:-0}

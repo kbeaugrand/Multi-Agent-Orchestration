@@ -8,6 +8,7 @@ import os
 import socket
 import sys
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .config import Config, ConfigError
@@ -135,7 +136,7 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
     catalog = open_catalog(config.workspace)
     try:
         chain = catalog.verify()
-        payload = {
+        payload: dict[str, Any] = {
             "counts": catalog.counts(),
             "chain": chain.as_dict(),
             "sessions": catalog.sessions(),
@@ -151,8 +152,11 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
         return 0 if chain.intact else 1
 
-    counts = payload["counts"]
-    print(f"sessions {counts['sessions']}  agents {counts['agents']}  skills {counts['skills']}  exchanges {counts['exchanges']}")
+    counts: dict[str, int] = dict(payload["counts"])
+    print(
+        f"sessions {counts['sessions']}  agents {counts['agents']}  "
+        f"skills {counts['skills']}  exchanges {counts['exchanges']}"
+    )
     print(f"chain {'intact' if chain.intact else 'BROKEN'} ({chain.rows} rows, head {chain.head[:16]})")
     for session in payload["sessions"]:
         print(
@@ -228,7 +232,14 @@ def _cmd_netcheck(args: argparse.Namespace) -> int:
         ("8.8.8.8:53", "8.8.8.8", 53),
     ):
         reachable = _probe(host, port)
-        ok = _check(f"no egress to {label}", not reachable, "connection refused" if not reachable else "connection succeeded") and ok
+        ok = (
+            _check(
+                f"no egress to {label}",
+                not reachable,
+                "connection refused" if not reachable else "connection succeeded",
+            )
+            and ok
+        )
 
     in_container = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
     if not in_container:

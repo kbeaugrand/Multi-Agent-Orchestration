@@ -44,9 +44,7 @@ class OpenAICompatibleProvider(Provider):
         if not host:
             raise ProviderError(f"ORCH_BASE_URL has no host: {base_url!r}")
         if allowed_hosts and host not in {h.lower() for h in allowed_hosts}:
-            raise ProviderError(
-                f"refusing to call {host!r}: not in ORCH_ALLOWED_HOSTS ({', '.join(allowed_hosts)})"
-            )
+            raise ProviderError(f"refusing to call {host!r}: not in ORCH_ALLOWED_HOSTS ({', '.join(allowed_hosts)})")
         self.host = host
         self.api_key = api_key
         self.model_lead = model_lead
@@ -89,11 +87,11 @@ class OpenAICompatibleProvider(Provider):
 
         last_error: Exception | None = None
         for attempt in range(self.retries + 1):
-            request = urllib.request.Request(
+            request = urllib.request.Request(  # noqa: S310
                 f"{self.base_url}/chat/completions", data=body, headers=headers, method="POST"
             )
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:  # noqa: S310
                     data = json.loads(response.read().decode("utf-8"))
                 usage = data.get("usage") or {}
                 return Completion(
