@@ -13,6 +13,17 @@ Messages are one JSON object per line, in both directions:
 One client at a time: a second attach is refused with a reason rather than silently
 sharing the stream, because two people answering the same question is worse than one
 being told to wait.
+
+Two transports, because Windows has no Unix domain socket that survives a Docker bind
+mount and no peer credentials at all:
+
+- ``unix``: a socket file, mode 0600, and the peer's uid is checked against ours
+  (``SO_PEERCRED`` on Linux, ``getpeereid`` on macOS). This is the default on POSIX.
+- ``tcp``: a loopback port, and a random token in ``console.token`` (mode 0600) that
+  the client must present in its first line. Used when a Unix socket is unavailable,
+  which is the Windows case. The token is weaker than a kernel-verified peer uid - it
+  is a secret in a file only the user can read - and ``docs/security-model.md`` says so
+  in those words.
 """
 
 from __future__ import annotations
@@ -20,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import secrets
 import socket
 import struct
 import threading
@@ -29,6 +41,8 @@ from pathlib import Path
 from typing import Any
 
 MODE = 0o600
+TOKEN_BYTES = 32
+HELLO = "hello"
 PERSON_TYPES = {"message", "answer", "approve", "deny"}
 ORCHESTRATOR_TYPES = {"say", "ask", "progress", "validate", "done"}
 
@@ -138,6 +152,38 @@ class Responder:
             return None
 
 
+def has_unix_sockets() -> bool:
+    """Whether this platform can create a Unix domain socket at all."""
+    return hasattr(socket, "AF_UNIX")
+
+
+def token_path(socket_path: Path) -> Path:
+    """The token sits next to the socket, with the same 0600 rule."""
+    return Path(socket_path).with_name("console.token")
+
+
+def new_token() -> str:
+    return secrets.token_hex(TOKEN_BYTES)
+
+
+def write_private(path: Path, value: str) -> None:
+    """Write a secret, and make it unreadable to anyone else before it has content."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, MODE)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(value)
+
+
+def read_token(socket_path: Path) -> str | None:
+    path = token_path(socket_path)
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
 class ConsoleServer:
     """Own the socket, accept one person, hand each message to a handler."""
 
@@ -147,8 +193,12 @@ class ConsoleServer:
         handler: Callable[[dict[str, Any], Session], None],
         *,
         expect_uid: int | None = None,
+        transport: str | None = None,
     ) -> None:
         self.path = Path(path)
+        #: "unix" when the platform has it, "tcp" otherwise. Decided at open time.
+        self.transport = transport or ("unix" if has_unix_sockets() else "tcp")
+        self.token: str | None = None
         self.handler = handler
         self.expect_uid = os.getuid() if expect_uid is None else expect_uid
         self._socket: socket.socket | None = None
@@ -161,6 +211,22 @@ class ConsoleServer:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists():
             self.path.unlink()
+        if self.transport == "tcp":
+            # Windows: no Unix socket that survives a bind mount, and no peer uid. The
+            # port is ephemeral and loopback-only; the token is the credential.
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            self._socket = server
+            self.token = new_token()
+            write_private(token_path(self.path), self.token)
+            # The socket file is the address book entry: what to connect to, and how.
+            write_private(
+                self.path,
+                f"tcp 127.0.0.1 {server.getsockname()[1]}",
+            )
+            return self
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.bind(str(self.path))
         os.chmod(self.path, MODE)
@@ -176,8 +242,9 @@ class ConsoleServer:
         if self._socket is not None:
             self._socket.close()
             self._socket = None
-        if self.path.exists():
-            self.path.unlink()
+        for path in (self.path, token_path(self.path)):
+            if path.exists():
+                path.unlink()
 
     def serve_forever(self) -> None:  # pragma: no cover - the loop is exercised in tests
         while self._socket is not None:
@@ -203,7 +270,9 @@ class ConsoleServer:
             connection, _ = self._socket.accept()
         except (TimeoutError, OSError):
             return False
-        uid = peer_uid(connection)
+        # Peer credentials only mean something on a Unix socket; on TCP the kernel
+        # answers about the local process, which would compare us with ourselves.
+        uid = peer_uid(connection) if self.transport == "unix" else None
         if uid is not None and self.expect_uid is not None and uid != self.expect_uid:
             connection.sendall(encode({"type": "say", "text": "this console is not for your uid"}))
             connection.close()
@@ -222,9 +291,25 @@ class ConsoleServer:
         threading.Thread(target=self._read, args=(connection, session), daemon=True).start()
         return True
 
+    def _token_is_valid(self, line: bytes) -> bool:
+        """The first line over TCP must carry the token from the 0600 file."""
+        try:
+            message = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        return message.get("type") == HELLO and message.get("token") == self.token
+
     def _read(self, connection: socket.socket, session: Session) -> None:
         try:
+            first = True
             for line in _lines(connection):
+                if first and self.transport == "tcp":
+                    first = False
+                    if not self._token_is_valid(line):
+                        session.say("this console needs its token")
+                        return
+                    continue
+                first = False
                 try:
                     self.handler(decode(line, PERSON_TYPES), session)
                 except ConsoleLinkError as exc:
@@ -317,6 +402,21 @@ def probe(path: Path, timeout: float = 0.5) -> bool:
     """
     if not path.exists():
         return False
+    try:
+        address = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        address = ""
+    if address.startswith("tcp "):
+        _, host, port = address.split()
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client.settimeout(timeout)
+        try:
+            client.connect((host, int(port)))
+            return True
+        except (OSError, ValueError):
+            return False
+        finally:
+            client.close()
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(timeout)
     try:
@@ -359,6 +459,20 @@ class ConsoleClient:
     def connect(self) -> ConsoleClient:
         if not self.path.exists():
             raise ConsoleLinkError(f"no orchestrator listening on {self.path}")
+        address = self.path.read_text(encoding="utf-8").strip() if self._is_tcp() else ""
+        if address.startswith("tcp "):
+            _, host, port = address.split()
+            token = read_token(self.path)
+            if token is None:
+                raise ConsoleLinkError(f"no token next to {self.path}")
+            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                client.connect((host, int(port)))
+            except OSError as exc:
+                raise ConsoleLinkError(f"cannot attach: {exc}") from exc
+            self._socket = client
+            self.send_hello(token)
+            return self
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             client.connect(str(self.path))
@@ -366,6 +480,19 @@ class ConsoleClient:
             raise ConsoleLinkError(f"cannot attach: {exc}") from exc
         self._socket = client
         return self
+
+    def _is_tcp(self) -> bool:
+        """A TCP run writes its address into the socket path; a Unix one cannot."""
+        try:
+            return self.path.read_text(encoding="utf-8").startswith("tcp ")
+        except (OSError, UnicodeDecodeError):
+            return False
+
+    def send_hello(self, token: str) -> None:
+        """First line on a TCP console: the token from the 0600 file."""
+        if self._socket is None:
+            raise ConsoleLinkError("not attached")
+        self._socket.sendall(encode({"type": HELLO, "token": token}))
 
     def close(self) -> None:
         if self._socket is not None:

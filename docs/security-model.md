@@ -77,6 +77,25 @@ did not grant raises `ToolDenied` before the tool runs; naming a tool that does 
 exist in the closed list is rejected at contract validation, before the process
 starts. There is no shell tool in the list at all.
 
+## The console link, and what replaces the peer check on Windows
+
+The person's console is a Unix socket in the run directory, mode 0600, and the server
+compares the peer's uid with its own (`SO_PEERCRED` on Linux, `getpeereid` on macOS).
+Windows has neither: no peer credentials, and a Unix socket inside a Docker bind mount
+is not reliable. So the console falls back to a second transport there:
+
+- a loopback TCP port, bound to `127.0.0.1` with an ephemeral number;
+- a 32-byte random token in `console.token`, next to the socket path, mode 0600;
+- the client must present the token in its first line, or the server refuses it.
+
+Said without softening: **a token in a user-only file is weaker than a kernel-verified
+peer uid.** Any process running as the user can read the file; the peer check cannot be
+spoofed at all. The transport is chosen by the platform (`unix` where Unix sockets
+exist, `tcp` otherwise) and can be forced with `transport=` for tests. Both paths are
+exercised on Linux in `tests/test_console_transport.py`, and a `windows transport` CI
+job runs them on Windows, so the fallback is proven where it is used rather than
+assumed.
+
 ## Serving the console, and the one published port
 
 `make docker-up` starts a `console` service that serves `./workspace` read-only on
