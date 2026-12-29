@@ -103,15 +103,13 @@ class Config:
         return self.provider == "mock"
 
     @classmethod
-    def from_env(cls) -> "Config":
+    def from_env(cls) -> Config:
         workspace = Path(_str("ORCH_WORKSPACE", "/workspace")).resolve()
         inputs = Path(_str("ORCH_INPUTS", "/data")).resolve()
 
         provider = _str("ORCH_PROVIDER", "mock").strip().lower()
         if provider not in {"mock", *OPENAI_COMPATIBLE}:
-            raise ConfigError(
-                f"ORCH_PROVIDER must be one of mock, openai, lmstudio; got {provider!r}"
-            )
+            raise ConfigError(f"ORCH_PROVIDER must be one of mock, openai, lmstudio; got {provider!r}")
 
         base_url = _str("ORCH_BASE_URL", DEFAULT_BASE_URL.get(provider, "")).strip()
         api_key = _str("ORCH_API_KEY", "").strip()
@@ -147,9 +145,7 @@ class Config:
         if not run_id:
             run_id = "run-" + uuid.uuid4().hex[:12]
         if not _RUN_ID_RE.match(run_id):
-            raise ConfigError(
-                "ORCH_RUN_ID must match ^[a-z0-9][a-z0-9-]{5,40}$ (lowercase, digits, dashes)"
-            )
+            raise ConfigError("ORCH_RUN_ID must match ^[a-z0-9][a-z0-9-]{5,40}$ (lowercase, digits, dashes)")
 
         return cls(
             workspace=workspace,

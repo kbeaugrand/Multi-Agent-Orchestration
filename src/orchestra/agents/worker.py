@@ -12,10 +12,10 @@ import json
 import sys
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from ..artifacts import ArtifactStore
 from ..config import Config
 from ..contracts import KNOWN_TOOLS, TaskContract
 from ..demo import audit
@@ -140,7 +140,9 @@ def _merge(findings: list[dict[str, Any]], classified: list[dict[str, Any]]) -> 
     return merged
 
 
-def run_audit_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbox, *, inject_fault: bool) -> tuple[str, dict[str, Any]]:
+def run_audit_unit(
+    contract: TaskContract, toolbox: Toolbox, sandbox: Sandbox, *, inject_fault: bool
+) -> tuple[str, dict[str, Any]]:
     # The scripted fault only happens on a first attempt: it exists to show the
     # verifier catching it, not to make the demo fail forever.
     first_attempt = "previous_verdict" not in contract.payload
@@ -163,10 +165,7 @@ def run_audit_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbox, *
     payload = {
         "module": module,
         "findings": findings,
-        "counts": {
-            severity: sum(1 for f in findings if f["severity"] == severity)
-            for severity in audit.SEVERITIES
-        },
+        "counts": {severity: sum(1 for f in findings if f["severity"] == severity) for severity in audit.SEVERITIES},
         "producer": contract.id,
         "injected_fault": injected,
     }
@@ -176,7 +175,7 @@ def run_audit_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbox, *
         [
             f"module: {module}",
             f"findings: {len(findings)}",
-            f"blocking: {payload['counts']['blocking']}, major: {payload['counts']['major']}, minor: {payload['counts']['minor']}",
+            f"blocking: {payload['counts']['blocking']}, major: {payload['counts']['major']}, minor: {payload['counts']['minor']}",  # noqa: E501
             f"injected fault: {findings_note}",
             f"deliverable: {contract.deliverable}",
         ]
@@ -194,7 +193,7 @@ def run_synthesis_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbo
         payload = json.loads(toolbox.call("workspace.read", relative=path))
         collected[module] = payload
 
-    totals = {severity: 0 for severity in audit.SEVERITIES}
+    totals = dict.fromkeys(audit.SEVERITIES, 0)
     rows: list[tuple[str, int, str, str]] = []
     for module, payload in collected.items():
         for finding in payload.get("findings", []):
@@ -260,9 +259,7 @@ def load_skill_scan(sandbox: Sandbox, skill_path: str) -> Callable[[str, str], l
         spec.loader.exec_module(module)
     finally:
         _sys.dont_write_bytecode = previous
-    return lambda source, filename: [
-        finding.as_dict() for finding in module.scan_source(source, filename=filename)
-    ]
+    return lambda source, filename: [finding.as_dict() for finding in module.scan_source(source, filename=filename)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -289,9 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     result: dict[str, Any] = {"contract": contract.id, "status": "ok"}
     try:
         if contract.kind == "audit":
-            summary, payload = run_audit_unit(
-                contract, toolbox, sandbox, inject_fault=config.inject_fault
-            )
+            summary, payload = run_audit_unit(contract, toolbox, sandbox, inject_fault=config.inject_fault)
         elif contract.kind == "synthesis":
             summary, payload = run_synthesis_unit(contract, toolbox, sandbox)
         else:

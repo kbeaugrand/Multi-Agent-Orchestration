@@ -64,7 +64,5 @@ def extract_json(text: str) -> Any:
                     try:
                         return json.loads(fragment)
                     except json.JSONDecodeError as exc:
-                        raise JSONExtractionError(
-                            f"found a JSON-looking block but it is invalid: {exc}"
-                        ) from exc
+                        raise JSONExtractionError(f"found a JSON-looking block but it is invalid: {exc}") from exc
     raise JSONExtractionError("no JSON object or array found in the completion")

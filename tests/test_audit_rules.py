@@ -2,7 +2,7 @@ import unittest
 
 from orchestra.demo.audit import RULES, scan_source, verify_findings
 
-SNIPPET = '''\
+SNIPPET = """\
 import subprocess
 
 
@@ -16,7 +16,7 @@ def f(path, cache={}):
 
 def g(x):
     print(x)
-'''
+"""
 
 
 class AuditRuleTests(unittest.TestCase):

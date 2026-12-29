@@ -24,7 +24,7 @@ from ..config import Config
 from ..contracts import ContractError, TaskContract, parse_plan, validate_plan
 from ..observability import EventLog, render_report
 from ..providers import build_provider
-from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, REVISE, Registry, summarise
+from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
 from ..sandbox import Sandbox
 from ..skills.store import SkillStore
 from . import definitions, skill_writer
@@ -187,10 +187,10 @@ class Lead:
     # -- session bookkeeping ------------------------------------------------
     def _open_session(self) -> None:
         """Open the session in the catalog and register the agent definitions."""
-        if (self.config.workspace / self.run_dir / "registry.sqlite").exists():
+        if self.catalog.session(self.config.run_id) is not None:
             raise RuntimeError(
-                f"run id {self.config.run_id!r} was already used: set a new ORCH_RUN_ID "
-                "or remove workspace/runs/<run-id>"
+                f"run id {self.config.run_id!r} was already used in the catalog: "
+                "set a new ORCH_RUN_ID"
             )
         self.catalog.append(
             session_id=self.config.run_id,
@@ -343,7 +343,9 @@ class Lead:
                 if payload is None or payload.get("status") != "ok":
                     continue
                 verdict_payload = verdict_results.get(task.id, {})
-                self.budget.charge_tokens(int(verdict_payload.get("tokens_in", 0)), int(verdict_payload.get("tokens_out", 0)))
+                self.budget.charge_tokens(
+                    int(verdict_payload.get("tokens_in", 0)), int(verdict_payload.get("tokens_out", 0))
+                )
                 self.budget.usage.units_verified += 1
                 self._record_exchanges([verdict_payload["exchange"]] if verdict_payload.get("exchange") else [])
                 verdict = verdict_payload.get("verdict", "REVISE")
@@ -412,7 +414,7 @@ class Lead:
                 for defect in verdict["report"].get("defects", [])
                 if defect.get("detail")
             ]
-            modules = [c.payload.get("module") for c in plan if c.kind == "audit" and c.payload.get("module")]
+            modules = [str(c.payload["module"]) for c in plan if c.kind == "audit" and c.payload.get("module")]
             try:
                 skill = skill_writer.generate(
                     sandbox=self.sandbox,
@@ -455,7 +457,12 @@ class Lead:
                 skill = {"name": "repository-static-audit", "gate": "error", "reason": f"{type(exc).__name__}: {exc}"}
                 self.log.emit("error", "skill generation failed", error=str(exc))
 
-        metrics = {**metrics, "tokens": self.budget.usage.tokens, "tokens_in": self.budget.usage.tokens_in, "tokens_out": self.budget.usage.tokens_out}
+        metrics = {
+            **metrics,
+            "tokens": self.budget.usage.tokens,
+            "tokens_in": self.budget.usage.tokens_in,
+            "tokens_out": self.budget.usage.tokens_out,
+        }
         task_rows = [
             {
                 "id": t.id,

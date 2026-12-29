@@ -10,7 +10,7 @@
 # The filesystem isolation is identical in both, and is what the request asked
 # for: read-only root, one writable volume, read-only inputs, no capabilities,
 # non-root, capped.
-name: multi-agent-orchestration-demo
+name: multi-agent-orchestration
 
 x-orchestra: &orchestra
   build:

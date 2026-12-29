@@ -14,11 +14,23 @@ from .base import Completion, Provider, ProviderError
 
 #: One-line rationale templates keyed by audit rule id.
 _RATIONALE: dict[str, tuple[str, str]] = {
-    "R001": ("A bare except swallows every exception, including KeyboardInterrupt.", "Catch the specific exception types you can handle."),
-    "R002": ("A mutable default argument is shared across calls.", "Use None as the default and build the container inside the function."),
-    "R003": ("eval/exec runs arbitrary code from data.", "Replace with an explicit parser or a mapping of allowed operations."),
+    "R001": (
+        "A bare except swallows every exception, including KeyboardInterrupt.",
+        "Catch the specific exception types you can handle.",
+    ),
+    "R002": (
+        "A mutable default argument is shared across calls.",
+        "Use None as the default and build the container inside the function.",
+    ),
+    "R003": (
+        "eval/exec runs arbitrary code from data.",
+        "Replace with an explicit parser or a mapping of allowed operations.",
+    ),
     "R004": ("A library module prints to stdout.", "Return a value or use a logger instead of print."),
-    "R005": ("A credential-looking literal is hardcoded in the source.", "Read the value from the environment or a secret store."),
+    "R005": (
+        "A credential-looking literal is hardcoded in the source.",
+        "Read the value from the environment or a secret store.",
+    ),
     "R006": ("subprocess is called with shell=True.", "Pass an argument list and keep shell=False."),
 }
 
@@ -62,8 +74,8 @@ class MockProvider(Provider):
     def _plan(self, metadata: dict[str, Any]) -> str:
         modules: list[str] = list(metadata.get("modules", []))
         run_prefix: str = metadata.get("run_prefix", "runs/run")
-        units = []
-        for index, module in enumerate(modules, start=1):
+        units: list[dict[str, Any]] = []
+        for module in modules:
             stem = module.replace(".py", "")
             units.append(
                 {
@@ -85,7 +97,7 @@ class MockProvider(Provider):
                     "payload": {"module": module},
                 }
             )
-        audit_ids = [unit["id"] for unit in units]
+        audit_ids = [str(unit["id"]) for unit in units]
         units.append(
             {
                 "id": "synthesis-report",
@@ -110,16 +122,16 @@ class MockProvider(Provider):
 
     def _classify(self, metadata: dict[str, Any]) -> str:
         findings = metadata.get("findings", [])
-        classified = []
+        classified: list[dict[str, Any]] = []
         for finding in findings:
             rule = finding.get("rule", "")
-            severity, fix = _RATIONALE.get(rule, ("Unclassified rule.", "Review manually."))
+            rationale, fix = _RATIONALE.get(rule, ("Unclassified rule.", "Review manually."))
             classified.append(
                 {
                     "rule": rule,
                     "line": finding.get("line"),
                     "severity": _severity(rule),
-                    "rationale": severity,
+                    "rationale": rationale,
                     "fix": fix,
                 }
             )
@@ -133,7 +145,11 @@ class MockProvider(Provider):
             {
                 "verdict": verdict,
                 "criteria": [
-                    {"criterion": criterion, "result": "pass" if passed else "fail", "evidence": "deterministic check output"}
+                    {
+                        "criterion": criterion,
+                        "result": "pass" if passed else "fail",
+                        "evidence": "deterministic check output",
+                    }
                     for criterion in criteria
                 ],
                 "defects": metadata.get("deterministic_defects", []),

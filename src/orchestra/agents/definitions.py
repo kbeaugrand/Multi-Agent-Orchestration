@@ -41,7 +41,7 @@ class AgentDefinition:
     def prompt_sha(self) -> str:
         return hashlib.sha256(self.prompt().encode("utf-8")).hexdigest()
 
-    def model(self, config: "Config") -> str:
+    def model(self, config: Config) -> str:
         return config.model_lead if self.model_slot == "lead" else config.model_worker
 
 
@@ -65,7 +65,7 @@ def load_prompt(role: str) -> str:
     raise KeyError(f"unknown agent role: {role}")
 
 
-def register(catalog: "Catalog", config: "Config", session_id: str) -> dict[str, dict]:
+def register(catalog: Catalog, config: Config, session_id: str) -> dict[str, dict]:
     """Register every definition, one append per new prompt version."""
     registered: dict[str, dict] = {}
     for definition in DEFINITIONS:

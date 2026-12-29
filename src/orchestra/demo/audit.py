@@ -10,8 +10,9 @@ import ast
 import json
 import re
 import sys
-from dataclasses import dataclass, asdict
-from typing import Any, Iterable
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
+from typing import Any
 
 RULES: dict[str, dict[str, str]] = {
     "R001": {
@@ -86,9 +87,7 @@ def scan_source(source: str, *, filename: str = "<memory>") -> list[Finding]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defaults = list(node.args.defaults) + [d for d in node.args.kw_defaults if d is not None]
             for default in defaults:
-                if isinstance(default, (ast.List, ast.Dict, ast.Set)):
-                    hits.append(("R002", default.lineno))
-                elif (
+                if isinstance(default, (ast.List, ast.Dict, ast.Set)) or (
                     isinstance(default, ast.Call)
                     and isinstance(default.func, ast.Name)
                     and default.func.id in {"list", "dict", "set"}
@@ -120,10 +119,7 @@ def scan_source(source: str, *, filename: str = "<memory>") -> list[Finding]:
                             hits.append(("R006", node.lineno))
 
     unique = sorted(set(hits), key=lambda item: (item[1], item[0]))
-    return [
-        Finding(rule=rule, line=line, severity=_severity(rule), evidence=evidence(line))
-        for rule, line in unique
-    ]
+    return [Finding(rule=rule, line=line, severity=_severity(rule), evidence=evidence(line)) for rule, line in unique]
 
 
 def verify_findings(source: str, payload: Any, *, filename: str = "<memory>") -> dict[str, Any]:
@@ -145,7 +141,7 @@ def verify_findings(source: str, payload: Any, *, filename: str = "<memory>") ->
                 {
                     "severity": "blocking",
                     "detail": "deliverable has no 'findings' array",
-                    "fix": "write {\"findings\": [...]}",
+                    "fix": 'write {"findings": [...]}',
                 }
             ],
         }
@@ -174,9 +170,7 @@ def verify_findings(source: str, payload: Any, *, filename: str = "<memory>") ->
         seen.add((rule, line))
         expected_line = lines[line - 1].strip()
         if str(finding.get("evidence", "")).strip() != expected_line:
-            bad_evidence.append(
-                {"rule": rule, "line": line, "expected": expected_line, "got": finding.get("evidence")}
-            )
+            bad_evidence.append({"rule": rule, "line": line, "expected": expected_line, "got": finding.get("evidence")})
 
     missing = sorted(expected_pairs - seen)
     extra = sorted(seen - expected_pairs)
@@ -263,7 +257,7 @@ def verify_report(report_markdown: str, findings_by_module: dict[str, Any]) -> d
 def scan_files(paths: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
     result: dict[str, list[dict[str, Any]]] = {}
     for path in paths:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             source = handle.read()
         result[path] = [finding.as_dict() for finding in scan_source(source, filename=path)]
     return result

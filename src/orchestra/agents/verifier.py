@@ -56,7 +56,15 @@ def deterministic_check(contract: TaskContract, deliverable_text: str, sandbox: 
                 findings_by_module[module] = {"findings": []}
         return audit.verify_report(deliverable_text, findings_by_module)
 
-    return {"passed": True, "total": 0, "passed_count": 0, "missing": [], "extra": [], "bad_evidence": [], "defects": []}
+    return {
+        "passed": True,
+        "total": 0,
+        "passed_count": 0,
+        "missing": [],
+        "extra": [],
+        "bad_evidence": [],
+        "defects": [],
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -118,7 +126,13 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(judgement, dict):
             raise JSONExtractionError("verdict is not a JSON object")
     except JSONExtractionError:
-        judgement = {"verdict": "REVISE", "criteria": [], "defects": [{"severity": "major", "detail": "verifier returned invalid JSON", "fix": "re-run the verifier"}]}
+        judgement = {
+            "verdict": "REVISE",
+            "criteria": [],
+            "defects": [
+                {"severity": "major", "detail": "verifier returned invalid JSON", "fix": "re-run the verifier"}
+            ],
+        }
 
     # A deliverable is accepted only if the deterministic checks and the reviewer agree.
     accepted = bool(deterministic["passed"]) and judgement.get("verdict") == "ACCEPT"
@@ -126,9 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         {
             "verdict": "ACCEPT" if accepted else "REVISE",
             "criteria": judgement.get("criteria", []),
-            "defects": deterministic["defects"] + [
-                defect for defect in judgement.get("defects", []) if defect not in deterministic["defects"]
-            ],
+            "defects": deterministic["defects"]
+            + [defect for defect in judgement.get("defects", []) if defect not in deterministic["defects"]],
             "deterministic": deterministic,
             "tokens_in": completion.tokens_in,
             "tokens_out": completion.tokens_out,
