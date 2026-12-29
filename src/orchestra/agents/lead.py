@@ -187,6 +187,11 @@ class Lead:
     # -- session bookkeeping ------------------------------------------------
     def _open_session(self) -> None:
         """Open the session in the catalog and register the agent definitions."""
+        if (self.config.workspace / self.run_dir / "registry.sqlite").exists():
+            raise RuntimeError(
+                f"run id {self.config.run_id!r} was already used: set a new ORCH_RUN_ID "
+                "or remove workspace/runs/<run-id>"
+            )
         self.catalog.append(
             session_id=self.config.run_id,
             actor="orchestrator",
