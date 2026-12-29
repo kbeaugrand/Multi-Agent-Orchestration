@@ -196,6 +196,10 @@ class Catalog:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        # The anchor records how far the chain got, outside SQLite. Without it a
+        # deleted or replaced catalog looks exactly like a fresh one, and verify()
+        # would call an empty database intact - the worst possible answer.
+        self.anchor_path = self.path.parent / "catalog.anchor.json"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
         self._conn.row_factory = sqlite3.Row
@@ -265,6 +269,8 @@ class Catalog:
             seq = int(cursor.lastrowid or 0)
             self._apply(session_id, actor, kind, payload, row)
             self._conn.execute("COMMIT")
+            total = self._conn.execute("SELECT COUNT(*) AS n FROM exchanges").fetchone()["n"]
+            self._write_anchor(int(total), row_hash)
         except Exception:
             self._conn.execute("ROLLBACK")
             raise
@@ -373,6 +379,22 @@ class Catalog:
             raise
 
     # -- verification -------------------------------------------------------
+    def _write_anchor(self, rows: int, head: str) -> None:
+        self.anchor_path.write_text(
+            json.dumps({"rows": rows, "head": head}, sort_keys=True), encoding="utf-8"
+        )
+
+    def _read_anchor(self) -> dict[str, Any] | None:
+        if not self.anchor_path.is_file():
+            return None
+        try:
+            payload = json.loads(self.anchor_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"rows": -1, "head": "unreadable"}
+        if not isinstance(payload, dict):
+            return {"rows": -1, "head": "unreadable"}
+        return payload
+
     def verify(self) -> ChainStatus:
         """Recompute the chain and report the first row that does not match."""
         prev = GENESIS
@@ -399,6 +421,24 @@ class Catalog:
             if raw["hash"] != expected:
                 return ChainStatus(count, raw["hash"], False, int(raw["seq"]), "row content does not match its hash")
             prev = raw["hash"]
+        anchor = self._read_anchor()
+        if anchor is not None:
+            anchored = int(anchor.get("rows", -1))
+            if anchored < 0:
+                return ChainStatus(count, prev, False, None, "the anchor file is unreadable")
+            if count < anchored:
+                return ChainStatus(
+                    count,
+                    prev,
+                    False,
+                    None,
+                    f"the catalog holds {count} rows but the anchor recorded {anchored}:"
+                    " rows were removed, or the file was replaced",
+                )
+            if count == anchored and prev != anchor.get("head"):
+                return ChainStatus(
+                    count, prev, False, None, "the chain head does not match the anchor: the catalog was rewritten"
+                )
         return ChainStatus(count, prev, True)
 
     def head(self) -> str:
