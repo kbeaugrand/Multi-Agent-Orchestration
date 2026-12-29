@@ -1,12 +1,23 @@
 SHELL := /bin/sh
-PYTHON ?= python3
-export PYTHONPATH := src
 
 RUN_ID ?= run-local
 WORKSPACE ?= $(CURDIR)/workspace
 INPUTS ?= $(CURDIR)/data
 
+# On Windows make runs recipes through cmd.exe, which has no `VAR=value` prefix and
+# usually no `python3`: the same reason DOCKER_ENV below is guarded. `set "VAR=value"`
+# is the cmd form, and the trailing `&&` chains it with the command that follows.
+ifeq ($(OS),Windows_NT)
+PYTHON ?= python
+ENV := set "ORCH_WORKSPACE=$(WORKSPACE)" && set "ORCH_INPUTS=$(INPUTS)" && set "ORCH_PROVIDER=mock" &&
+RUN_ENV := set "ORCH_RUN_ID=$(RUN_ID)" &&
+else
+PYTHON ?= python3
 ENV := ORCH_WORKSPACE=$(WORKSPACE) ORCH_INPUTS=$(INPUTS) ORCH_PROVIDER=mock
+RUN_ENV := ORCH_RUN_ID=$(RUN_ID)
+endif
+
+export PYTHONPATH := src
 
 .PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-demo docker-check docker-llm docker-netcheck docker-export
 
@@ -27,7 +38,7 @@ help:
 	@echo "make clean         remove run artifacts and caches"
 
 demo:
-	$(ENV) ORCH_RUN_ID=$(RUN_ID) $(PYTHON) -m orchestra run
+	$(ENV) $(RUN_ENV) $(PYTHON) -m orchestra run
 
 test:
 	$(PYTHON) -m unittest discover -s tests -t . -v
