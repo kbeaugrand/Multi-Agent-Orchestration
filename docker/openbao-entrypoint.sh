@@ -72,6 +72,10 @@ fi
 # The application's own token, registered with the policy, idempotently: a restart finds it
 # and nothing changes. The value is the one already in .env, so nothing is printed.
 if [ -n "${ORCH_VAULT_TOKEN:-}" ]; then
+    # A fresh store has no key-value engine: dev mode mounts `secret/` for you, a real one does
+    # not, and without it every write lands on a path that does not exist. Idempotent, so a
+    # restart finds it and nothing changes.
+    BAO_TOKEN="$root_token" bao secrets enable -path=secret kv-v2 > /dev/null 2>&1 || true
     BAO_TOKEN="$root_token" bao policy write orchestra "$POLICY" > /dev/null
     BAO_TOKEN="$root_token" bao token create \
         -id="$ORCH_VAULT_TOKEN" -policy=orchestra -ttl=0 -display-name=orchestra \
