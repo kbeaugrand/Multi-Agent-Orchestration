@@ -111,13 +111,21 @@ jobs:
           python3 - <<'PY'
           import glob
           import json
+          import shutil
           import sqlite3
+          import tempfile
           from pathlib import Path
 
+          # A copy, not the original: the container leaves a WAL behind, and opening it
+          # read-only next to a WAL sqlite cannot recover fails with "attempt to write a
+          # readonly database". Copying the database and its sidecars is honest and simple.
+          workdir = Path(tempfile.mkdtemp())
+          for source in glob.glob("workspace/runs/*/registry.sqlite*"):
+              shutil.copy2(source, workdir / Path(source).name)
+
           rows = []
-          for path in glob.glob("workspace/runs/*/registry.sqlite"):
-              # sqlite needs an absolute path in a URI, or it opens nothing.
-              db = sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True)
+          for path in glob.glob(str(workdir / "*.sqlite")):
+              db = sqlite3.connect(path)
               rows += [json.loads(row[0]) for row in db.execute(
                   "SELECT payload FROM events WHERE kind='web_step'")]
           refused = [row for row in rows if not row["allowed"]]
