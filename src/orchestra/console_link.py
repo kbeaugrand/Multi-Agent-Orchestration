@@ -514,7 +514,7 @@ def probe(path: Path, timeout: float = 0.5) -> bool:
         client.close()
 
 
-def discover(workspace: Path) -> list[Discovered]:
+def discover(workspace: Path, *, probe_liveness: bool = True) -> list[Discovered]:
     """Every ``runs/<id>/console.sock`` under the workspace, newest first.
 
     Newest first is the order a person expects - the session they just started - and
@@ -529,7 +529,10 @@ def discover(workspace: Path) -> list[Discovered]:
             modified = path.stat().st_mtime
         except OSError:
             continue
-        found.append(Discovered(path.parent.name, path, modified, probe(path)))
+        # `probe` connects, and the console has one seat: a discovery pass that takes it
+        # is how the session ended up refusing its own client. Callers that go on to
+        # attach pass `probe_liveness=False` and let the real connection decide.
+        found.append(Discovered(path.parent.name, path, modified, probe(path) if probe_liveness else False))
     found.sort(key=lambda item: item.modified, reverse=True)
     return found
 
@@ -563,6 +566,7 @@ class ConsoleClient:
         try:
             client.connect(str(self.path))
         except OSError as exc:
+            client.close()  # a failed attach must not leave the socket open
             raise ConsoleLinkError(f"cannot attach: {exc}") from exc
         self._socket = client
         return self

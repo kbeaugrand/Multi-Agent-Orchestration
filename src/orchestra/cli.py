@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -655,7 +656,6 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
     import subprocess
     import threading
 
-    from .console_link import ConsoleClient, ConsoleLinkError, probe
 
     config = Config.from_env()
     session = session or str(getattr(args, "session", "") or "").strip() or f"chat-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -684,30 +684,29 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
     threading.Thread(target=drain, daemon=True).start()
     try:
         deadline = time.time() + args.wait
-        attached = False
-        while time.time() < deadline:
-            if probe(socket_path):
-                attached = True
-                break
+        status, client, first = _attach_console(socket_path, deadline, running=lambda: child.poll() is None)
+        if status == ATTACH_EXITED:
             code = child.poll()
-            if code is not None:
-                print(f"session: the run exited ({code}) before its console appeared", file=sys.stderr)
-                for line in list(tail)[-10:]:
-                    print(f"  {line}", file=sys.stderr)
-                return 1
-            time.sleep(0.2)
-        if not attached:
+            print(f"session: the run exited ({code}) before its console appeared", file=sys.stderr)
+            for line in list(tail)[-10:]:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        if status == ATTACH_TIMEOUT:
             print(f"session: no console after {args.wait}s", file=sys.stderr)
             for line in list(tail)[-10:]:
                 print(f"  {line}", file=sys.stderr)
             return 1
-        try:
-            client = ConsoleClient(socket_path).connect()
-        except ConsoleLinkError as exc:
-            print(f"session: {exc}", file=sys.stderr)
+        if status == ATTACH_CLOSED:
+            print("session: the console closed before anyone attached", file=sys.stderr)
             return 1
+        if status == ATTACH_BUSY:
+            print(
+                "session: the console already has someone attached, so this run is being stopped.",
+                file=sys.stderr,
+            )
+            return 2
         print(f"attached to {run_id}. Ctrl-D detaches and stops this run.", flush=True)
-        outcome = _talk(client, run_id)
+        outcome = _talk(client, run_id, first)
         if outcome != TALK_CLOSED:
             return 0
         # The console closed. This process owns the child, so it can say whether the run
@@ -742,10 +741,12 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     """
     import time as _time
 
-    from .console_link import ConsoleClient, ConsoleLinkError, discover
+    from .console_link import discover
 
     config = Config.from_env()
-    sessions = discover(config.workspace)
+    # No probe here: a probe takes the console's one seat, and the attach that follows
+    # would then be told "someone is already attached". The connection is the check.
+    sessions = discover(config.workspace, probe_liveness=False)
 
     if args.list:
         if not sessions:
@@ -754,14 +755,14 @@ def _cmd_chat(args: argparse.Namespace) -> int:
             return 0
         now = _time.time()
         for item in sessions:
-            state = "live " if item.live else "stale"
-            print(f"{item.run_id}\t{state}\t{int(now - item.modified)}s\t{item.path}")
+            print(f"{item.run_id}\tpresent\t{int(now - item.modified)}s\t{item.path}")
+        print("a socket that is present may still be stale: attaching is what decides")
         return 0
 
     if args.run:
         return _cmd_assistant(argparse.Namespace(run=args.run, socket=args.socket))
 
-    live = [item for item in sessions if item.live]
+    live = sessions
     if not live and args.start:
         return _start_and_attach(args)
     if not live:
@@ -777,16 +778,20 @@ def _cmd_chat(args: argparse.Namespace) -> int:
         print("  make docker-up   # then: orchestra chat --run <id>", file=sys.stderr)
         return 1
     for candidate in live:
-        try:
-            client = ConsoleClient(candidate.path).connect()
-        except ConsoleLinkError:
-            continue  # it answered a probe and stopped between the two calls
+        status, client, first = _attach_console(candidate.path, _time.time() + 2)
+        if status != ATTACHED:
+            continue  # stale file, busy console, or it stopped between two attempts
         print(f"attached to {candidate.run_id}. Ctrl-D to detach; the run keeps going.", flush=True)
-        outcome = _talk(client, candidate.run_id)
+        outcome = _talk(client, candidate.run_id, first)
         if outcome == TALK_CLOSED:
             print("the orchestrator closed the link: the run has ended.", file=sys.stderr)
         return 0
     print("no orchestrator is listening.", file=sys.stderr)
+    if sessions:
+        print("a console socket exists but nothing answered on it: the run may have ended.", file=sys.stderr)
+    print("start one with:", file=sys.stderr)
+    print("  orchestra chat --start", file=sys.stderr)
+    print("  ORCH_CONSOLE=1 python -m orchestra run", file=sys.stderr)
     return 1
 
 
@@ -851,6 +856,56 @@ def _start_profile(args: argparse.Namespace) -> list[str]:
     return []
 
 
+#: What the console says to a second connection while someone else holds the seat.
+BUSY = "someone is already attached"
+
+ATTACHED = "attached"
+ATTACH_BUSY = "busy"
+ATTACH_CLOSED = "closed"
+ATTACH_TIMEOUT = "timeout"
+ATTACH_EXITED = "exited"
+
+
+def _attach_console(
+    socket_path: Path,
+    deadline: float,
+    *,
+    running: Callable[[], bool] | None = None,
+    peek: float = 2.0,
+) -> tuple[str, Any, dict[str, Any] | None]:
+    """Attach for real, and keep the first connection the console accepts.
+
+    Readiness used to be `probe()`: it connects and closes, and the console has one seat.
+    The probe took it, the real client was told "someone is already attached", the lead
+    then saw no console and the run was killed for having nobody attached. So the wait
+    is now the connection itself, retried until the deadline, and the seat is only taken
+    by the person who is going to use it.
+    """
+    from .console_link import ConsoleClient, ConsoleLinkError
+
+    while time.time() < deadline:
+        if running is not None and not running():
+            return ATTACH_EXITED, None, None
+        try:
+            client = ConsoleClient(socket_path).connect()
+        except ConsoleLinkError:
+            time.sleep(0.2)
+            continue
+        try:
+            first = client.receive(timeout=peek)
+        except (TimeoutError, OSError):
+            # Silence is an attach: the lead says nothing until it has something to say.
+            return ATTACHED, client, None
+        if first is None:
+            client.close()
+            return ATTACH_CLOSED, None, None
+        if first.get("type") == "say" and BUSY in str(first.get("text", "")):
+            client.close()
+            return ATTACH_BUSY, None, None
+        return ATTACHED, client, first
+    return ATTACH_TIMEOUT, None, None
+
+
 #: The person typed Ctrl-D or Ctrl-C: the run is theirs to leave, not a failure.
 TALK_DETACHED = "detached"
 #: The orchestrator closed the link: the run finished, or it died. Only the caller that
@@ -858,11 +913,14 @@ TALK_DETACHED = "detached"
 TALK_CLOSED = "closed"
 
 
-def _talk(client: Any, run_id: str) -> str:
+def _talk(client: Any, run_id: str, first: dict[str, Any] | None = None) -> str:
     """The conversation loop, shared by `assistant` and `chat`."""
     from .console_link import render, reply_for
 
     pending: dict[str, Any] | None = None
+    if first is not None:
+        print(render(first), flush=True)
+        pending = first if first.get("type") in {"ask", "validate"} else None
     try:
         while True:
             if pending is None:
