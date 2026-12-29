@@ -143,8 +143,21 @@ class MemoryWiringTest(unittest.TestCase):
         policy = Path("docker/openbao-policy.hcl").read_text(encoding="utf-8")
         self.assertIn('path "secret/data/ORCH_*"', policy)
         self.assertIn('capabilities = ["read"]', policy)
+        # `vault ls` lists names under the mount: list on the directory, never a value.
+        self.assertIn('path "secret/metadata/"', policy)
         self.assertNotIn("sudo", policy)
         self.assertNotIn('"create"', policy)
+        self.assertNotIn('"update"', policy)
+        self.assertNotIn('"write"', policy)
+
+    def test_the_readme_seeds_with_the_root_token_and_says_so(self) -> None:
+        # The application token cannot write, by design. A README that seeds with it would
+        # send a person to a 403 with no explanation.
+        readme = Path("README.md").read_text(encoding="utf-8")
+        seeding = readme[readme.index("Then put the memory password"):]
+        seeding = seeding[: seeding.index("After that, `.env` holds")]
+        self.assertIn("-e ORCH_VAULT_TOKEN=<root token>", seeding)
+        self.assertIn("needs the root token", readme)
 
     def test_the_network_is_internal_and_the_database_has_no_host_port(self) -> None:
         self.assertIn("memory:\n    driver: bridge\n    internal: true", self.text)

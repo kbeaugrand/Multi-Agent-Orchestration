@@ -319,13 +319,19 @@ docker compose exec openbao bao operator unseal      # paste one key, repeat unt
 ```
 
 Then put the memory password in the vault once, so the orchestrator reads it by name instead
-of falling back to `.env`:
+of falling back to `.env`. **This step needs the root token**: the application's token is
+read-only on purpose, so writing a secret is an operator action, not something the stack can
+do to itself. Pass the root token for this one command only:
 
 ```sh
 printf '%s\n' "$ORCH_NEO4J_PASSWORD" | \
-  docker compose --profile demo run --rm -T orchestra vault put ORCH_NEO4J_PASSWORD
+  docker compose --profile demo run --rm -T -e ORCH_VAULT_TOKEN=<root token> orchestra vault put ORCH_NEO4J_PASSWORD
 docker compose --profile demo run --rm -T orchestra vault ls     # names only, never values
 ```
+
+After that, `.env` holds the read-only token and nothing else. If you ever set
+`ORCH_VAULT_TOKEN` to a token from the old dev-mode vault, it is void: that store lived in
+memory and no longer exists, so replace it with the token from `bao token create`.
 
 `vault put` reads the value from stdin and refuses it as an argument, because a value in
 argv is in your shell history and in `ps`. It prints the name it stored, never the value.
