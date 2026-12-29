@@ -85,6 +85,7 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
             unit_id=str(payload["unit_id"]),
             image=str(payload["image"]),
             argv=[str(part) for part in payload["argv"]],
+            unit_path=str(payload.get("unit_path", "")),
             timeout_s=int(payload.get("timeout_s", 30)),
             network=str(payload.get("network", "none")),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),

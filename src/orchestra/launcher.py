@@ -16,6 +16,7 @@ without a daemon.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets as _secrets
 import subprocess
@@ -63,6 +64,7 @@ class ContainerRequest:
     unit_id: str
     image: str
     argv: list[str]
+    unit_path: str = ""  # relative to the workspace; defaults to runs/exec/<unit_id>
     timeout_s: int = 30
     network: str = "none"
     secrets: tuple[str, ...] = ()
@@ -73,6 +75,10 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
     """Refuse anything that would give the container a way out."""
     if not UNIT.match(request.unit_id):
         raise LaunchRefused(f"invalid unit id: {request.unit_id!r}")
+    if request.unit_path:
+        candidate = Path(request.unit_path)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            raise LaunchRefused(f"invalid unit path: {request.unit_path!r}")
     if request.image not in IMAGE_ALLOWLIST:
         raise LaunchRefused(f"image not in the allowlist: {request.image!r}")
     if not request.argv:
@@ -92,13 +98,26 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
         raise LaunchRefused("the unit directory may not contain the store")
 
 
-def docker_args(request: ContainerRequest, *, workspace: Path, unit_dir: Path, name: str) -> list[str]:
+def docker_args(
+    request: ContainerRequest,
+    *,
+    workspace: Path,
+    unit_dir: Path,
+    name: str,
+    host_workspace: Path | None = None,
+) -> list[str]:
     """Build the ``docker run`` argv for a validated request.
 
     Everything that keeps the container small is set here and cannot be overridden
     by the caller: no privileged, no capabilities, no network unless declared, one
     bind mount, a read-only root, a pids limit, and ``--rm`` so nothing survives.
     """
+    # The daemon resolves bind sources on the host, not inside this container. When
+    # the launcher runs in a container with the workspace mounted, the host path of
+    # that same directory must be passed in, or the sibling gets an empty mount.
+    bind_source = unit_dir
+    if host_workspace is not None:
+        bind_source = Path(host_workspace) / unit_dir.relative_to(workspace)
     args = [
         "docker",
         "run",
@@ -122,13 +141,17 @@ def docker_args(request: ContainerRequest, *, workspace: Path, unit_dir: Path, n
         "/unit",
         "--tmpfs",
         TMPFS,  # noexec, nosuid, bounded: a scratch space, not a hiding place
+        # The image's own entrypoint would swallow the command, so the first argv
+        # element becomes the entrypoint and the rest its arguments.
+        "--entrypoint",
+        request.argv[0],
         "-v",
-        f"{unit_dir}:/unit:rw",
+        f"{bind_source}:/unit:rw",
     ]
     for key, value in sorted(request.env.items()):
         args += ["--env", f"{key}={value}"]
     args.append(request.image)
-    args += request.argv
+    args += request.argv[1:]
     return args
 
 
@@ -161,10 +184,18 @@ def execute(
         # vault. Refusing is better than silently dropping them and pretending.
         raise LaunchRefused("secret references are not wired into the launcher yet")
 
-    unit_dir = workspace / "runs" / "exec" / request.unit_id
+    relative = request.unit_path or f"runs/exec/{request.unit_id}"
+    unit_dir = workspace / relative
     unit_dir.mkdir(parents=True, exist_ok=True)
     name = f"orchestra-unit-{request.unit_id}-{_secrets.token_hex(4)}"
-    args = docker_args(request, workspace=workspace, unit_dir=unit_dir, name=name)
+    host_workspace = os.environ.get("ORCH_HOST_WORKSPACE", "").strip()
+    args = docker_args(
+        request,
+        workspace=workspace,
+        unit_dir=unit_dir,
+        name=name,
+        host_workspace=Path(host_workspace) if host_workspace else None,
+    )
     started = clock()
     timed_out = False
     try:

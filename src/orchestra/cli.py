@@ -151,7 +151,9 @@ def _cmd_isolation(args: argparse.Namespace) -> int:
     else:
         print("SKIP  container-only checks (root filesystem, network, uid): not inside a container")
 
-    if in_container or args.container:
+    if config.queue_dir:
+        ok = _assert_siblings_are_isolated(config) and ok
+    elif in_container or args.container:
         ok = _assert_the_store_resists_agent_code(config) and ok
 
     rules = audit.RULES
@@ -261,7 +263,10 @@ def _cmd_trigger(args: argparse.Namespace) -> int:
     config = Config.from_env()
     queue_dir = Path(args.queue)
     print(f"trigger watching {queue_dir}; workspace={config.workspace}", flush=True)
-    serve(queue_dir, workspace=config.workspace, store=config.workspace)
+    # The store is the two files, not the whole workspace: the unit directory lives
+    # inside the workspace, and refusing every request would be a quiet way of
+    # doing nothing.
+    serve(queue_dir, workspace=config.workspace, store=config.workspace / "catalog.sqlite")
     return 0
 
 
@@ -272,7 +277,7 @@ def _cmd_launcher(args: argparse.Namespace) -> int:
     config = Config.from_env()
     socket_path = Path(args.socket)
     print(f"launcher listening on {socket_path}; workspace={config.workspace}")
-    serve(socket_path, workspace=config.workspace, store=config.workspace)
+    serve(socket_path, workspace=config.workspace, store=config.workspace / "catalog.sqlite")
     return 0
 
 
@@ -302,6 +307,53 @@ def _cmd_vault(args: argparse.Namespace) -> int:
         return 1
     print(f"no secret value found under {root} ({len(vault.names())} secret(s) checked)")
     return 0
+
+
+SIBLING_PROBE = """
+import json, os, pathlib
+report = {
+    "uid": os.getuid(),
+    "unit_mounted": pathlib.Path("/unit").is_dir(),
+    "catalog_visible": pathlib.Path("/workspace/catalog.sqlite").exists(),
+    "queue_visible": pathlib.Path("/queue").exists(),
+    "socket_visible": pathlib.Path("/var/run/docker.sock").exists(),
+    "store_visible": pathlib.Path("/workspace/store").exists(),
+    "cwd": os.getcwd(),
+}
+print(json.dumps(report))
+"""
+
+
+def _assert_siblings_are_isolated(config: Config) -> bool:
+    """Prove from inside a sibling container what it cannot see.
+
+    The orchestrator asks the trigger for a container through the queue; the answer
+    is only worth something if the container it gets is blind to the store, the queue
+    and the socket.
+    """
+    import json as _json
+
+    from .execution import run_python
+
+    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    result = run_python(config, sandbox, None, "sibling-probe", SIBLING_PROBE)
+    ok = True
+    try:
+        report = _json.loads(result.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        detail = f"stdout={result.stdout[:200]!r} stderr={result.stderr[:200]!r}"
+        return _check("the sibling answered", False, detail)
+    checks = (
+        ("the unit directory is mounted", report.get("unit_mounted") is True, "/unit"),
+        ("the catalog is not visible", report.get("catalog_visible") is False, "catalog"),
+        ("the queue is not visible", report.get("queue_visible") is False, "queue"),
+        ("the Docker socket is not visible", report.get("socket_visible") is False, "socket"),
+        ("the store is not visible", report.get("store_visible") is False, "store"),
+        ("the sibling runs as its own uid", report.get("uid") == 10001, f"uid={report.get('uid')}"),
+    )
+    for name, passed, detail in checks:
+        ok = _check(name, passed, str(detail)) and ok
+    return ok
 
 
 def _cmd_catalog(args: argparse.Namespace) -> int:

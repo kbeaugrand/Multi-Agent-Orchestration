@@ -63,8 +63,14 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
+      target: trigger
     image: orchestra-demo:local
     command: ["trigger", "--queue", "/queue"]
+    environment:
+      # The daemon resolves bind sources on the host: the trigger must know the host
+      # path of ./workspace or the sibling gets an empty mount.
+      ORCH_HOST_WORKSPACE: ${ORCH_HOST_WORKSPACE:-}
+      ORCH_LAUNCHER_IMAGE: orchestra-demo:local
     network_mode: none
     read_only: true
     tmpfs:
