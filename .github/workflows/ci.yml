@@ -43,6 +43,7 @@ jobs:
         if: matrix.python == '3.11'
         run: |
           # The check must be able to fail: a leaked fixture value exits non-zero.
+          export PYTHONPATH=src
           python -m orchestra vault check --vault tests/fixtures/vault.env --path workspace
       - name: sandbox guarantees (host)
         run: |
