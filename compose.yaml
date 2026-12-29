@@ -324,12 +324,56 @@ services:
       ORCH_UID: ${ORCH_UID:-1000}
       ORCH_GID: ${ORCH_GID:-1000}
 
+  # The supervision console, served from the stack. This is the one container that
+  # publishes a port, and it is bound to the loopback interface: nothing off the
+  # machine can reach it. It mounts the workspace read-only, holds no socket, joins
+  # no agent network and cannot change a run - it only shows one. A published port
+  # needs an ordinary bridge network, so this container does have a route in
+  # principle; nothing in it needs one. docs/security-model.md says so in as many
+  # words rather than claiming "no published port" as it used to.
+  console:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    command: ["serve", "--host", "0.0.0.0", "--port", "8080"]
+    # The catalog is written 0600 by the orchestrator, which runs as root, and on a
+    # bind mount its owner is whatever the host says. Reading it therefore needs the
+    # same capability the orchestrator has for the same reason. The console never
+    # writes: `serve` opens the catalog read-only.
+    user: "0:0"
+    cap_add:
+      - DAC_OVERRIDE
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,mode=1777
+    volumes:
+      - ./workspace:/workspace:ro
+      - ./data:/data:ro
+    networks:
+      - console
+    ports:
+      - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    restart: "no"
+
 volumes:
   queue:
   schedule:
   fired:
 
+
 networks:
+  # The console's own bridge. It exists because a published port needs one; no other
+  # container joins it, so the console reaches nothing in the stack and nothing
+  # reaches the console except through the loopback binding.
+  console:
+    driver: bridge
   # internal: no route off the Docker host network. The only other member is the
   # model relay; `orchestra netcheck` proves what is actually reachable on your
   # machine.

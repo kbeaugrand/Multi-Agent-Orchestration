@@ -1,0 +1,91 @@
+"""The console service: the one container that publishes a port, and its limits.
+
+This file exists because the repository used to claim that no container published a
+port. That claim is now false, so what replaces it has to be asserted rather than
+described: the binding is on the loopback interface, the workspace is read-only, and
+the container holds nothing that would let it change a run.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import unittest
+from pathlib import Path
+
+
+def block(text: str, name: str) -> str:
+    """One top-level service's lines, without a YAML parser (CI has no PyYAML)."""
+    lines = text.splitlines()
+    start = next(index for index, line in enumerate(lines) if line == f"  {name}:")
+    out = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("    ") and not line.startswith("  #"):
+            break
+        out.append(line)
+    return "\n".join(out)
+
+
+class ConsoleServiceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.console = block(self.text, "console")
+
+    def test_it_serves_the_workspace_on_the_console_port(self) -> None:
+        self.assertIn('command: ["serve", "--host", "0.0.0.0", "--port", "8080"]', self.console)
+        self.assertIn("- ./workspace:/workspace:ro", self.console)
+        self.assertIn("- ./data:/data:ro", self.console)
+
+    def test_the_port_is_bound_to_the_loopback_interface(self) -> None:
+        self.assertIn('"127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"', self.console)
+        # A bare "8080:8080" would listen on every interface.
+        self.assertNotIn('\n      - "8080:8080"', self.console)
+
+    def test_it_holds_nothing_that_could_change_a_run(self) -> None:
+        self.assertNotIn("docker.sock", self.console)
+        for volume in ("queue:", "schedule:", "fired:"):
+            self.assertNotIn(volume, self.console)
+        self.assertIn("read_only: true", self.console)
+        self.assertIn("      - ALL\n", self.console)
+        self.assertIn("no-new-privileges:true", self.console)
+
+    def test_it_joins_no_agent_network(self) -> None:
+        self.assertIn("- console\n", self.console)
+        for network in ("model", "modelegress", "weblan", "webnet"):
+            self.assertNotIn(f"- {network}\n", self.console)
+
+    def test_it_is_in_the_default_profile(self) -> None:
+        # No `profiles:` key: `docker compose up` must start it.
+        self.assertNotIn("profiles:", self.console)
+
+    def test_the_console_network_exists_and_only_it_is_used(self) -> None:
+        self.assertIn("  console:\n    driver: bridge", self.text)
+        self.assertEqual(self.text.count("- console\n"), 1)
+
+
+class DockerUpTargetTest(unittest.TestCase):
+    def test_make_docker_up_starts_the_stack_and_prints_the_url(self) -> None:
+        printed = subprocess.run(
+            ["make", "-n", "docker-up"], capture_output=True, text=True, check=True
+        ).stdout
+        self.assertIn("docker compose up -d --build", printed)
+        self.assertIn("127.0.0.1", printed)
+
+    def test_the_old_claim_is_gone(self) -> None:
+        # The repository said no container published a port. It does now, and the
+        # docs must not keep saying otherwise.
+        for path in ("README.md", "Makefile", "docs/security-model.md", "docs/operations.md"):
+            text = Path(path).read_text(encoding="utf-8")
+            self.assertNotIn("publishes no port", text, path)
+            self.assertNotIn("no port can be published", text, path)
+
+    def test_ci_starts_it_and_asks_for_the_catalog_page(self) -> None:
+        # A compose file that is only asserted from text is not proven to serve
+        # anything: the container job starts the service and reads the page.
+        workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("the console serves the workspace on the loopback port", workflow)
+        self.assertIn("docker compose up -d console", workflow)
+        self.assertIn("127.0.0.1:8080", workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()

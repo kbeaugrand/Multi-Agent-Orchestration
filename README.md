@@ -129,9 +129,19 @@ Every run writes to one append-only catalog, `workspace/catalog.sqlite`:
 
 ```sh
 make catalog    # sessions, agents, skills, chain status and head hash
-make serve      # read-only console on http://127.0.0.1:8080
-make export     # the same pages as static HTML, for the isolated container
+make serve      # read-only console on http://127.0.0.1:8080, from the host
+make docker-up  # the whole stack, console included, on http://127.0.0.1:8080
+make export     # the same pages as static HTML, for a machine with no port
 ```
+
+`make docker-up` starts the scheduler, the trigger, one demo run and a `console`
+service that serves `./workspace` read-only. That service is the only container in
+this repo that publishes a port, and the port is bound to `127.0.0.1`: nothing off
+the machine can reach it. It holds no Docker socket, joins no agent network, cannot
+write the workspace and cannot change a run - it only shows one. A published port
+needs an ordinary bridge network, so the container does have a route in principle;
+nothing in it needs one, and `docs/security-model.md` states the trade-off instead
+of claiming "no container publishes a port".
 
 Re-consumption is real, not decorative: a session looks for a skill whose gate
 passed, records `skill_reused`, passes its path into every audit contract, and the

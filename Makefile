@@ -21,7 +21,7 @@ endif
 
 export PYTHONPATH := src
 
-.PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-demo docker-check docker-llm docker-netcheck docker-export \
+.PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-up docker-demo docker-check docker-llm docker-netcheck docker-export \
                 docker-isolated docker-llm-isolated docker-isolated-down
 
 help:
@@ -34,6 +34,7 @@ help:
 	@echo "make serve         serve the read-only console on http://127.0.0.1:8080"
 	@echo "make export        write the console as static HTML (works in the container)"
 	@echo "make docker-build  build the hardened image"
+	@echo "make docker-up     start the stack and the console on http://127.0.0.1:8080"
 	@echo "make docker-demo   run the demo inside the container"
 	@echo "make docker-check  prove the container isolation from inside"
 	@echo "make docker-llm    run the demo against the model in .env (LM Studio)"
@@ -82,6 +83,13 @@ endif
 docker-build:
 	docker compose build
 
+# The whole stack, including the supervision console, which serves the runs in
+# ./workspace on http://127.0.0.1:8080. The port is bound to the loopback interface:
+# nothing off this machine can reach it.
+docker-up:
+	$(DOCKER_ENV) docker compose up -d --build
+	@echo "console: http://127.0.0.1:$${ORCH_CONSOLE_PORT:-8080}  (docker compose logs -f console)"
+
 docker-demo:
 	$(DOCKER_ENV) docker compose run --rm orchestra run
 
@@ -115,7 +123,9 @@ docker-llm-isolated:
 docker-isolated-down:
 	$(DOCKER_ENV) docker compose --profile llm down
 
-# The container publishes no port by design: the console is exported as files.
+# The console is served by the `console` service on http://127.0.0.1:8080 (loopback
+# only). This target writes the same pages as files instead, for a machine where
+# publishing a port is not wanted.
 docker-export:
 	$(DOCKER_ENV) docker compose run --rm orchestra export --out /workspace/console
 
