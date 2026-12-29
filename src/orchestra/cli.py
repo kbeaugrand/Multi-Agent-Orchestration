@@ -254,6 +254,34 @@ def _assert_the_store_resists_agent_code(config: Config) -> bool:
     return ok
 
 
+def _cmd_vault(args: argparse.Namespace) -> int:
+    """List secret names, or prove that no value leaked into the workspace."""
+    from .vault import Vault, VaultError
+
+    try:
+        vault = Vault(Path(args.vault) if args.vault else None)
+    except VaultError as exc:
+        print(f"vault error: {exc}", file=sys.stderr)
+        return 2
+    if args.action == "list":
+        names = vault.names()
+        if not names:
+            print("no vault configured: set ORCH_VAULT_FILE, or pass --vault")
+            return 0
+        for secret in names:
+            print(f"{secret.name}\t{secret.description}")
+        return 0
+    root = Path(args.path)
+    findings = vault.leaked(root)
+    for path, name in findings:
+        print(f"LEAK  {path}: value of secret://{name}")
+    if findings:
+        print(f"{len(findings)} leaked value(s) under {root}", file=sys.stderr)
+        return 1
+    print(f"no secret value found under {root} ({len(vault.names())} secret(s) checked)")
+    return 0
+
+
 def _cmd_catalog(args: argparse.Namespace) -> int:
     """Print the catalog summary: sessions, agents, skills and the chain head."""
     from .catalog import export_json, open_catalog
@@ -427,6 +455,12 @@ def build_parser() -> argparse.ArgumentParser:
     exec_parser.add_argument("--unit", default="manual", help="unit id this execution belongs to")
     exec_parser.add_argument("--timeout", type=int, default=None, help="seconds before the run is killed")
     exec_parser.set_defaults(func=_cmd_exec)
+
+    vault_parser = sub.add_parser("vault", help="list secret names, or check for leaks")
+    vault_parser.add_argument("action", choices=["list", "check"])
+    vault_parser.add_argument("--vault", default=None, help="vault file (default: ORCH_VAULT_FILE)")
+    vault_parser.add_argument("--path", default="workspace", help="tree to scan for leaked values")
+    vault_parser.set_defaults(func=_cmd_vault)
     return parser
 
 

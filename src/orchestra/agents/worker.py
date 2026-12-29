@@ -276,6 +276,14 @@ def load_skill_scan(sandbox: Sandbox, skill_path: str) -> Callable[[str, str], l
     return lambda source, filename: [finding.as_dict() for finding in module.scan_source(source, filename=filename)]
 
 
+def _guarded(provider: Any) -> Any:
+    """Refuse to send a prompt that carries a secret value."""
+    from ..vault import GuardedProvider, from_env
+
+    vault = from_env()
+    return GuardedProvider(provider, vault) if vault.names() else provider
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Execute one task contract")
     parser.add_argument("--contract", required=True)
@@ -294,6 +302,8 @@ def main(argv: list[str] | None = None) -> int:
             skill_scan = load_skill_scan(sandbox, skill_path)
         except Exception:  # a broken skill must not fail the unit
             skill_scan = None
+    provider = _guarded(provider)
+
     toolbox = Toolbox(
         contract.allowed_tools, sandbox, provider, skill_scan=skill_scan, unit_id=contract.id, config=config
     )

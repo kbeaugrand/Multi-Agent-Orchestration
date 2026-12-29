@@ -15,6 +15,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 MIN_REDACT_LEN = 8
@@ -86,6 +87,24 @@ class Vault:
                 out = out.replace(value, f"secret://{name}")
         return out
 
+    def first_leak(self, text: str) -> str | None:
+        """Return the name of the first secret whose value appears in ``text``."""
+        for name, value in self._values.items():
+            if len(value) >= MIN_REDACT_LEN and value in text:
+                return name
+        return None
+
+    def env_for(self, wanted: dict[str, str]) -> dict[str, str]:
+        """Build a child environment from ``NAME=secret://ref`` pairs.
+
+        A plain value is refused: an unqualified secret in a config file is how
+        they end up in a prompt.
+        """
+        resolved: dict[str, str] = {}
+        for key, reference in wanted.items():
+            resolved[key] = self.resolve(reference)
+        return resolved
+
     def leaked(self, root: Path) -> list[tuple[str, str]]:
         """Return ``(file, secret name)`` for every secret value found under ``root``."""
         findings: list[tuple[str, str]] = []
@@ -102,6 +121,39 @@ class Vault:
                 if len(value) >= MIN_REDACT_LEN and value in text:
                     findings.append((str(path), name))
         return findings
+
+
+class SecretInPrompt(RuntimeError):
+    """Raised when a prompt about to be sent contains a live secret value."""
+
+
+class GuardedProvider:
+    """A provider that refuses to send a prompt carrying a secret value.
+
+    The model is a trust boundary: once a value is in a prompt it has left the
+    machine and no redaction downstream can bring it back. So this refuses
+    instead of cleaning up after the fact.
+    """
+
+    def __init__(self, provider: Any, vault: Vault) -> None:
+        self._provider = provider
+        self._vault = vault
+        self.name = getattr(provider, "name", "guarded")
+
+    def complete(
+        self,
+        *,
+        tag: str,
+        system: str,
+        user: str,
+        model: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> Any:
+        for text in (system, user):
+            leaked = self._vault.first_leak(text)
+            if leaked:
+                raise SecretInPrompt(f"refusing to send a prompt containing secret://{leaked} to the model")
+        return self._provider.complete(tag=tag, system=system, user=user, model=model, metadata=metadata)
 
 
 def from_env() -> Vault:
