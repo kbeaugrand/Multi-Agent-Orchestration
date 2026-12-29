@@ -14,6 +14,7 @@ from orchestra.shared_store import (
     identities_document,
     key,
     lead_grant,
+    policy_document,
     shared_prefix,
     unit_grant,
     unit_prefix,
@@ -154,3 +155,116 @@ class SharedAreaTests(unittest.TestCase):
         with self.assertRaises(SharedStoreUnavailable) as caught:
             area_from_env(None, "run-1", quota_bytes=10)
         self.assertIn("ORCH_S3_URL", str(caught.exception))
+
+
+class IamPolicyTests(unittest.TestCase):
+    """The policy a minted credential carries: what it may read, write and list."""
+
+    def policy(self, grant):
+        import json
+
+        return json.loads(policy_document(grant, BUCKET))
+
+    def test_a_read_grant_is_a_get_on_its_prefix_only(self):
+        statements = self.policy(Grant(read=("runs/run-1/units/a/",)))["Statement"]
+        gets = [s for s in statements if "s3:GetObject" in s["Action"]]
+        self.assertEqual(gets[0]["Resource"], [f"arn:aws:s3:::{BUCKET}/runs/run-1/units/a/*"])
+        self.assertFalse([s for s in statements if "s3:PutObject" in s["Action"]])
+
+    def test_a_write_grant_is_a_put_on_its_prefix_only(self):
+        statements = self.policy(Grant(write=("runs/run-1/units/a/",)))["Statement"]
+        puts = [s for s in statements if "s3:PutObject" in s["Action"]]
+        self.assertEqual(puts[0]["Resource"], [f"arn:aws:s3:::{BUCKET}/runs/run-1/units/a/*"])
+
+    def test_listing_is_limited_to_the_prefix_it_was_granted(self):
+        statements = self.policy(unit_grant("run-1", "a", []))["Statement"]
+        lists = [s for s in statements if "s3:ListBucket" in s["Action"]]
+        self.assertTrue(lists)
+        for statement in lists:
+            self.assertEqual(statement["Resource"], [f"arn:aws:s3:::{BUCKET}"])
+            self.assertIn("Condition", statement)
+            for prefix in statement["Condition"]["StringLike"]["s3:prefix"]:
+                self.assertTrue(prefix.endswith("*"))
+
+    def test_the_console_policy_can_read_the_run_and_never_write_it(self):
+        statements = self.policy(console_grant("run-1"))["Statement"]
+        actions = [action for statement in statements for action in statement["Action"]]
+        self.assertIn("s3:GetObject", actions)
+        self.assertNotIn("s3:PutObject", actions)
+
+
+class FakeIam:
+    """The store's IAM API, as far as the orchestrator uses it."""
+
+    def __init__(self, fail: int = 0):
+        self.calls: list[tuple[str, str, dict]] = []
+        self.fail = fail
+
+    def __call__(self, request, timeout=None):
+        import io
+        import urllib.error
+
+        body = (request.data or b"").decode()
+        self.calls.append((request.get_method(), body, dict(request.headers)))
+        if self.fail:
+            raise urllib.error.HTTPError(request.full_url, self.fail, "no", {}, io.BytesIO(b""))
+
+        action = body.split("Action=")[1].split("&")[0]
+        payload = ""
+        if action == "CreateAccessKey":
+            payload = ("<CreateAccessKeyResponse><CreateAccessKeyResult><AccessKey>"
+                       "<AccessKeyId>MINTEDKEY</AccessKeyId>"
+                       "<SecretAccessKey>MINTEDSECRET</SecretAccessKey>"
+                       "</AccessKey></CreateAccessKeyResult></CreateAccessKeyResponse>")
+
+        class Response:
+            def read(self):
+                return payload.encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        return Response()
+
+
+class IamAdminTests(unittest.TestCase):
+    def admin(self, store):
+        from datetime import datetime, timezone
+
+        from orchestra.shared_store import IamAdmin
+
+        config = S3Config(endpoint="http://seaweedfs:8333", access_key="admin-key",
+                          secret_key=SECRET, bucket=BUCKET)
+        return IamAdmin(config, opener=store,
+                        now=lambda: datetime(2026, 12, 29, 12, 0, 0, tzinfo=timezone.utc))
+
+    def test_minting_creates_the_user_scopes_it_then_returns_the_key(self):
+        store = FakeIam()
+        credential = self.admin(store).mint("unit-a", unit_grant("run-1", "a", []), BUCKET)
+        actions = [body.split("Action=")[1].split("&")[0] for _, body, _ in store.calls]
+        self.assertEqual(actions, ["CreateUser", "CreateAccessKey", "PutUserPolicy"])
+        self.assertEqual(credential.access_key, "MINTEDKEY")
+        self.assertEqual(credential.secret_key, "MINTEDSECRET")
+        self.assertIn("PolicyDocument", store.calls[2][1])
+
+    def test_the_call_is_signed_for_the_iam_service_not_for_s3(self):
+        store = FakeIam()
+        self.admin(store).create_user("unit-a")
+        authorization = store.calls[0][2]["Authorization"]
+        self.assertIn("/us-east-1/iam/aws4_request", authorization)
+        self.assertNotIn("/us-east-1/s3/aws4_request", authorization)
+
+    def test_a_refused_call_is_named(self):
+        from orchestra.shared_store import CredentialError
+
+        with self.assertRaises(CredentialError) as caught:
+            self.admin(FakeIam(fail=403)).create_user("unit-a")
+        self.assertIn("HTTP 403", str(caught.exception))
+
+    def test_a_credential_never_prints_its_secret(self):
+        from orchestra.shared_store import Credential
+
+        self.assertNotIn("SECRET-VALUE", repr(Credential("unit-a", "AK", "SECRET-VALUE")))

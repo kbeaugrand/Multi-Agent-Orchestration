@@ -93,7 +93,7 @@ class S3Client:
 
     # -- signing ------------------------------------------------------------
     def _authorization_for(self, method: str, canonical_uri: str, payload_hash: str,
-                           amz_date: str, date: str) -> str:
+                           amz_date: str, date: str, service: str = "s3") -> str:
         canonical_headers = f"host:{self._host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
         signed_headers = "host;x-amz-content-sha256;x-amz-date"
         canonical_request = "\n".join(
@@ -103,13 +103,13 @@ class S3Client:
             print(f"S3DEBUG canonical_uri={canonical_uri}", file=sys.stderr)
             print(f"S3DEBUG canonical_headers={canonical_headers!r}", file=sys.stderr)
             print(f"S3DEBUG canonical_request={canonical_request!r}", file=sys.stderr)
-        scope = f"{date}/{self.config.region}/s3/aws4_request"
+        scope = f"{date}/{self.config.region}/{service}/aws4_request"
         string_to_sign = "\n".join(
             ["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical_request.encode()).hexdigest()]
         )
         signing_key = _hmac(f"AWS4{self.config.secret_key}".encode(), date)
         signing_key = _hmac(signing_key, self.config.region)
-        signing_key = _hmac(signing_key, "s3")
+        signing_key = _hmac(signing_key, service)
         signing_key = _hmac(signing_key, "aws4_request")
         signature = hmac.new(signing_key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
         return (
