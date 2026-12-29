@@ -208,6 +208,31 @@ class PublishTests(unittest.TestCase):
             publish_run(self.workspace, "no-such-run", client(StoreStub()))
 
 
+CONFIGURED = bool(os.environ.get("ORCH_S3_URL", "").strip())
+
+
+@unittest.skipUnless(CONFIGURED, "no S3 store configured (ORCH_S3_URL / ORCH_S3_ACCESS_KEY / ORCH_S3_SECRET_KEY)")
+class RealStoreTests(unittest.TestCase):
+    """Against a real store, because the thing under test is whether it accepts the request."""
+
+    def setUp(self):
+        config = config_from_env(dict(os.environ))
+        assert config is not None
+        self.client = S3Client(config)
+
+    def test_an_object_put_comes_back_byte_for_byte(self):
+        payload = b"<!doctype html><p>published by the test</p>"
+        self.client.ensure_bucket()
+        self.client.put("runs/test-probe/index.html", payload)
+        self.assertEqual(self.client.get("runs/test-probe/index.html"), payload)
+
+    def test_a_key_nobody_wrote_is_an_error_naming_the_store(self):
+        self.client.ensure_bucket()
+        with self.assertRaises(PublishError) as caught:
+            self.client.get("runs/never-written/index.html")
+        self.assertIn("HTTP", str(caught.exception))
+
+
 class ConsoleServingTests(unittest.TestCase):
     """The console serves a published page on the loopback port, from the store."""
 
