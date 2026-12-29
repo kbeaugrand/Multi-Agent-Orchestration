@@ -179,6 +179,11 @@ the units run, progress and questions come back on the same prompt, and when the
 finishes you get the prompt again for the next request. An empty line or Ctrl-D ends
 the session; Ctrl-D during a run detaches and the run keeps going.
 
+The conversation is written to `workspace/runs/<run>/console.log`, one JSON object per
+line, both directions. Detach with Ctrl-D, come back with `orchestra chat --run <id>`, and
+the earlier exchange is printed before the live one continues. A transcript that cannot be
+written is skipped silently: it is never the reason a run stops talking.
+
 The demo is a separate command, on purpose - it was never something to launch by
 accident:
 
