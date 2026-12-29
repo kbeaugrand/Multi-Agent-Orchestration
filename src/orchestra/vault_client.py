@@ -139,6 +139,8 @@ class OpenBaoVault:
         self.client = client
         self.fallback = fallback
         self.read: list[str] = []
+        #: What this vault has handed out, so a sink can redact it like a file value.
+        self._fetched: dict[str, str] = {}
 
     def has(self, name: str) -> bool:
         if self.client.has(name):
@@ -148,7 +150,9 @@ class OpenBaoVault:
     def get(self, name: str) -> str:
         self.read.append(name)
         try:
-            return self.client.get(name)
+            value = self.client.get(name)
+            self._fetched[name] = value
+            return value
         except SecretMissing:
             if self.fallback is not None and self.fallback.has(name):
                 return str(self.fallback.get(name))
@@ -171,6 +175,23 @@ class OpenBaoVault:
         if not reference.startswith("secret://"):
             raise VaultError_(f"not a secret reference: {reference!r}")
         return self.get(reference[len("secret://") :])
+
+    def redact(self, text: str) -> str:
+        """Replace a value this vault handed out with its name, longest value first."""
+        out = text
+        for name, value in sorted(self._fetched.items(), key=lambda item: -len(item[1])):
+            if len(value) >= 8 and value in out:
+                out = out.replace(value, f"secret://{name}")
+        if self.fallback is not None:
+            out = self.fallback.redact(out)
+        return out
+
+    def first_leak(self, text: str) -> str | None:
+        """The name of the first value this vault handed out that appears in the text."""
+        for name, value in self._fetched.items():
+            if len(value) >= 8 and value in text:
+                return name
+        return self.fallback.first_leak(text) if self.fallback is not None else None
 
 
 def open_vault(env: dict[str, str], fallback_path: Any = None) -> Any:

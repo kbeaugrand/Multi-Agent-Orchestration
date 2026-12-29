@@ -299,6 +299,38 @@ What this costs, said plainly: the orchestrator process can now open a socket, a
 one thing it can reach is the database. A compromised orchestrator could talk to Neo4j
 and to nothing else. The previous guarantee - no socket at all - is gone.
 
+## The vault: a service, not a file
+
+Secrets live in an OpenBao service of their own, so the orchestrator reads a value by
+name when it needs it instead of holding the whole environment at start-up. The
+guarantee is exact:
+
+- the `secrets` network is `internal: true` and its members are `orchestra` (in either
+  profile), `console` and `openbao`; the worker, the browser, the proxy and the relay
+  are not on it, and nothing on it has a gateway;
+- `openbao` binds no host port: it is reachable from the compose network and from
+  nothing else, not from the host and not from another stack;
+- the root token comes from `ORCH_VAULT_TOKEN` in `.env`; compose refuses to start
+  without it, and a test asserts that no literal token appears in `compose.yaml`;
+- a secret is read by name, at the moment of use, by the client in
+  `src/orchestra/vault_client.py`: HTTP and JSON through `urllib`, no client library,
+  nothing installed at run time;
+- a value fetched is never returned in a response, logged, or written to the registry or
+  the catalog. The refusal that already existed for a secret in a log now applies to the
+  fetched value too, and a test greps for a fixture value in the artefacts a run writes;
+- a vault that does not answer does not fail a run. The operation that needed the secret
+  fails with a named reason (`VaultUnavailable`, `SecretMissing`), the refusal is
+  recorded, and everything that did not need that secret carries on - the same posture
+  as memory.
+
+What this does not claim, said plainly: dev mode is the demo posture. The store is in
+memory and the server starts unsealed, because a real init and unseal need a human
+holding the keys and this stack has to start with one command. The named volume is what
+a non-dev server would keep. Either way, a secret still ends up in the memory of the
+container that uses it, and the host's `.env` still holds the token and the fallback
+password - the vault narrows who can read a secret and gives one place to audit, it does
+not make a compromised host safe.
+
 What the graph changes about authority, and what it does not:
 
 - an agent never writes the graph. A worker returns proposals; the lead decides, and

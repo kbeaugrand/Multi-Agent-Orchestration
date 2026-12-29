@@ -152,6 +152,39 @@ class FallbackTests(unittest.TestCase):
             self.assertIsNone(open_vault({}, None))
 
 
+class RedactionTests(unittest.TestCase):
+    def test_a_value_the_vault_handed_out_is_redacted_in_any_sink(self):
+        opener = StubOpener('{"data": {"data": {"value": "s3cr3t-value"}}}')
+        vault = OpenBaoVault(client(opener))
+        value = vault.get("neo4j-password")
+        self.assertEqual(vault.redact(f"connecting with {value}"), "connecting with secret://neo4j-password")
+        self.assertEqual(vault.first_leak(f"connecting with {value}"), "neo4j-password")
+
+    def test_a_value_nobody_fetched_is_not_known_and_not_redacted(self):
+        vault = OpenBaoVault(client(StubOpener("{}")))
+        self.assertIsNone(vault.first_leak("s3cr3t-value"))
+
+    def test_a_short_value_is_left_alone_because_redacting_it_would_break_the_text(self):
+        opener = StubOpener('{"data": {"data": {"value": "abc"}}}')
+        vault = OpenBaoVault(client(opener))
+        vault.get("tiny")
+        self.assertEqual(vault.redact("abc and abc"), "abc and abc")
+
+
+class NoLiteralTokenTests(unittest.TestCase):
+    def test_compose_never_carries_a_literal_token(self):
+        from pathlib import Path
+
+        compose = Path(__file__).resolve().parent.parent / "compose.yaml"
+        text = compose.read_text(encoding="utf-8")
+        self.assertNotIn("ci-vault-token", text)
+        # Every reference to the token is an interpolation, so compose refuses to start
+        # without it instead of falling back to a value in the file.
+        for line in text.splitlines():
+            if "ORCH_VAULT_TOKEN" in line or "BAO_DEV_ROOT_TOKEN_ID" in line:
+                self.assertIn("${ORCH_VAULT_TOKEN", line)
+
+
 @unittest.skipUnless(CONFIGURED, "no OpenBao configured (ORCH_VAULT_URL / ORCH_VAULT_TOKEN)")
 class RealVaultTests(unittest.TestCase):
     def setUp(self):

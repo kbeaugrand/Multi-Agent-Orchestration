@@ -128,10 +128,15 @@ services:
     # all: it joins `memory`, an internal network whose only other member is the
     # database. No gateway, no route out, one reachable peer. That is a real weakening
     # and docs/security-model.md states it in those words.
-    networks: [memory]
+    # It also joins `secrets`, whose only other member is the vault: the password below
+    # is what a machine without a vault falls back to, and with a vault configured the
+    # client reads the value by name at the moment it needs it.
+    networks: [memory, secrets]
     environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
+      ORCH_VAULT_URL: "http://openbao:8200"
+      ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
       ORCH_PROVIDER: mock
       ORCH_MAX_WORKERS: "4"
       ORCH_MAX_ATTEMPTS: "2"
@@ -370,6 +375,35 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # The vault. A security component of its own: no published port, an internal network
+  # whose only other members are the orchestrator and the console, and a root token that
+  # comes from .env - compose refuses to start without it, so no literal can live here.
+  #
+  # Dev mode is the demo posture: the store is in memory and the server starts unsealed,
+  # because a real init/unseal needs a human holding the keys and this stack has to start
+  # with one command. The named volume is what a non-dev server would keep, and
+  # docs/security-model.md says exactly what dev mode does and does not protect.
+  openbao:
+    image: quay.io/openbao/openbao:2.7.4
+    restart: "no"
+    command:
+      - server
+      - -dev
+      - -dev-listen-address=0.0.0.0:8200
+      - -dev-root-token-id=${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
+    volumes:
+      - openbao:/openbao/file
+    networks: [secrets]
+    cap_add:
+      - IPC_LOCK
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+
   console:
     build:
       context: .
@@ -398,9 +432,14 @@ services:
       # Read-only use of the graph, for the memory page. The console already reads the
       # workspace; this adds one more thing it can reach, and nothing more.
       - memory
+      # And the vault, for the same reason: the console reads a secret by name when it
+      # needs one, and reaches nothing else on that network.
+      - secrets
     environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
+      ORCH_VAULT_URL: "http://openbao:8200"
+      ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
     ports:
       - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
     cap_drop:
@@ -416,12 +455,18 @@ volumes:
   schedule:
   fired:
   neo4j:
+  openbao:
 
 
 networks:
   # Long-term memory. internal: true, so the only thing the orchestrator can reach on
   # it is the database, and the database cannot reach anything at all.
   memory:
+    driver: bridge
+    internal: true
+  # The vault. internal: true, so the only thing the orchestrator and the console can
+  # reach on it is OpenBao, and OpenBao cannot reach anything at all.
+  secrets:
     driver: bridge
     internal: true
   # The console's own bridge. It exists because a published port needs one; no other

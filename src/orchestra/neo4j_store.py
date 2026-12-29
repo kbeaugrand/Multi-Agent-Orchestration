@@ -111,12 +111,33 @@ def _first_error(body: str) -> str:
     return body[:200]
 
 
+def _password(env: dict[str, str]) -> str:
+    """The password: from the vault service when one is configured, else from the env.
+
+    The value is read when the client is built and handed to the socket; it is never
+    returned in a response, logged or written to the registry. A vault that does not
+    answer is named here, so the caller records which secret it could not get.
+    """
+    from .vault_client import VaultError_, open_vault
+
+    configured = str(env.get("ORCH_VAULT_URL", "")).strip()
+    if not configured:
+        return str(env.get("ORCH_NEO4J_PASSWORD", "")).strip()
+    vault = open_vault(dict(env))
+    try:
+        return str(vault.get("ORCH_NEO4J_PASSWORD"))
+    except VaultError_ as exc:
+        raise VaultError_(f"the vault could not give ORCH_NEO4J_PASSWORD: {exc}") from None
+
+
 def client_from_env(env: dict[str, str]) -> Neo4jClient | None:
     """The client the environment asks for, or None when no database is configured."""
+    if not env.get("ORCH_NEO4J_URL", "").strip():
+        return None
     config = Neo4jConfig(
         url=env.get("ORCH_NEO4J_URL", "").strip(),
         user=env.get("ORCH_NEO4J_USER", "neo4j").strip() or "neo4j",
-        password=env.get("ORCH_NEO4J_PASSWORD", "").strip(),
+        password=_password(env),
         database=env.get("ORCH_NEO4J_DATABASE", "neo4j").strip() or "neo4j",
         timeout=float(env.get("ORCH_NEO4J_TIMEOUT", "10") or 10),
     )
