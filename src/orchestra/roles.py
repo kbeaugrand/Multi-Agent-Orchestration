@@ -154,6 +154,22 @@ CURATOR = Role(
     networks=("memory", "secrets", "model", "storage"),
 )
 
+SKILL = Role(
+    name="skill",
+    mounts=(
+        # The job and the outcome: one run's proposal, in that run's directory.
+        Mount("runs/{run}", "/workspace/runs/{run}", "rw"),
+        # The skill it writes, and the catalogue row that registers it (#195): the proposal
+        # is the whole point of this container, so both are writable here and nowhere else.
+        Mount("skills", "/workspace/skills", "rw"),
+        Mount("state", "/workspace/state", "rw"),
+        Mount("", "/data", "ro", inputs=True),
+    ),
+    # The model, because writing a procedure is a model call. Not the store and not the
+    # vault: a proposal reads the run it was given and writes one file.
+    networks=("model",),
+)
+
 UNIT = Role(
     name="unit",
     mounts=(),  # derived from the request: exactly one directory, the unit's own
@@ -163,7 +179,7 @@ UNIT = Role(
 
 #: The image every role runs today. One image per role is #165; this table is where the
 #: image will be named per role, so the change stays a change of one column.
-ROLES = {role.name: role for role in (SUPERVISOR, LEAD, CURATOR, UNIT)}
+ROLES = {role.name: role for role in (SUPERVISOR, LEAD, CURATOR, SKILL, UNIT)}
 
 
 def get(name: str) -> Role:

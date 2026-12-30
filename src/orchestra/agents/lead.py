@@ -265,6 +265,7 @@ class Lead:
         self.remember: list[dict[str, Any]] = []
         #: The memory review this run asked for, and what became of it. The report says it.
         self.curation: dict[str, Any] | None = None
+        self.skill_job: dict[str, Any] | None = None
         #: The files the person owns and this agent keeps current (#179).
         self.profile = Profile(config.workspace / "profile")
         self.profile_update: dict[str, str] = {}
@@ -2167,17 +2168,21 @@ class Lead:
                 "deliverables": {task.id: task.deliverable for task in tasks if task.status == ACCEPTED},
                 "kinds": sorted({contract.kind for contract in plan}),
             }
+            # The proposal runs in its own container, queued like the memory review (#195):
+            # a model call that writes a procedure is slow, and the run that just answered a
+            # person must not wait for it. The job carries the evidence; the container writes
+            # the skill and `skill.status.json` next to the run.
+            from ..skill_job import SkillJobError, enqueue
+
             try:
-                skill = skill_writer.propose(
-                    store=self.skill_store, kind="generic", evidence=evidence, provider=self.provider
-                )
-                self.budget.charge_tokens(skill.get("tokens_in", 0), skill.get("tokens_out", 0))
-                if skill.get("exchange"):
-                    self._record_exchanges([skill["exchange"]])
-                self._record_skill(skill)
-            except Exception as exc:  # a failed skill must not fail the run
-                skill = {"status": "error", "reason": f"{type(exc).__name__}: {exc}"}
-                self.log.emit("error", "skill proposal failed", error=str(exc))
+                request_id = enqueue(self.config, evidence)
+                self.skill_job = {"status": "queued", "request": request_id, "reason": ""}
+                self.registry.log("skill_queued", None, {"request": request_id})
+                self.log.emit("skill", f"skill proposal queued ({request_id})")
+            except SkillJobError as exc:
+                self.skill_job = {"status": "not queued", "request": "", "reason": str(exc)}
+                self.registry.log("skill_rejected", None, {"reason": f"proposal not queued: {exc}"})
+                self.log.emit("warn", f"skill proposal not queued: {exc}")
 
         metrics = {
             **metrics,
@@ -2255,6 +2260,7 @@ class Lead:
             # proposal that produced nothing is in the report and the log, not in a field a
             # caller reads to know whether there is a new skill (#168).
             "skill": skill if (skill or {}).get("gate") == "passed" else None,
+            "skill_job": self.skill_job,
             "report": f"{self.run_dir}/report.md",
             "catalog": chain.as_dict(),
         }
