@@ -201,8 +201,8 @@ services:
       - >-
         mkdir -p /workspace/runs /workspace/chats /workspace/skills /workspace/memory
         /workspace/mcp /workspace/profile /workspace/state /workspace/console &&
-        chmod 0777 /workspace /workspace/runs /workspace/chats /workspace/skills
-        /workspace/memory /workspace/mcp /workspace/profile /workspace/state /workspace/console
+        chmod 0777 /workspace/runs /workspace/chats /workspace/skills /workspace/memory
+        /workspace/mcp /workspace/profile /workspace/state /workspace/console
     cap_drop:
       - ALL
     cap_add:
