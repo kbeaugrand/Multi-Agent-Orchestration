@@ -92,6 +92,53 @@ class ContractError(ValueError):
     """Raised when a contract is not acceptable."""
 
 
+#: What a unit may say about the agent that runs it: which stored agent, and which version.
+#: `version` 0 means the newest the catalogue holds. Nothing else is accepted here on purpose:
+#: tools, scope and budget come from the contract, never from the agent a unit names.
+AGENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,48}$")
+AGENT_KEYS = frozenset({"name", "version"})
+
+
+@dataclass(frozen=True)
+class UnitAgent:
+    """A named, reusable agent a unit runs as (#198).
+
+    The charter and the method are not here: they belong to the stored agent, so a run cannot
+    invent a persona that no other run can find, and a specialist improves in one place.
+    """
+
+    name: str
+    version: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "version": self.version}
+
+
+def parse_unit_agent(raw: Any) -> UnitAgent | None:
+    """The agent a contract declares, validated, or a refusal that says what is wrong."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ContractError("agent must be an object with a name")
+    unknown = sorted(set(raw) - AGENT_KEYS)
+    if unknown:
+        raise ContractError(
+            "agent only names a stored agent: "
+            + ", ".join(unknown)
+            + " belongs to the contract or to the stored agent, not here"
+        )
+    name = str(raw.get("name", "")).strip()
+    if not AGENT_NAME_RE.match(name):
+        raise ContractError("agent.name must match ^[a-z0-9][a-z0-9-]{1,48}$ (lowercase, no spaces)")
+    try:
+        version = int(raw.get("version", 0))
+    except (TypeError, ValueError) as exc:
+        raise ContractError(f"agent.version must be an integer: {raw.get('version')!r}") from exc
+    if version < 0:
+        raise ContractError("agent.version must be 0 (newest) or a positive version")
+    return UnitAgent(name=name, version=version)
+
+
 @dataclass(frozen=True)
 class TaskContract:
     id: str
@@ -103,6 +150,8 @@ class TaskContract:
     depends_on: tuple[str, ...] = ()
     kind: str = "generic"
     payload: Mapping[str, Any] = field(default_factory=dict)
+    #: The stored agent this unit runs as (#198). None means the default worker.
+    agent: UnitAgent | None = None
 
     # -- validation ---------------------------------------------------------
     def validate(self, *, installed_mcp: Iterable[str] = (), run_id: str = "") -> None:
@@ -193,6 +242,7 @@ class TaskContract:
                 depends_on=tuple(str(x).strip() for x in raw.get("depends_on", ())),
                 kind=str(raw.get("kind", "generic")),
                 payload=dict(raw.get("payload", {})),
+                agent=parse_unit_agent(raw.get("agent")),
             )
         except TypeError as exc:
             raise ContractError(f"malformed contract: {exc}") from exc
@@ -210,6 +260,7 @@ class TaskContract:
             "depends_on": list(self.depends_on),
             "kind": self.kind,
             "payload": dict(self.payload),
+            **({"agent": self.agent.as_dict()} if self.agent else {}),
         }
 
     def to_markdown(self) -> str:
@@ -224,6 +275,11 @@ class TaskContract:
         ]
         if self.depends_on:
             lines.append(f"- **Depends on**: {', '.join(f'`{d}`' for d in self.depends_on)}")
+        if self.agent:
+            # The plan says who runs each unit, so a person can see it before the run spends
+            # tokens and correct it (#198). It is shown, not waited on.
+            wanted = f" v{self.agent.version}" if self.agent.version else " (newest)"
+            lines.append(f"- **Agent**: `{self.agent.name}`{wanted}")
         lines.append("- **Acceptance**:")
         lines.extend(f"  - {c}" for c in self.acceptance)
         return "\n".join(lines)

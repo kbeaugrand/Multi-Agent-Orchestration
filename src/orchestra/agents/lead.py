@@ -70,6 +70,7 @@ from ..session_history import SessionHistory
 from ..skills.index import SkillIndex
 from ..skills.store import SkillStore
 from . import definitions, skill_writer
+from . import store as agents_store
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "lead.md"
 
@@ -294,6 +295,10 @@ class Lead:
         #: What the skill index was asked and what it offered (#194); the report says it.
         self.skill_search: dict[str, Any] | None = None
         self._skill_index_obj: SkillIndex | None = None
+        #: Which stored agent each unit runs as, and what a unit that named one did not get
+        #: (#198). The report names the agent behind every deliverable.
+        self.agent_selection: dict[str, dict[str, Any]] = {}
+        self._agent_index_obj: Any = None
         #: What a run that could not finish tells the person (#208): the prose answer and the
         #: manifest entry both come from it.
         self.failure: failures.Summary | None = None
@@ -800,6 +805,116 @@ class Lead:
             replace(contract, payload={**contract.payload, **carried}) if contract.kind == kind else contract
             for contract in plan
         ]
+
+    # -- unit agents ---------------------------------------------------------
+    def _attach_agents(self, plan: list[TaskContract]) -> list[TaskContract]:
+        """Give each unit that names an agent the agent it names, from the store (#198).
+
+        The agent is capital: the charter lives in `agents/<name>/AGENT.md`, the catalogue
+        holds the version, and the unit gets the text of the version that was registered. A
+        unit that names an agent the store does not hold runs as a plain worker, and the run
+        says which one, rather than quietly running it as something else.
+        """
+        root = agents_store.agents_root(self.config.workspace)
+        if not any(contract.agent for contract in plan):
+            return plan
+        resolved: list[TaskContract] = []
+        for contract in plan:
+            wanted = contract.agent
+            if wanted is None:
+                resolved.append(contract)
+                continue
+            try:
+                record = agents_store.read(root, wanted.name)
+            except agents_store.AgentError as exc:
+                self.agent_selection[contract.id] = {"name": wanted.name, "status": "missing", "reason": str(exc)}
+                self.registry.log("unit_agent_missing", contract.id, {"name": wanted.name, "reason": str(exc)})
+                self.log.emit("warn", f"unit {contract.id} runs without `{wanted.name}`: {exc}")
+                resolved.append(contract)
+                continue
+            row = self._register_agent(record, contract)
+            payload = {
+                "name": record.name,
+                "version": row["version"],
+                "charter": record.charter,
+                "method": record.method,
+                "path": record.path,
+                "digest": record.digest,
+            }
+            self.agent_selection[contract.id] = {
+                "name": record.name,
+                "version": row["version"],
+                "status": "selected",
+                "tools": list(contract.allowed_tools),
+            }
+            self.registry.log(
+                "unit_agent_selected",
+                contract.id,
+                {"name": record.name, "version": row["version"], "digest": record.digest},
+            )
+            self.log.emit("session", f"unit {contract.id} runs as `{record.name}` v{row['version']}")
+            resolved.append(replace(contract, payload={**contract.payload, "agent": payload}))
+        return resolved
+
+    def _register_agent(self, record: Any, contract: TaskContract) -> dict[str, Any]:
+        """One catalogue row per distinct charter: the same words keep their version (#198).
+
+        A stored agent declares no tools of its own - the contract decides what each unit may
+        use - so the row records none, and the tools a unit ran with are recorded on the
+        selection instead.
+        """
+        version = self.catalog.next_agent_version(record.name, record.digest)
+        known = [
+            row
+            for row in self.catalog.agents()
+            if row.get("role") == record.name and int(row.get("version", 0)) == version
+        ]
+        if not known:
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="orchestrator",
+                kind="agent_registered",
+                data={
+                    "role": record.name,
+                    "version": version,
+                    "prompt_path": f"{record.path}/{agents_store.AGENT_FILE}",
+                    "prompt_sha": record.digest,
+                    "model": self.config.model_worker,
+                    "tools": [],
+                },
+            )
+            self._index_agent(record, version)
+        return {"name": record.name, "version": version, "digest": record.digest}
+
+    def _agent_label(self, unit_id: str) -> str:
+        """`name v2` for a unit that ran as a stored agent, and the reason when it could not."""
+        chosen = self.agent_selection.get(unit_id)
+        if not chosen:
+            return ""
+        if chosen.get("status") == "selected":
+            return f"{chosen['name']} v{chosen['version']}"
+        return ""
+
+    def _agent_index(self) -> Any:
+        """The agent side of the vector store, built once so a gap is reported once (#198)."""
+        if self._agent_index_obj is None:
+            from .index import AgentIndex
+
+            self._agent_index_obj = AgentIndex(self._semantic())
+        return self._agent_index_obj
+
+    def _index_agent(self, record: Any, version: int) -> None:
+        """Embed one registered version, so a later run can find the specialist by intent."""
+        try:
+            self._agent_index().index(
+                name=record.name,
+                version=version,
+                description=record.description,
+                charter=record.charter,
+                method=record.method,
+            )
+        except (RuntimeError, ValueError) as exc:  # pragma: no cover - the index warns and backs off
+            self.log.emit("warn", f"agent not indexed: {exc}")
 
     def _proposal_at_plan_time(
         self, plan: list[TaskContract], kind: str, why: str
@@ -2148,6 +2263,7 @@ class Lead:
         plan = self._attach_skill(plan)
         self._acquire_mcp()
         plan = self._attach_mcp(plan)
+        plan = self._attach_agents(plan)
         plan_markdown = "# Plan\n\n" + "\n\n".join(contract.to_markdown() for contract in plan)
         self.artifacts.put(f"{self.run_dir}/plan.md", plan_markdown, producer="lead")
         for contract in plan:
@@ -2606,6 +2722,8 @@ class Lead:
                 "attempts": t.attempts,
                 "verdict": t.verdict,
                 "deliverable": t.deliverable,
+                # Who wrote it (#198): the agent version the unit ran as, when it ran as one.
+                "agent": self._agent_label(t.id),
             }
             for t in tasks
         ]

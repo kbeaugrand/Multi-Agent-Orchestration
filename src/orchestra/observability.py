@@ -182,22 +182,23 @@ def render_report(
         lines += _failure_section(failure)
     if web and web.get("steps"):
         lines += _web_section(web)
-    lines += [
-        "## Units",
-        "",
-        "| unit | status | attempts | verdict | deliverable |",
-        "| --- | --- | --- | --- | --- |",
-    ]
+    # The agent column appears only when a unit ran as a stored agent (#198): a run of plain
+    # workers keeps the table it always had.
+    named = any(task_row.get("agent") for task_row in tasks)
+    header = "| unit | status | attempts | verdict | deliverable |" + (" agent |" if named else "")
+    rule = "| --- | --- | --- | --- | --- |" + (" --- |" if named else "")
+    lines += ["## Units", "", header, rule]
     for task_row in tasks:
-        lines.append(
-            "| `{id}` | {status} | {attempts} | {verdict} | `{deliverable}` |".format(
-                id=task_row["id"],
-                status=task_row["status"],
-                attempts=task_row["attempts"],
-                verdict=task_row.get("verdict") or "-",
-                deliverable=task_row["deliverable"],
-            )
+        row = "| `{id}` | {status} | {attempts} | {verdict} | `{deliverable}` |".format(
+            id=task_row["id"],
+            status=task_row["status"],
+            attempts=task_row["attempts"],
+            verdict=task_row.get("verdict") or "-",
+            deliverable=task_row["deliverable"],
         )
+        if named:
+            row += f" `{task_row.get('agent') or '-'}` |"
+        lines.append(row)
 
     if verdicts:
         lines += ["", "## Verification", ""]

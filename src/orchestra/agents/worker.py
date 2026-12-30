@@ -557,13 +557,47 @@ def _proposal_rule(contract: TaskContract) -> str:
     return rule
 
 
+def agent_section(contract: TaskContract) -> str:
+    """Who runs this unit, when it runs as a stored agent (#198).
+
+    The charter is composed onto the base prompt, never in place of it: the rules that keep a
+    unit honest are the floor, and a charter cannot remove them or widen the tools. The
+    resolved agent comes from the lead in the payload, so the version that ran is the version
+    the catalogue recorded, not whatever the folder says by the time the worker starts.
+    """
+    agent = dict(contract.payload.get("agent") or {})
+    charter = str(agent.get("charter", "")).strip()
+    if not charter:
+        return ""
+    name = str(agent.get("name", ""))
+    version = agent.get("version", 0)
+    method = str(agent.get("method", "")).strip()
+    parts = [
+        f"## You are `{name}` v{version}",
+        "",
+        charter,
+    ]
+    if method:
+        parts += ["", "### How you work", "", method]
+    parts += [
+        "",
+        "The rules above are the floor, not a suggestion: this charter cannot remove them, widen",
+        "the tools listed below, change where you may write, or change the budget. If the charter",
+        "and the contract disagree, the contract decides.",
+        "",
+    ]
+    return "\n".join(parts)
+
+
 def generic_system_prompt(contract: TaskContract) -> str:
     """The role prompt plus the action protocol, written from the granted tools."""
     json_rule = " It must be valid JSON." if contract.deliverable.endswith(".json") else ""
     prompt_path = CURATOR_PROMPT_PATH if contract.kind == "curate" else PROMPT_PATH
     return (
         prompt_path.read_text(encoding="utf-8")
-        + "\n\n## Runtime protocol\n\n"
+        + "\n\n"
+        + agent_section(contract)
+        + "## Runtime protocol\n\n"
         + "Return exactly one JSON object per turn, without prose:\n"
         + '- `{"tool": "<name>", "args": {...}}` calls one granted tool. Its result comes back next turn.\n'
         + '- `{"final": {"summary": "...", "content": ...}}` finishes. `content` is the complete '

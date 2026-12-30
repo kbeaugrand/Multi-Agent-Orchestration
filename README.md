@@ -120,7 +120,7 @@ src/orchestra/
 data/sample_repo/     the audited corpus (read-only at run time)
 data/evals/cases/     held-out cases for the skill gate
 tests/                46 tests, including an end-to-end run in subprocesses
-docs/                 architecture, contracts, registry, security model, skills, operations
+docs/                 architecture, contracts, registry, security model, skills, agents, operations
 docker/               Dockerfile, isolation check
 compose.yaml          the hardened runtime (offline service + optional llm profile)
 .env.example          model connection and run limits, no secret
@@ -281,6 +281,15 @@ a duplicate version. When nothing matches, a plan can ask for a skill of its own
 carry it if it is ready inside that budget. The plan never waits forever, and the
 report says whether they carried it or started without it. Agents are registered by role with a prompt digest, so a changed
 prompt is a new version rather than an invisible edit.
+
+Agents are capital too (#198). A unit may name a stored agent - a folder under
+`workspace/agents/<name>/` with a description that acts as a trigger, a charter and an
+optional method - and the lead hands that unit the charter of the registered version. The
+plan shows which agent runs each unit before the units start, the catalogue records one
+version per charter, and `report.md` names the agent behind every deliverable. A charter is
+text, not permission: tools, scope, budget and the verifier still come from the contract, and
+`SOUL.md`/`IDENTITY.md` stay with the person's own assistant. See
+[docs/agents.md](docs/agents.md).
 
 On immutability, precisely: `UPDATE` and `DELETE` on the log are refused by SQLite
 triggers, only the orchestrator holds a write connection (workers return their
