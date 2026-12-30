@@ -400,10 +400,12 @@ jobs:
             --cap-add IPC_LOCK --cap-drop ALL --security-opt no-new-privileges \
             -e BAO_ADDR=http://127.0.0.1:8200 \
             -e ORCH_VAULT_TOKEN=ci-vault-token \
+            -e ORCH_VAULT_REQUEST_TOKEN=ci-vault-request-token \
             -v openbao-data:/openbao/data \
             -v openbao-keys:/openbao/keyring \
             -v "$PWD/docker/openbao.hcl:/openbao/config/openbao.hcl:ro" \
             -v "$PWD/docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro" \
+            -v "$PWD/docker/openbao-request-policy.hcl:/openbao/config/openbao-request-policy.hcl:ro" \
             -v "$PWD/docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro" \
             --entrypoint /bin/sh \
             quay.io/openbao/openbao:2.7.4 /openbao/config/openbao-entrypoint.sh
@@ -419,6 +421,70 @@ jobs:
           ORCH_VAULT_URL: http://localhost:8200
           ORCH_VAULT_TOKEN: ci-vault-token
         run: python -m unittest tests.test_vault_client -v
+      - name: the page that writes the vault, end to end (#229)
+        # The whole loop against the real vault: a run writes a request, the page serves the
+        # fixed template, a POST writes the credential with the write-only token, and the run
+        # reads it back with the reading token. A stub would prove the client and nothing
+        # about the policies, which is exactly what could be wrong here.
+        env:
+          PYTHONPATH: src
+          ORCH_VAULT_URL: http://127.0.0.1:8200
+          ORCH_VAULT_TOKEN: ci-vault-token
+          ORCH_VAULT_REQUEST_TOKEN: ci-vault-request-token
+        run: |
+          set -euo pipefail
+          docker build -q -f docker/Dockerfile --target vault-request -t orchestra-vault-request:ci . > /dev/null
+          rm -rf /tmp/vq && mkdir -p /tmp/vq
+          request_id=$(python - <<'PY'
+          from pathlib import Path
+          from orchestra.credential_request import RequestStore
+          request = RequestStore(Path("/tmp/vq/vault-requests")).create(
+              site="shop.example.com", fields=("username", "password"),
+              run_id="run-ci", unit="unit-ci", reason="this site needs your password")
+          print(request.id)
+          PY
+          )
+          echo "request $request_id written"
+          docker run -d --name vault-request --network host \
+            -e ORCH_VAULT_URL=http://127.0.0.1:8200 \
+            -e ORCH_VAULT_TOKEN="$ORCH_VAULT_REQUEST_TOKEN" \
+            -v /tmp/vq:/queue \
+            --read-only --tmpfs /tmp:size=16m,noexec,nosuid \
+            --cap-drop ALL --security-opt no-new-privileges \
+            orchestra-vault-request:ci --listen 127.0.0.1:8099 --requests /queue/vault-requests --template /vault-request/request.html > /dev/null
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8099/healthz > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          form=$(curl -fsS "http://127.0.0.1:8099/r/$request_id") || { echo "::error::the page did not serve the form"; docker logs vault-request; exit 1; }
+          printf '%s' "$form" | grep -q 'name="password"' || { echo "::error::the form carries no password field"; exit 1; }
+          printf '%s' "$form" | grep -q "action=\"/r/$request_id\"" || { echo "::error::the form posts somewhere else"; exit 1; }
+          done_page=$(curl -fsS -X POST -d 'username=ci-user&password=ci-secret-value' "http://127.0.0.1:8099/r/$request_id") || { echo "::error::the POST was refused"; docker logs vault-request; exit 1; }
+          printf '%s' "$done_page" | grep -q 'Saved to the vault' || { echo "::error::the page did not confirm the write"; docker logs vault-request; exit 1; }
+          if printf '%s' "$done_page" | grep -q 'ci-secret-value'; then
+            echo "::error::the page echoed the value"; exit 1
+          fi
+          second=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d 'password=again' "http://127.0.0.1:8099/r/$request_id")
+          [ "$second" = "404" ] || { echo "::error::a second answer was accepted ($second)"; exit 1; }
+          python - "$request_id" <<'PY'
+          import os, sys
+          from orchestra.vault_client import OpenBaoClient, config_from_env
+          client = OpenBaoClient(config_from_env(dict(os.environ)))
+          stored = client.get_fields(f"ORCH_CREDENTIAL_{sys.argv[1]}")
+          assert stored.get("password") == "ci-secret-value", stored.keys()
+          assert stored.get("username") == "ci-user", stored.keys()
+          print("the run reads the credential back by name:", sorted(stored))
+          PY
+          # The value is nowhere it should not be: not in the queue, not in the service's log.
+          if grep -rq 'ci-secret-value' /tmp/vq; then
+            echo "::error::the value was written into the request directory"; exit 1
+          fi
+          if docker logs vault-request 2>&1 | grep -q 'ci-secret-value'; then
+            echo "::error::the value was logged"; exit 1
+          fi
+          docker rm -f vault-request > /dev/null
+          echo "the loop holds: request, form, write, read back, one answer only"
+
       - name: a secret survives a restart
         env:
           PYTHONPATH: src
