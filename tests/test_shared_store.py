@@ -397,6 +397,43 @@ class IamAdminTests(unittest.TestCase):
             self.admin(FakeIam(fail=403)).create_user("unit-a")
         self.assertIn("HTTP 403", str(caught.exception))
 
+    def test_the_store_s_own_reason_reaches_the_error(self):
+        """The refusal used to say only "HTTP 403", which cost weeks of guessing (#162)."""
+        import io
+        import urllib.error
+
+        from orchestra.shared_store import describe_refusal
+
+        body = (
+            b"<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code>"
+            b"<Message>Access Denied.</Message></Error>"
+        )
+        refusal = urllib.error.HTTPError("http://seaweedfs:8333/", 403, "Forbidden", {}, io.BytesIO(body))
+        text = describe_refusal(refusal)
+        self.assertIn("HTTP 403", text)
+        self.assertIn("AccessDenied", text)
+        self.assertIn("Access Denied.", text)
+
+    def test_a_refusal_that_is_not_an_s3_error_is_still_readable(self):
+        import io
+        import urllib.error
+
+        from orchestra.shared_store import describe_refusal
+
+        refusal = urllib.error.HTTPError(
+            "http://seaweedfs:8333/", 502, "Bad Gateway", {}, io.BytesIO(b"<html>\n  nginx  \n</html>")
+        )
+        self.assertEqual(describe_refusal(refusal), "HTTP 502 <html> nginx </html>")
+
+    def test_a_refusal_with_no_body_says_only_the_status(self):
+        import io
+        import urllib.error
+
+        from orchestra.shared_store import describe_refusal
+
+        refusal = urllib.error.HTTPError("http://seaweedfs:8333/", 403, "Forbidden", {}, io.BytesIO(b""))
+        self.assertEqual(describe_refusal(refusal), "HTTP 403")
+
     def test_a_credential_never_prints_its_secret(self):
         from orchestra.shared_store import Credential
 

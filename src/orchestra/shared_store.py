@@ -264,6 +264,28 @@ class CredentialError(PublishError):
     """Raised when the store will not mint or revoke a credential."""
 
 
+def describe_refusal(exc: urllib.error.HTTPError, *, limit: int = 400) -> str:
+    """The store's own answer to a refused call: HTTP status, error code and message.
+
+    SeaweedFS answers an S3 or IAM refusal with an XML body carrying `<Code>` and `<Message>`;
+    a proxy or a wrong endpoint may answer something else entirely. Both are worth keeping, so
+    the reader can tell "not allowed" from "signed wrong" from "not an S3 endpoint" without
+    running the job again.
+    """
+    status = f"HTTP {exc.code}"
+    try:
+        body = exc.read().decode("utf-8", "replace")
+    except (OSError, ValueError):  # pragma: no cover - the body is already gone
+        return status
+    code = re.search(r"<Code>([^<]{1,120})</Code>", body)
+    message = re.search(r"<Message>([^<]{1,300})</Message>", body)
+    if code or message:
+        parts = [part for part in (code.group(1) if code else "", message.group(1) if message else "") if part]
+        return f"{status} {' '.join(parts)}".strip()
+    text = " ".join(body.split())[:limit]
+    return f"{status} {text}".strip() if text else status
+
+
 def policy_document(grant: Grant, bucket: str) -> str:
     """The AWS-shaped policy for one grant, scoped to its prefixes.
 
@@ -328,7 +350,11 @@ class IamAdmin:
             with self._open(request, timeout=self.config.timeout_s) as response:
                 return response.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            raise CredentialError(f"the store refused {action}: HTTP {exc.code}") from None
+            # The store answers a refusal in its own words - an S3 error code and a message -
+            # and reporting only "HTTP 403" cost weeks of guessing at the wrong cause (#162).
+            # The body is read here and carried into the error, bounded: it is a diagnostic,
+            # not a document.
+            raise CredentialError(f"the store refused {action}: {describe_refusal(exc)}") from None
         except (urllib.error.URLError, OSError) as exc:
             raise CredentialError(f"the store did not answer {action}: {exc}") from None
 
