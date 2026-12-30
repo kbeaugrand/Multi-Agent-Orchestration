@@ -610,7 +610,7 @@ services:
       # And the page store, to serve a published page on the loopback port. The store is
       # never exposed: the person opens the console, and the console fetches the page.
       - storage
-    environment: &demo-environment
+    environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       # No vault credentials on purpose: the console never reads a secret, and the

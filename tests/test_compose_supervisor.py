@@ -82,6 +82,20 @@ class SupervisorServiceTest(unittest.TestCase):
                 )
 
 
+class AnchorsTest(unittest.TestCase):
+    def test_every_anchor_is_defined_once(self) -> None:
+        # Two blocks defining the same anchor is valid to a human reading them and fatal to
+        # every `docker compose` command: the file does not parse at all.
+        text = Path("compose.yaml").read_text(encoding="utf-8")
+        anchors = [
+            word[1:]
+            for line in text.splitlines()
+            for word in line.split()
+            if word.startswith("&")
+        ]
+        self.assertEqual(len(anchors), len(set(anchors)), sorted(anchors))
+
+
 class TriggerNamesTest(unittest.TestCase):
     """The trigger creates the lead container, so it needs the names compose invents."""
 
