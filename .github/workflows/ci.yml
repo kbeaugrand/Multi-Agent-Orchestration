@@ -666,8 +666,10 @@ jobs:
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           set +e
-          timeout 300 docker compose --profile demo run --rm --no-TTY orchestra demo
-          status=$?
+          # The run container is removed when it exits, so its own output is the only copy of
+          # why a run failed: captured here, and published as annotations below.
+          timeout 300 docker compose --profile demo run --rm --no-TTY orchestra demo 2>&1 | tee /tmp/demo.log
+          status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             # A run that hangs says nothing by itself: the supervisor waits for an answer,
             # and the answer comes from a container. Show what the trigger did with it.
@@ -682,6 +684,11 @@ jobs:
             done
             docker compose logs --no-color orchestra 2>&1 | tail -8 | while IFS= read -r line; do
               echo "::error::orchestra: ${line//\%/%25}"
+            done
+            # What the run itself said: the supervisor's last lines, which name the unit and the
+            # reason a run stopped.
+            tail -20 /tmp/demo.log | while IFS= read -r line; do
+              echo "::error::demo: ${line//\%/%25}"
             done
           fi
           exit $status
