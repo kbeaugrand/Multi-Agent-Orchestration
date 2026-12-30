@@ -43,7 +43,7 @@ profile.
 | Layer | Enforced by | What it stops |
 | --- | --- | --- |
 | Read-only root filesystem | `read_only: true` in `compose.yaml` | Writing anywhere in the image: no dropped payload, no modified code |
-| One writable volume | `./workspace:/workspace` | Results cannot land outside the run directory |
+| One writable volume | `workspace:/workspace` (a named volume, #184) | Results cannot land outside the run directory |
 | Read-only inputs | `./data:/data:ro` | An agent editing the corpus it is auditing |
 | No network | `network_mode: none` | Exfiltration, downloads, callbacks, DNS |
 | No capabilities | `cap_drop: [ALL]` + `no-new-privileges:true` | Privilege escalation, mounts, raw sockets |
@@ -120,7 +120,7 @@ assumed.
 
 ## Serving the console, and the one published port
 
-`make docker-up` starts a `console` service that serves `./workspace` read-only on
+`make docker-up` starts a `console` service that serves the `workspace` volume read-only on
 `http://127.0.0.1:8080`. It is the only container in this repository that publishes a
 port, and this page used to claim there were none - so here is exactly what changed.
 

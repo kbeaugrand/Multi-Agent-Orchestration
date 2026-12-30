@@ -84,6 +84,22 @@ Every run writes its own evidence under `workspace/runs/<run-id>/`: `plan.md`,
 `report.md`, `metrics.json`, `registry.json`, `events.jsonl`, the per-attempt worker
 results and verifier verdicts, and the artifacts themselves.
 
+`workspace` is a Docker named volume, not a folder in this checkout (#184): the stack owns
+it, and the trigger names it instead of a host path. Three ways to read what a run left:
+
+```sh
+docker compose --profile demo up -d console   # http://127.0.0.1:8080, every run
+make docker-fetch RUN=<run-id> DEST=./out     # one run, copied to ./out/<run-id>
+make docker-workspace-backup                  # the whole workspace, as a .tgz
+```
+
+A `workspace/` directory from before this change is no longer read. Seed the volume from it
+once, then delete it if you like:
+
+```sh
+make docker-workspace-seed SEED=./workspace   # refuses a non-empty volume unless FORCE=1
+```
+
 ## Layout
 
 ```
@@ -160,7 +176,7 @@ make export     # the same pages as static HTML, for a machine with no port
 ```
 
 `make docker-up` starts the scheduler, the trigger and a `console`
-service that serves `./workspace`. That service is the only container in this repo
+service that serves the `workspace` volume. That service is the only container in this repo
 that publishes a port, and the port is bound to `127.0.0.1`: nothing off the machine
 can reach it. It holds no Docker socket, joins no agent network, opens the catalog
 read-only and cannot change a run - it only shows one. Its workspace mount is
@@ -244,10 +260,10 @@ make docker-llm                  # the demo against the model in .env (LM Studio
 `--start` builds the images first (`docker compose --profile <demo|llm> build`, so the
 container never runs the previous code: the service the session runs in carries a profile,
 and a build without it skips that image), then brings the stack up, then runs `session` in
-`orchestra` or, with the `llm` profile, in `orchestra-llm`. It hands compose the host paths
-the trigger needs to mount the lead's directories - `ORCH_HOST_WORKSPACE` (`./workspace`)
-and `ORCH_HOST_INPUTS` (`./data`), relative to where you run it - unless your shell or
-`.env` already names them. Without `--llm` or `--mock` it reads
+`orchestra` or, with the `llm` profile, in `orchestra-llm`. It hands compose the host path
+of the read-only inputs, `ORCH_HOST_INPUTS` (`./data`), relative to where you run it, unless
+your shell or `.env` already names it. The workspace needs nothing from the host: it is a
+named volume, and the trigger mounts it by name (#184). Without `--llm` or `--mock` it reads
 `ORCH_PROVIDER` from `.env`: a person who configured LM Studio gets their model, not the
 mock one. `--no-build` skips the build when you know the image is current.
 
@@ -523,11 +539,10 @@ make docker-demo          # the demo, in the container
 make docker-check         # build + prove the isolation from inside
 make docker-llm           # the demo against the model in .env (LM Studio)
 
-# the make targets export ORCH_UID/ORCH_GID so the container can write to the
-# bind-mounted ./workspace, and ORCH_HOST_WORKSPACE/ORCH_HOST_INPUTS so the trigger can
-# mount the lead's directories and its read-only inputs into the container it starts;
-# with plain docker compose, do the same:
-ORCH_UID=$(id -u) ORCH_GID=$(id -g) ORCH_HOST_WORKSPACE=$PWD/workspace ORCH_HOST_INPUTS=$PWD/data \
+# the make targets export ORCH_UID/ORCH_GID so the container can write to the volumes,
+# and ORCH_HOST_INPUTS so the trigger can mount your read-only inputs into the container
+# it starts; with plain docker compose, do the same:
+ORCH_UID=$(id -u) ORCH_GID=$(id -g) ORCH_HOST_INPUTS=$PWD/data \
   docker compose --profile demo run --rm orchestra demo
 # (on Windows they are skipped: Docker Desktop mounts ignore Unix ownership)
 ```
@@ -571,7 +586,8 @@ run fails and says which variable is missing (`ORCH_QUEUE_DIR` with the trigger,
 `ORCH_LAUNCHER_SOCKET`). That is the point of the stack - the isolation a person sees in
 `docker ps` is the isolation the run has - so `make demo` starts the demo in containers.
 
-Then read `workspace/runs/<run-id>/report.md`.
+Then read the run's report: `make docker-fetch RUN=<run-id>` copies it to `./out/<run-id>/`,
+and the console at http://127.0.0.1:8080 shows the same run in a browser.
 
 ## Isolation
 
@@ -580,7 +596,7 @@ The claim is enforced at run time, and proved by a command rather than a paragra
 | Layer | Setting | Stops |
 | --- | --- | --- |
 | Root filesystem | `read_only: true` | Writing anywhere in the image |
-| Writable | only `./workspace` | Results landing outside the run directory |
+| Writable | only the `workspace` volume | Results landing outside the run directory |
 | Inputs | `./data:/data:ro` | An agent editing the corpus it audits |
 | Network | `network_mode: none` | Exfiltration, downloads, callbacks |
 | Capabilities | `cap_drop: ALL`, `no-new-privileges` | Privilege escalation |
@@ -772,11 +788,11 @@ vault or another unit's files. What it costs: the `trigger` container holds the
 Docker socket, and a process with that socket can own the host - the risk
 [docs/security-model.md](docs/security-model.md) describes and nothing here removes.
 
-Two things worth knowing: `ORCH_HOST_WORKSPACE` must be the host path of `workspace` and
-`ORCH_HOST_INPUTS` the host path of `data` (the daemon resolves bind sources on the host,
-so a trigger running in a container refuses the lead without them rather than hand it an
-empty mount), and the `llm` + sibling combination is not exercised in CI - the
-`container isolation` job proves the mock stack, not the model one.
+Two things worth knowing: the workspace is a named volume, so a trigger in a container
+refuses the lead when no volume is named (`ORCH_WORKSPACE_VOLUME`) and `ORCH_HOST_INPUTS`
+must be the host path of `data`, because the daemon resolves that bind source on the host;
+and the `llm` + sibling combination is not exercised in CI - the `container isolation` job
+proves the mock stack, not the model one.
 
 ## Contributing
 

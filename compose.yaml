@@ -25,7 +25,7 @@ x-orchestra: &orchestra
   tmpfs:
     - /tmp:size=32m,noexec,nosuid,mode=1777
   volumes:
-    - ./workspace:/workspace
+    - workspace:/workspace
     - ./data:/data:ro
     # The request queue, never the Docker socket. Set ORCH_QUEUE_DIR=/queue to run
     # agent code in sibling containers.
@@ -74,7 +74,7 @@ services:
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
     volumes:
-      - ./workspace:/workspace:ro
+      - workspace:/workspace:ro
       - schedule:/schedule:ro
       - fired:/fired
       - queue:/queue
@@ -101,10 +101,12 @@ services:
     image: orchestra-trigger:local
     command: ["--queue", "/queue"]
     environment:
-      # The daemon resolves bind sources on the host: the trigger must know the host
-      # path of ./workspace or the sibling gets an empty mount.
-      ORCH_HOST_WORKSPACE: ${ORCH_HOST_WORKSPACE:-}
-      # And the host path of the inputs: the lead container mounts them read-only.
+      # The workspace is a named volume, and the trigger names it: the daemon resolves a
+      # volume itself, so no host path has to cross into this container, and a role's
+      # subdirectory is mounted with volume-subpath (#184).
+      ORCH_WORKSPACE_VOLUME: ${ORCH_WORKSPACE_VOLUME:-multi-agent-orchestration_workspace}
+      # The inputs stay the person's own directory, mounted read-only: the daemon resolves
+      # that bind source on the host, so the trigger is told its host path.
       ORCH_HOST_INPUTS: ${ORCH_HOST_INPUTS:-}
       ORCH_LAUNCHER_IMAGE: orchestra-demo:local
       # The lead container needs the queue volume and the deployment's networks, and the
@@ -119,7 +121,7 @@ services:
     volumes:
       # It must see the same workspace paths as the orchestrator: it bind-mounts a
       # unit directory into the sibling container it creates.
-      - ./workspace:/workspace
+      - workspace:/workspace
       - queue:/queue
       - /var/run/docker.sock:/var/run/docker.sock
     cap_drop:
@@ -142,7 +144,7 @@ services:
     # step, not for work: it plans nothing and runs no agent code. The lead and the units
     # get their own lists, in src/orchestra/roles.py.
     volumes:
-      - ./workspace:/workspace
+      - workspace:/workspace
       - queue:/queue
     # Long-term memory lives in Neo4j, so this container is no longer on no network at
     # all: it joins `memory`, an internal network whose only other member is the
@@ -250,7 +252,7 @@ services:
     # run, hands the lead its directories, starts it and exits with the run's code. Same two
     # mounts, for the same reason.
     volumes:
-      - ./workspace:/workspace
+      - workspace:/workspace
       - queue:/queue
     # No extra_hosts here: host.docker.internal must resolve to the relay on the
     # internal network, not to a host address this container has no route to.
@@ -635,7 +637,7 @@ services:
       # needs a shared-memory file next to it, and a read-only mount fails with
       # "unable to open database file". The process opens the catalog read-only and
       # never appends; the write access exists for the -shm file alone.
-      - ./workspace:/workspace
+      - workspace:/workspace
       - ./data:/data:ro
     networks:
       - console
@@ -671,6 +673,12 @@ services:
     restart: "no"
 
 volumes:
+  # The workspace itself: runs, chat history, skills, memory, MCP manifests, the profile
+  # files and the catalog. A named volume rather than a directory on the machine, so the
+  # stack owns it, the trigger names it instead of a host path, and nothing in a run can
+  # reach a path the person happens to have (#184). `make docker-fetch` copies one run out,
+  # `make docker-workspace-backup` archives the whole thing.
+  workspace:
   queue:
   schedule:
   fired:

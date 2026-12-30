@@ -44,8 +44,10 @@ class ConsoleServiceTest(unittest.TestCase):
         # file next to it, which a read-only mount refuses ("unable to open database
         # file"). The process still opens the catalog read-only, and the reason is
         # written at the mount rather than left to be guessed.
-        self.assertIn("- ./workspace:/workspace\n", self.console)
-        self.assertNotIn("./workspace:/workspace:ro", self.console)
+        self.assertIn("- workspace:/workspace\n", self.console)
+        self.assertNotIn("workspace:/workspace:ro", self.console)
+        # The workspace is a named volume (#184): nothing here binds a directory.
+        self.assertNotIn("./workspace", self.console)
         self.assertIn("WAL", self.console)
 
     def test_the_port_is_bound_to_the_loopback_interface(self) -> None:

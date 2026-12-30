@@ -38,6 +38,11 @@ NETWORK_PREFIX_ENV = "ORCH_NETWORK_PREFIX"
 #: resolves a bind source on the host, so the path this process sees is not the one to use.
 INPUTS_HOST_ENV = "ORCH_HOST_INPUTS"
 
+#: The Docker name of the workspace volume. When a deployment names one, the daemon
+#: resolves the source itself: no host path has to cross into this container, which is
+#: what #184 asked for - a workspace that is not a directory on somebody's machine.
+WORKSPACE_VOLUME_ENV = "ORCH_WORKSPACE_VOLUME"
+
 #: What a logical network is called in the deployment. The role names stay short and
 #: stable, and this is the one place the compose naming is spelled out.
 NETWORK_ALIASES = {"store": "storage"}
@@ -208,6 +213,18 @@ def queue_volume(environment: dict[str, str] | None = None) -> str:
             "the request queue, so a container that needs it cannot be given it"
         )
     return value
+
+
+def workspace_volume(environment: dict[str, str] | None = None) -> str:
+    """The name of the workspace volume, or "" when this deployment uses a directory.
+
+    An empty answer is not an error: a bare host runs the whole stack against a directory,
+    and the tests do the same. It is a container deployment that has to say which volume
+    holds the workspace, because a bind source the daemon resolves on the host is a path
+    this process cannot know.
+    """
+    env = os.environ if environment is None else environment
+    return str(env.get(WORKSPACE_VOLUME_ENV, "")).strip()
 
 
 def inputs_source(container_path: str, environment: dict[str, str] | None = None) -> str:

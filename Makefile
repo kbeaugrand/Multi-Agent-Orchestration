@@ -11,17 +11,17 @@ ifeq ($(OS),Windows_NT)
 PYTHON ?= python
 ENV := set "ORCH_WORKSPACE=$(WORKSPACE)" && set "ORCH_INPUTS=$(INPUTS)" && set "ORCH_PROVIDER=mock" &&
 RUN_ENV := set "ORCH_RUN_ID=$(RUN_ID)" &&
-HOST_ENV := set "ORCH_HOST_WORKSPACE=$(WORKSPACE)" && set "ORCH_HOST_INPUTS=$(INPUTS)" &&
+HOST_ENV := set "ORCH_HOST_INPUTS=$(INPUTS)" &&
 else
 PYTHON ?= python3
 ENV := ORCH_WORKSPACE=$(WORKSPACE) ORCH_INPUTS=$(INPUTS) ORCH_PROVIDER=mock
 RUN_ENV := ORCH_RUN_ID=$(RUN_ID)
-HOST_ENV := ORCH_HOST_WORKSPACE=$(WORKSPACE) ORCH_HOST_INPUTS=$(INPUTS)
+HOST_ENV := ORCH_HOST_INPUTS=$(INPUTS)
 endif
 
 export PYTHONPATH := src
 
-.PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-up docker-demo docker-check docker-llm docker-netcheck docker-export \
+.PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-up docker-demo docker-check docker-llm docker-netcheck docker-export docker-fetch docker-workspace-backup docker-workspace-seed \
                 docker-isolated docker-llm-isolated docker-isolated-down
 
 help:
@@ -92,8 +92,9 @@ docker-up:
 	@echo "console: http://127.0.0.1:$${ORCH_CONSOLE_PORT:-8080}  (docker compose logs -f console)"
 
 # A run is a supervisor container that starts a lead container, which starts one container
-# per unit. ORCH_HOST_WORKSPACE is the HOST path of the workspace: the daemon resolves bind
-# sources on the host, so a sibling gets an empty mount without it.
+# per unit. The workspace is a named volume the trigger mounts by name (#184), so nothing
+# here passes a host path for it; ORCH_HOST_INPUTS is still the HOST path of ./data, because
+# the inputs are the person's own directory and the daemon resolves that bind source there.
 docker-demo:
 	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile demo run --rm orchestra demo
 
@@ -123,6 +124,37 @@ docker-isolated-down:
 # publishing a port is not wanted.
 docker-export:
 	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra-cli export --out /workspace/console
+
+# One run, out of the volume and onto the machine: the volume is the stack's, so a run is
+# read with docker rather than by opening a folder. `make docker-fetch RUN=run-abc`.
+RUN_ID_FETCH ?= $(RUN_ID)
+DEST ?= $(CURDIR)/out
+docker-fetch:
+	@test -n "$(RUN_ID_FETCH)" || { echo "usage: make docker-fetch RUN=<run-id> [DEST=./out]"; exit 2; }
+	mkdir -p "$(DEST)"
+	$(DOCKER_ENV) docker compose --profile demo run --rm --no-TTY \
+		-v "$(DEST)":/out --entrypoint sh orchestra-cli \
+		-c 'cp -a /workspace/runs/$(RUN_ID_FETCH) /out/ && ls -la /out/$(RUN_ID_FETCH)'
+	@echo "fetched to $(DEST)/$(RUN_ID_FETCH)"
+
+# The whole workspace, archived: the backup a person needs before `docker compose down -v`.
+BACKUP ?= $(CURDIR)/workspace-backup.tgz
+docker-workspace-backup:
+	$(DOCKER_ENV) docker compose --profile demo run --rm --no-TTY \
+		-v "$(dir $(BACKUP))":/backup --entrypoint sh orchestra-cli \
+		-c 'tar -czf /backup/$(notdir $(BACKUP)) -C /workspace .'
+	@echo "archived to $(BACKUP)"
+
+# One-time migration from a workspace directory that predates the volume (#184). Refuses to
+# write into a volume that already holds something, unless FORCE=1.
+SEED ?= $(CURDIR)/workspace
+docker-workspace-seed:
+	@test -d "$(SEED)" || { echo "nothing to seed: $(SEED) is not a directory"; exit 2; }
+	$(DOCKER_ENV) docker compose --profile demo run --rm --no-TTY \
+		-v "$(SEED)":/seed:ro --entrypoint sh orchestra-cli \
+		-c 'set -e; if [ -n "$$(ls -A /workspace 2>/dev/null)" ] && [ "$(FORCE)" != "1" ]; then \
+			echo "the workspace volume is not empty: pass FORCE=1 to merge into it"; exit 2; fi; \
+			cp -a /seed/. /workspace/ && echo "seeded $(SEED) into the workspace volume"'
 
 clean:
 	rm -rf workspace/runs workspace/skills .ruff_cache .mypy_cache

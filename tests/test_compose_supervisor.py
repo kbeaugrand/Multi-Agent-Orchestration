@@ -54,7 +54,7 @@ class SupervisorServiceTest(unittest.TestCase):
             with self.subTest(service=name):
                 self.assertEqual(
                     volumes(block(self.text, name)),
-                    ["./workspace:/workspace", "queue:/queue"],
+                    ["workspace:/workspace", "queue:/queue"],
                 )
 
     def test_the_operator_container_keeps_the_workspace_it_needs(self) -> None:
@@ -62,7 +62,7 @@ class SupervisorServiceTest(unittest.TestCase):
         # or write the checkout. They are commands, not runs, so they get their own service,
         # and they take the shared runtime's mounts rather than a list of their own.
         shared = self.text[self.text.index("x-orchestra: &orchestra") : self.text.index("\nservices:")]
-        self.assertIn("- ./workspace:/workspace", shared)
+        self.assertIn("- workspace:/workspace", shared)
         self.assertIn("- ./data:/data:ro", shared)
         for name in ("orchestra-cli", "orchestra-llm-cli"):
             with self.subTest(service=name):
@@ -113,6 +113,20 @@ class TriggerNamesTest(unittest.TestCase):
 
     def test_the_queue_volume_is_the_project_s_own(self) -> None:
         self.assertIn(f"ORCH_QUEUE_VOLUME: {self.project}_queue", self.trigger)
+
+    def test_the_workspace_volume_is_the_project_s_own(self) -> None:
+        # #184: the workspace is a volume the trigger names, so the name it passes and the
+        # volume compose creates have to agree - the same failure as the queue, one mount
+        # later, and just as silent.
+        self.assertIn(f"ORCH_WORKSPACE_VOLUME: ${{ORCH_WORKSPACE_VOLUME:-{self.project}_workspace}}", self.trigger)
+        declared = self.text.split("\nvolumes:", 1)[1].split("\nnetworks:", 1)[0]
+        self.assertIn("\n  workspace:", declared)
+
+    def test_no_service_binds_the_workspace_directory(self) -> None:
+        # The point of #184: the workspace is not a directory on the machine, so no service
+        # mounts one, and a service that still did would write outside the volume a run uses.
+        self.assertNotIn("./workspace", self.text)
+        self.assertNotIn("ORCH_HOST_WORKSPACE", self.text)
 
     def test_the_network_prefix_is_the_project_name(self) -> None:
         # A lead that asks for `memory` joins `<project>_memory`; if these two disagree the

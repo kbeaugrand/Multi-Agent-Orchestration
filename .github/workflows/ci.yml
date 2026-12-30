@@ -574,11 +574,10 @@ jobs:
           docker compose up -d seaweedfs
           docker compose logs --no-color seaweedfs | tail -10
       - name: run the demo in the container
-        # A run starts one container per unit, and the daemon resolves a bind source on the
-        # host: without ORCH_HOST_WORKSPACE the trigger mounts an empty directory and the
-        # sibling cannot find its script.
+        # A run starts one container per unit. The workspace is a named volume the trigger
+        # mounts by name (#184); only the inputs are a host path, because they are a
+        # directory on this machine and the daemon resolves that bind source there.
         env:
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           set +e
@@ -599,7 +598,6 @@ jobs:
         # the containers are observed by the daemon, and the mounts are the ones the role
         # table declares - not the ones this file says it declares.
         env:
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           docker compose up -d trigger
@@ -651,7 +649,6 @@ jobs:
         # that completes here ran after its requester was gone - which is the whole point,
         # because a review enqueued at the end of a run used to die with that run.
         env:
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           docker compose up -d trigger
@@ -690,7 +687,6 @@ jobs:
 
       - name: prove the isolation from inside
         env:
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: docker compose --profile demo run --rm --no-TTY orchestra-cli isolation-check --container
 
@@ -716,7 +712,6 @@ jobs:
         env:
           # A run starts a lead container now, and the daemon resolves its bind sources on
           # the host: without these two the lead gets empty mounts.
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           # `orchestra chat --start` talks to the run from inside a container, because a
@@ -739,7 +734,7 @@ jobs:
 
       - name: prove it from inside a sibling container
         run: |
-          export ORCH_HOST_WORKSPACE="$PWD/workspace" ORCH_HOST_INPUTS="$PWD/data"
+          export ORCH_HOST_INPUTS="$PWD/data"
           docker compose up -d trigger
           docker compose ps
           set +e
@@ -754,9 +749,8 @@ jobs:
           exit $status
       - name: an MCP server really runs in a sibling container
         env:
-          # An MCP call is a container request like any other, and the trigger resolves its
-          # bind source on the host.
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+          # An MCP call is a container request like any other, and the trigger resolves the
+          # inputs' bind source on the host.
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           # install, then call: the call goes through the queue, the trigger runs it
