@@ -634,7 +634,11 @@ class OneOffRunTest(unittest.TestCase):
 
         err = io.StringIO()
 
-        with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
+        # A workspace of its own: without one the default is /workspace, which a CI runner
+        # does not let the process create, and this test is about the timeout.
+        with tempfile.TemporaryDirectory() as workspace, mock.patch.dict(
+            os.environ, {"ORCH_WORKSPACE": workspace}
+        ), mock.patch.object(console_link, "probe", return_value=False), mock.patch(
             "orchestra.cli._compose", return_value=0
         ), mock.patch(
             "orchestra.cli._run_child", side_effect=subprocess.TimeoutExpired("docker", 3600)
