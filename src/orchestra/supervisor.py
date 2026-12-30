@@ -179,13 +179,22 @@ def supervise(config: Config, task: str) -> int:
         )
         return 2
 
-    prepared = roles.prepare(
-        "supervisor",
-        workspace=config.workspace,
-        run_id=config.run_id,
-        uid=config.agent_uid if os.geteuid() == 0 else None,
-        gid=config.agent_gid if os.geteuid() == 0 else None,
-    )
+    try:
+        prepared = roles.prepare(
+            "supervisor",
+            workspace=config.workspace,
+            run_id=config.run_id,
+            uid=config.agent_uid if os.geteuid() == 0 else None,
+            gid=config.agent_gid if os.geteuid() == 0 else None,
+        )
+    except OSError as exc:
+        # A run directory it cannot create is a configuration error, and a traceback from
+        # mkdir tells a person nothing about which path or why.
+        print(
+            f"run: the run directory cannot be created under {config.workspace}: {exc}",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
     write_control(config, task)
     # The lead writes the run directory as its own uid, so the directory and everything the
     # supervisor created for it are handed over before it starts.
@@ -225,7 +234,8 @@ def supervise_locally(config: Config, task: str) -> LeadOutcome:
 
     Only ``tests/support/local_runtime.py`` sets the flag that reaches this function.
     """
-    roles.prepare("supervisor", workspace=config.workspace, run_id=config.run_id)
+    # No container, so no mounts to create: the run directory is made by the lead, exactly
+    # as it is when the run has a container runtime.
     write_control(config, task)
     plain, secret = config.lead_env()
     env = {**os.environ, **plain, **secret}

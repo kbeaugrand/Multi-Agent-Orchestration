@@ -46,8 +46,8 @@ services:
   # Both llm services: the supervisor forwards this environment to the lead container it
   # starts, and the operator container is what runs `netcheck`. Pointing only one of them
   # at the stub would leave the other one asking for a model id nobody gave it.
-  orchestra-llm: &llm-ci-environment
-    environment:
+  orchestra-llm:
+    environment: &llm-ci-environment
       ORCH_PROVIDER: lmstudio
       # Through the relay, under the alias the internal network gives it.
       ORCH_BASE_URL: http://host.docker.internal:9000/v1
@@ -55,4 +55,4 @@ services:
       ORCH_MODEL_WORKER: stub-model
 
   orchestra-llm-cli:
-    <<: *llm-ci-environment
+    environment: *llm-ci-environment
