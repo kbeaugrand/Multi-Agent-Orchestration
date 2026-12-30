@@ -33,6 +33,6 @@ class Provider(Protocol):
     ) -> Completion:
         """Return one completion.
 
-        ``tag`` names the call site (plan, classify, verify, skill) and ``metadata``
+        ``tag`` names the call site (plan, curate, work, classify, verify, skill) and ``metadata``
         carries structured context a deterministic backend can use.
         """

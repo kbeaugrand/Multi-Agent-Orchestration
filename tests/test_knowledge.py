@@ -181,8 +181,9 @@ class GraphTests(unittest.TestCase):
 
         memory = Neo4jLongTerm(self.client)
         entry = memory.write("repository", "the queue is the only channel", "unit:u-1")
-        self.assertTrue(self.graph.link(entry.id, self.queue, "lead:run-1"))
+        self.assertEqual(self.graph.link_status(entry.id, self.queue, "lead:run-1"), (True, True))
         self.assertTrue(self.graph.link(entry.id, self.queue, "lead:run-2"))  # linking twice is one edge
+        self.assertEqual(self.graph.link_status(entry.id, self.queue, "lead:run-3"), (True, False))
         self.assertEqual(self.graph.entities_of(entry.id), ["the queue"])
         self.assertEqual(
             [row for row in self.graph.mentions() if row["memory"] == entry.id],

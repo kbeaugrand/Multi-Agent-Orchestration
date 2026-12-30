@@ -217,7 +217,9 @@ services:
       - modelrelay
       - neo4j
       - openbao
-    environment:
+      - memory-curator
+    environment: &llm-environment
+      ORCH_CURATION_DIR: /workspace/.curation
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       ORCH_VAULT_URL: "http://openbao:8200"
@@ -252,6 +254,21 @@ services:
       ORCH_AGENT_GID: "10001"
       ORCH_UID: ${ORCH_UID:-1000}
       ORCH_GID: ${ORCH_GID:-1000}
+
+  # The run container is disposable. A single consumer finishes queued reviews
+  # even after the person leaves the chat, without access to the trigger queue.
+  memory-curator:
+    <<: *orchestra
+    profiles: ["llm"]
+    entrypoint: ["python", "-m", "orchestra.curation"]
+    environment: *llm-environment
+    depends_on: [modelrelay, neo4j, openbao]
+    networks: [model, memory, secrets]
+    volumes:
+      - ./workspace:/workspace
+      - ./data:/data:ro
+    cap_add: [DAC_OVERRIDE]
+    restart: unless-stopped
 
   # The web profile. The browser is the only thing that needs the internet, and it
   # must not be able to reach it directly, so:
