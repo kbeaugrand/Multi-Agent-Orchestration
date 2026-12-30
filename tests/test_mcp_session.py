@@ -124,6 +124,28 @@ class SessionTest(unittest.TestCase):
         self.assertIn("127", message)
         self.assertIn("node: not found", message)
 
+    def test_an_unanswered_tool_call_says_what_the_server_listed(self) -> None:
+        """A tool name the server does not know is the likeliest reason a call goes unanswered.
+
+        The session answers `initialize` and `tools/list` and then nothing; the message now
+        names the tools it did list and repeats the container's stderr (#200).
+        """
+        listed = "\n".join(ANSWERS.splitlines()[:2])
+        outcome = _outcome(listed)
+        outcome["outcome"]["stderr"] = "chromium: cannot open display"
+        with tempfile.TemporaryDirectory() as tmp:
+            install_dir = _install(Path(tmp))
+            with mock.patch("orchestra.queue.submit", return_value="r1"), mock.patch(
+                "orchestra.queue.await_result", return_value=outcome
+            ), self.assertRaises(mcpmod.McpSessionError) as caught:
+                mcpmod.session(
+                    "echo-local", install_dir=install_dir, queue_dir=Path(tmp), unit_id="u1",
+                    tool="browser_navigate",
+                )
+        message = str(caught.exception)
+        self.assertIn("echo", message)
+        self.assertIn("cannot open display", message)
+
     def test_a_refused_tool_call_is_an_error(self) -> None:
         refusal = json.dumps({"jsonrpc": "2.0", "id": 3, "error": {"code": -32601, "message": "no"}})
         with tempfile.TemporaryDirectory() as tmp:

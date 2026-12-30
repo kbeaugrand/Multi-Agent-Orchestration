@@ -384,7 +384,16 @@ def session(
     if tool:
         call = replies.get(3)
         if call is None:
-            raise McpSessionError(f"{name} did not answer tools/call for {tool}")
+            # Same rule as a server that will not start: the container's own words travel with
+            # the failure, and the tools it did list, because a name it does not know is the
+            # most likely reason a call goes unanswered (#200).
+            said = " ".join(str(outcome.get("stderr", "")).split())[-600:]
+            known = ", ".join(tools) or "none"
+            raise McpSessionError(
+                f"{name} did not answer tools/call for {tool} "
+                f"(exit {outcome.get('exit_code')}; it listed: {known})"
+                + (f": {said}" if said else "")
+            )
         if "error" in call:
             raise McpSessionError(f"{name} refused {tool}: {call['error']}")
         result = call.get("result")
