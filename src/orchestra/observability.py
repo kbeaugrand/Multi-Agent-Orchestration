@@ -97,6 +97,31 @@ def _failure_section(failure: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _web_section(web: Mapping[str, Any]) -> list[str]:
+    """What the run did in a browser, action by action, and where the pictures are (#200)."""
+    steps = web.get("steps") or []
+    lines = ["## Browser", "", f"{len(steps)} action(s), {len(web.get('images') or [])} screenshot(s).", ""]
+    lines += ["| unit | tool | target | result | took |", "| --- | --- | --- | --- | --- |"]
+    for step in steps:
+        lines.append(
+            "| `{unit}` | `{tool}` | {target} | exit {code} | {ms} ms |".format(
+                unit=step.get("unit", ""),
+                tool=step.get("tool", ""),
+                target=str(step.get("target", "") or "-")[:80],
+                code=step.get("exit_code", 0),
+                ms=step.get("duration_ms", 0),
+            )
+        )
+    images = web.get("images") or []
+    if images:
+        lines += ["", "Screenshots, kept with the run:", ""]
+        lines += [f"- `{path}`" for path in images]
+    if web.get("error"):
+        lines += ["", f"The trace could not be read: {web['error']}"]
+    lines.append("")
+    return lines
+
+
 def render_report(
     *,
     run_id: str,
@@ -111,6 +136,7 @@ def render_report(
     skill_job: Mapping[str, Any] | None = None,
     skill_search: Mapping[str, Any] | None = None,
     failure: Mapping[str, Any] | None = None,
+    web: Mapping[str, Any] | None = None,
 ) -> str:
     """Render the run report that a human actually reads."""
     lines = [
@@ -135,6 +161,8 @@ def render_report(
     ]
     if failure:
         lines += _failure_section(failure)
+    if web and web.get("steps"):
+        lines += _web_section(web)
     lines += [
         "## Units",
         "",

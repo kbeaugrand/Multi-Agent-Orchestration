@@ -172,7 +172,7 @@ class Toolbox:
             agent = f"worker:{self.unit_id}"
             tool = kwargs.get("tool")
             if tool:
-                return mcpmod.session(
+                result = mcpmod.session(
                     server,
                     install_dir=install_dir,
                     queue_dir=queue_dir,
@@ -183,6 +183,8 @@ class Toolbox:
                     timeout_s=timeout_s,
                     env=self.config.web_env(),
                 )
+                self._record_browser_step(server, str(tool), kwargs.get("arguments"), result)
+                return result
             return mcpmod.spawn(
                 server,
                 install_dir=install_dir,
@@ -194,6 +196,54 @@ class Toolbox:
             )
 
         return call
+
+    def _record_browser_step(
+        self, server: str, tool: str, arguments: Any, result: dict[str, Any]
+    ) -> None:
+        """One line per browser action, and the screenshots that came back (#200).
+
+        Kevin's request: a worker that drives a browser must say what it did, and keep the
+        pictures. The worker cannot write the run's own directory, so it writes under its own
+        `artifacts/web/`, and the lead - which owns the run - moves them to `runs/<run>/web/`
+        and records them.
+        """
+        import base64
+        import json as _json
+        import time as _time
+
+        run_dir = self.run_dir or f"runs/{self.config.run_id if self.config else 'run'}"
+        steps_dir = f"{run_dir}/artifacts/web"
+        saved: list[str] = []
+        for index, image in enumerate(result.get("images") or [], 1):
+            data = str(image.get("data", ""))
+            if not data:
+                continue
+            suffix = ".png" if "png" in str(image.get("mime", "")) else ".bin"
+            relative = f"{steps_dir}/{self.unit_id}-{tool}-{index}{suffix}"
+            try:
+                self.sandbox.write_bytes(relative, base64.b64decode(data))
+            except (ValueError, OSError) as exc:  # a bad image must not fail the call
+                self.calls.append(f"mcp:{server}:screenshot-failed:{exc}")
+                continue
+            saved.append(relative)
+        wanted = arguments if isinstance(arguments, dict) else {}
+        target = wanted.get("url") or wanted.get("selector") or wanted.get("element") or ""
+        line = {
+            "at": _time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "unit": self.unit_id,
+            "server": server,
+            "tool": tool,
+            "target": str(target)[:200],
+            "exit_code": int(result.get("exit_code", 0)),
+            "duration_ms": int(float(result.get("duration_s", 0.0)) * 1000),
+            "images": saved,
+        }
+        path = f"{steps_dir}/steps.jsonl"
+        try:
+            existing = self.sandbox.read_text(path) if self.sandbox.exists(path) else ""
+        except OSError:
+            existing = ""
+        self.sandbox.write_text(path, existing + _json.dumps(line, sort_keys=True) + "\n")
 
     def _workspace_write(self, relative: str, text: str) -> str:
         if self.deliverable:

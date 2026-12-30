@@ -172,6 +172,26 @@ class Sandbox:
         self.bytes_written += len(payload)
         return path
 
+    def read_bytes(self, relative: str) -> bytes:
+        """The bytes of a workspace file, for what is not text: a screenshot (#200)."""
+        return self.wpath(relative, write=False).read_bytes()
+
+    def write_bytes(self, relative: str, payload: bytes) -> Path:
+        """The same write, for a file that is not text: a screenshot, a captured page (#200)."""
+        if isinstance(self.inputs_root, Path) and str(relative).startswith("data/"):
+            raise ReadOnlyViolation("the inputs tree is read-only")
+        if self.bytes_written + len(payload) > self.write_quota_bytes:
+            raise QuotaExceeded(
+                f"write quota exceeded: {self.bytes_written + len(payload)} > {self.write_quota_bytes} bytes"
+            )
+        path = self.wpath(relative, write=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
+        self.bytes_written += len(payload)
+        return path
+
     def remove_tree(self, relative: str) -> None:
         path = self.wpath(relative, write=True)
         if path == self.workspace_root:
