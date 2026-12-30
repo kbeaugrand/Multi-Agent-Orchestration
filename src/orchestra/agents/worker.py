@@ -72,6 +72,12 @@ class Toolbox:
         self.run_dir = run_dir.rstrip("/")
         self.web_hosts = web_hosts
         self.calls: list[str] = []
+        #: The screenshots this unit took, as data the model can be given (#200). A browser
+        #: answers with an image; whether that image reaches the model is the deployment's
+        #: decision, and the trace says which it was.
+        self.vision: list[dict[str, str]] = []
+        #: True when a screenshot was kept but the model was not given it.
+        self.vision_withheld = False
         self.written: list[str] = []
         self.tokens_in = 0
         self.tokens_out = 0
@@ -197,6 +203,14 @@ class Toolbox:
 
         return call
 
+    def _vision_on(self) -> bool:
+        return bool(self.config is not None and getattr(self.config, "vision_images", False))
+
+    def _vision_cap(self) -> int:
+        if self.config is None:
+            return 0
+        return max(0, int(getattr(self.config, "vision_max_images", 0) or 0))
+
     def _record_browser_step(
         self, server: str, tool: str, arguments: Any, result: dict[str, Any]
     ) -> None:
@@ -226,6 +240,7 @@ class Toolbox:
                 self.calls.append(f"mcp:{server}:screenshot-failed:{exc}")
                 continue
             saved.append(relative)
+            self.vision.append({"mime": str(image.get("mime", "image/png")), "data": data})
         wanted = arguments if isinstance(arguments, dict) else {}
         target = wanted.get("url") or wanted.get("selector") or wanted.get("element") or ""
         line = {
@@ -237,6 +252,8 @@ class Toolbox:
             "exit_code": int(result.get("exit_code", 0)),
             "duration_ms": int(float(result.get("duration_s", 0.0)) * 1000),
             "images": saved,
+            # What the model was given, not what was kept: the report says which (#200).
+            "vision": self._vision_on(),
         }
         path = f"{steps_dir}/steps.jsonl"
         try:
@@ -299,8 +316,15 @@ class Toolbox:
         answered = False
         if call_file is not None:
             self._record_call(call_file, tag=tag, model=model, prompt=user)
+        found = dict(metadata or {})
+        if self.vision:
+            if self._vision_on():
+                found["images"] = self.vision[-self._vision_cap():]
+            else:
+                # Kept, not shown: the run says so rather than implying the model saw the page.
+                self.vision_withheld = True
         try:
-            completion = self.provider.complete(tag=tag, system=system, user=user, metadata=metadata or {})
+            completion = self.provider.complete(tag=tag, system=system, user=user, metadata=found)
             answered = True
         except BaseException as exc:
             # A unit that dies on a provider leaves what it was asking, and why it stopped.

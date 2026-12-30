@@ -116,6 +116,14 @@ def _web_section(web: Mapping[str, Any]) -> list[str]:
     if images:
         lines += ["", "Screenshots, kept with the run:", ""]
         lines += [f"- `{path}`" for path in images]
+        shown = any(step.get("vision") for step in steps)
+        if not shown:
+            # A picture the model never saw is not evidence the model read the page (#200).
+            lines += [
+                "",
+                "These screenshots were **not** sent to the model: set `ORCH_VISION_IMAGES=1` "
+                "for a model that reads images, and the next turn carries them.",
+            ]
     if web.get("error"):
         lines += ["", f"The trace could not be read: {web['error']}"]
     lines.append("")
