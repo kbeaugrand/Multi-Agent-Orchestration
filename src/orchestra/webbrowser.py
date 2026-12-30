@@ -105,6 +105,45 @@ class WebBrowser:
         )
         return {"selector": selector, "secret": name}
 
+    def act(self, url: str, fields: dict[str, str], *, submit: str = "",
+            vault: Vault, host: str = "") -> dict[str, Any]:
+        """Fill a form from the vault and submit it, in one session (#229).
+
+        A login is a sequence, and `/fill` closes the page after one selector. This keeps the
+        page open from the first field to the click, and answers with where it landed: the
+        caller needs `login` to decide whether the credential worked or has to be asked for
+        again.
+
+        The references are `secret://NAME`, as everywhere else: the value exists in this
+        process for the length of the call, is typed, and is dropped. What is recorded is the
+        name of each secret and the selector it went into, never a value.
+        """
+        self._decide(url, "POST")
+        resolved: dict[str, str] = {}
+        recorded: list[str] = []
+        for selector, reference in fields.items():
+            if not reference.startswith("secret://"):
+                raise WebRefused(f"act takes secret:// references, not values: {reference!r}")
+            name = reference[len("secret://"):]
+            try:
+                resolved[selector] = vault.resolve(reference)
+            except VaultError as exc:
+                raise WebRefused(str(exc)) from exc
+            recorded.append(f"secret://{name} into {selector}")
+        answer = self._post("/act", {"url": url, "fields": resolved, "submit": submit})
+        self._require_proxy(answer)
+        self.record(
+            {"host": host, "port": 0, "method": "ACT", "allowed": True,
+             "reason": "filled " + ", ".join(recorded) + (f" then clicked {submit}" if submit else "")}
+        )
+        return {
+            "url": str(answer.get("url", url)),
+            "title": str(answer.get("title", "")),
+            "status": int(answer.get("status", 0) or 0),
+            "text": str(answer.get("text", "")),
+            "login": bool(answer.get("login")),
+        }
+
     def screenshot(self, url: str, name: str = "page") -> Path:
         self._decide(url, "GET")
         answer = self._post("/screenshot", {"url": url})
