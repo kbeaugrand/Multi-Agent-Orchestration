@@ -426,8 +426,10 @@ make docker-check         # build + prove the isolation from inside
 make docker-llm           # the demo against the model in .env (LM Studio)
 
 # the make targets export ORCH_UID/ORCH_GID so the container can write to the
-# bind-mounted ./workspace; with plain docker compose, do the same:
-ORCH_UID=$(id -u) ORCH_GID=$(id -g) docker compose --profile demo run --rm orchestra demo
+# bind-mounted ./workspace, and ORCH_HOST_WORKSPACE so the trigger can mount a unit
+# directory into the container it starts; with plain docker compose, do the same:
+ORCH_UID=$(id -u) ORCH_GID=$(id -g) ORCH_HOST_WORKSPACE=$PWD/workspace \
+  docker compose --profile demo run --rm orchestra demo
 # (on Windows they are skipped: Docker Desktop mounts ignore Unix ownership)
 ```
 
