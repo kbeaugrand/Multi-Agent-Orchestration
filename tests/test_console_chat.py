@@ -292,8 +292,16 @@ class SessionCommandTest(unittest.TestCase):
         # task nobody asked for; `run` has to name the profile to reach the service.
         self.assertEqual(
             call.call_args.args[0][:8],
-            ["docker", "compose", "--profile", "demo", "run", "--rm", "-it", "orchestra"],
+            ["docker", "compose", "--profile", "demo", "run", "--rm", "-it", "--name"],
         )
+        built = call.call_args.args[0]
+        # A one-off run carries the project's labels, so Docker Desktop files it under the
+        # stack instead of leaving it beside (#160), and its name carries the run.
+        self.assertIn("com.docker.compose.project=multi-agent-orchestration", built)
+        self.assertIn("com.docker.compose.service=orchestra", built)
+        self.assertIn("multi-agent-orchestration-orchestra-run-adhoc", built)
+        # The child is bounded: a command that waits forever leaves a container behind.
+        self.assertIn("timeout", call.call_args.kwargs)
 
     def test_start_uses_the_llm_profile_when_asked(self) -> None:
         with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
@@ -603,3 +611,41 @@ class StartupAttachTest(unittest.TestCase):
         status, client, _ = cli._attach_console(self.socket, time.time() + 0.5)
         self.assertIn(status, {cli.ATTACH_TIMEOUT, cli.ATTACH_CLOSED})
         self.assertIsNone(client)
+
+
+class OneOffRunTest(unittest.TestCase):
+    """A one-off run belongs to the project and cannot outlive its command (#160)."""
+
+    def test_the_project_name_comes_from_compose_not_from_a_constant(self) -> None:
+        from orchestra.cli import _compose_project
+
+        self.assertEqual(_compose_project(), "multi-agent-orchestration")
+
+    def test_the_environment_wins_over_the_file(self) -> None:
+        import os
+
+        from orchestra.cli import _compose_project
+
+        with mock.patch.dict(os.environ, {"COMPOSE_PROJECT_NAME": "elsewhere"}):
+            self.assertEqual(_compose_project(), "elsewhere")
+
+    def test_a_run_that_hangs_is_stopped_and_says_so(self) -> None:
+        import subprocess
+
+        err = io.StringIO()
+
+        # A workspace of its own: without one the default is /workspace, which a CI runner
+        # does not let the process create, and this test is about the timeout.
+        with tempfile.TemporaryDirectory() as workspace, mock.patch.dict(
+            os.environ, {"ORCH_WORKSPACE": workspace}
+        ), mock.patch.object(console_link, "probe", return_value=False), mock.patch(
+            "orchestra.cli._compose", return_value=0
+        ), mock.patch(
+            "orchestra.cli._run_child", side_effect=subprocess.TimeoutExpired("docker", 3600)
+        ), redirect_stderr(err):
+            code = _cmd_chat(_args(start=True, mock=True))
+        self.assertEqual(code, 124)
+        message = err.getvalue()
+        self.assertIn("was still going after 3600s", message)
+        self.assertIn("ORCH_CLI_RUN_TIMEOUT_S", message)
+        self.assertIn("keeps what was already done", message)
