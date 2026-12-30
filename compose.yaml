@@ -235,6 +235,13 @@ services:
         target: /workspace/runs
         volume:
           subpath: runs
+      # The catalog the supervisor records the run in, and the journal SQLite writes beside
+      # it. Still a subdirectory: the workspace root is the trigger's alone (#186).
+      - type: volume
+        source: workspace
+        target: /workspace/state
+        volume:
+          subpath: state
       - queue:/queue
     # Long-term memory lives in Neo4j, so this container is no longer on no network at
     # all: it joins `memory`, an internal network whose only other member is the
@@ -351,6 +358,13 @@ services:
         target: /workspace/runs
         volume:
           subpath: runs
+      # The catalog the supervisor records the run in, and the journal SQLite writes beside
+      # it. Still a subdirectory: the workspace root is the trigger's alone (#186).
+      - type: volume
+        source: workspace
+        target: /workspace/state
+        volume:
+          subpath: state
       - queue:/queue
     # No extra_hosts here: host.docker.internal must resolve to the relay on the
     # internal network, not to a host address this container has no route to.

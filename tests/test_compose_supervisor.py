@@ -78,7 +78,7 @@ class SupervisorServiceTest(unittest.TestCase):
         # because the trigger is the one container that may write the workspace root.
         for name in ("orchestra", "orchestra-llm"):
             with self.subTest(service=name):
-                self.assertEqual(workspace_subpaths(block(self.text, name)), ["runs"])
+                self.assertEqual(workspace_subpaths(block(self.text, name)), ["runs", "state"])
                 self.assertIn("- queue:/queue", block(self.text, name))
 
     def test_a_service_that_mounts_a_subdirectory_waits_for_it(self) -> None:

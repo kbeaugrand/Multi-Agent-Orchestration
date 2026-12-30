@@ -88,6 +88,10 @@ SUPERVISOR = Role(
         # trigger alone - a container that can write it can write every other run, the
         # profile files and the catalog.
         Mount("runs", "/workspace/runs", "rw"),
+        # The catalog: the supervisor records the run and every call in it, and SQLite writes
+        # its journal next to the database, so the directory is the mount (#186 keeps it a
+        # subdirectory - the workspace root is the trigger's alone).
+        Mount("state", "/workspace/state", "rw"),
         # It asks for the lead the way the lead asks for a unit: one request file.
         Mount("", "/queue", "rw", queue=True),
     ),

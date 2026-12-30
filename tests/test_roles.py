@@ -54,7 +54,7 @@ class RoleTableTest(unittest.TestCase):
         prepared = roles.mounts("supervisor", run_id="run-0000000001")
         self.assertEqual(
             [(mount.target, mount.mode) for mount in prepared],
-            [("/workspace/runs", "rw"), ("/queue", "rw")],
+            [("/workspace/runs", "rw"), ("/workspace/state", "rw"), ("/queue", "rw")],
         )
 
     def test_a_unit_mounts_exactly_its_own_directory(self) -> None:
