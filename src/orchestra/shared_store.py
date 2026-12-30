@@ -86,7 +86,12 @@ class Grant:
             # (the real store answered 403 on CreateUser with "Admin:pages"). So the
             # orchestrator's identity administers the store, which is exactly why its key
             # lives in the orchestrator and nowhere else.
+            # Bare, and scoped to the store's own "admin" bucket: the cluster-wide action is
+            # what an environment credential gets, and the bucket-scoped form is what the
+            # policy engine accepts for the IAM calls. Both, because which one authorises
+            # CreateUser is the store's business, not ours - and neither is granted to a unit.
             actions.append("Admin")
+            actions.append("Admin:admin")
         for prefix in self.read:
             actions.append(f"Read:{bucket}/{prefix}*")
             actions.append(_list_action(bucket, prefix))
