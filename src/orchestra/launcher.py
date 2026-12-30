@@ -164,6 +164,29 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
         raise LaunchRefused("the unit directory may not contain the store")
 
 
+def volume_mount(volume: str, mount: roles.Mount) -> list[str]:
+    """The argv for one mount of the workspace volume.
+
+    A role names a directory of the workspace, and a named volume cannot be narrowed with
+    ``-v``: ``volume-subpath`` is the option that keeps each role's isolation intact once
+    the workspace stops being a directory (#184). It needs Docker Engine 26.0 or newer, and
+    it refuses a subdirectory that does not exist - the good failure, where a bind source
+    the daemon creates is a silent empty mount. A role that mounts the whole workspace
+    asks for no subpath.
+    """
+    if not mount.source:
+        return ["-v", f"{volume}:{mount.target}:{mount.mode}"]
+    options = [
+        "type=volume",
+        f"src={volume}",
+        f"dst={mount.target}",
+        f"volume-subpath={mount.source}",
+    ]
+    if mount.mode == "ro":
+        options.append("ro")
+    return ["--mount", ",".join(options)]
+
+
 def docker_args(
     request: ContainerRequest,
     *,
@@ -171,7 +194,7 @@ def docker_args(
     name: str,
     mounts: tuple[Mount, ...],
     network: str = "none",
-    host_workspace: Path | None = None,
+    workspace_volume: str = "",
     verb: str = "run",
 ) -> list[str]:
     """Build the ``docker`` argv for a validated request.
@@ -215,18 +238,13 @@ def docker_args(
     for mount in mounts:
         if mount.queue:
             # A named volume: the daemon resolves it, not this container's filesystem.
-            source = roles.queue_volume()
+            args += ["-v", f"{roles.queue_volume()}:{mount.target}:{mount.mode}"]
         elif mount.inputs:
-            source = roles.inputs_source(request.inputs)
-        elif host_workspace is not None:
-            # The daemon resolves bind sources on the host, not inside this container.
-            # When the launcher runs in a container with the workspace mounted, the host
-            # path of that same directory must be passed in, or the sibling gets an empty
-            # mount.
-            source = str(Path(host_workspace) / mount.source)
+            args += ["-v", f"{roles.inputs_source(request.inputs)}:{mount.target}:{mount.mode}"]
+        elif workspace_volume:
+            args += volume_mount(workspace_volume, mount)
         else:
-            source = str(workspace / mount.source)
-        args += ["-v", f"{source}:{mount.target}:{mount.mode}"]
+            args += ["-v", f"{workspace / mount.source}:{mount.target}:{mount.mode}"]
     for key, value in sorted(request.env.items()):
         args += ["--env", f"{key}={value}"]
     # Name only: the value travels in the docker client's environment, never in argv.
@@ -301,18 +319,20 @@ def execute(
         raise LaunchRefused(str(exc)) from None
     networks = [roles.network_name(name) for name in (request.network, *request.extra_networks)]
     name = roles.container_name(role.name, request.unit_id, _secrets.token_hex(4))
-    host_workspace = os.environ.get("ORCH_HOST_WORKSPACE", "").strip()
-    host = Path(host_workspace) if host_workspace else None
+    volume = roles.workspace_volume()
     inside = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
-    if host is None and inside and any(not mount.queue and not mount.inputs for mount in prepared):
-        # The daemon resolves a bind source on the host, not inside this container. Without
-        # the host path the sibling gets an empty directory, and the failure surfaces much
-        # later as "no such file" inside a container nobody is looking at. It is a refusal
-        # only where the two differ: on a bare host the paths are the same ones.
+    if not volume and inside and any(
+        not mount.queue and not mount.inputs for mount in prepared
+    ):
+        # With a directory workspace the daemon resolves the bind source on the host, not
+        # inside this container, so a launcher in a container cannot know that path. The
+        # failure would surface much later as an empty directory inside a container nobody
+        # is looking at, so it is a refusal here - and the answer is a volume name, which
+        # the daemon resolves itself (#184).
         raise LaunchRefused(
-            "ORCH_HOST_WORKSPACE is not set: this trigger runs in a container, and the "
-            "daemon would resolve the bind source on the host, giving the container an "
-            "empty mount"
+            f"{roles.WORKSPACE_VOLUME_ENV} is not set: this trigger runs in a container and "
+            "this deployment keeps the workspace in a directory, so the daemon would resolve "
+            "the bind source on the host and give the container an empty mount"
         )
     if inside and any(mount.inputs for mount in prepared) and not os.environ.get(roles.INPUTS_HOST_ENV, "").strip():
         # Same reason for the inputs: the fallback is this process's own path, which the
@@ -333,7 +353,7 @@ def execute(
         if len(networks) == 1:
             args = docker_args(
                 request, workspace=workspace, name=name, mounts=prepared,
-                network=networks[0], host_workspace=host,
+                network=networks[0], workspace_volume=volume,
             )
             completed = runner(
                 args,
@@ -352,7 +372,7 @@ def execute(
             created = runner(
                 docker_args(
                     request, workspace=workspace, name=name, mounts=prepared,
-                    network=networks[0], host_workspace=host, verb="create",
+                    network=networks[0], workspace_volume=volume, verb="create",
                 ),
                 capture_output=True,
                 timeout=CONNECT_TIMEOUT_S,

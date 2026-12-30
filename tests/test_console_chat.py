@@ -338,15 +338,16 @@ class SessionCommandTest(unittest.TestCase):
             [mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"])],
         )
 
-    def test_start_tells_the_trigger_where_the_workspace_and_inputs_are_on_the_host(self) -> None:
-        # The daemon resolves the lead's bind sources on the host: without these the trigger
-        # refuses the lead, or hands it an empty /data. `.env` and the shell keep their say.
+    def test_start_tells_the_trigger_where_the_inputs_are_on_the_host(self) -> None:
+        # The workspace is a named volume now, so only the inputs are a host path: the daemon
+        # resolves that bind source there, and without it the lead reads an empty /data.
+        # `.env` and the shell keep their say.
         (self.workspace / ".env").write_text("ORCH_HOST_INPUTS=/srv/corpus\n", encoding="utf-8")
         cwd = os.getcwd()
         os.chdir(self.workspace)
         try:
             with mock.patch.dict(
-                os.environ, {"ORCH_HOST_WORKSPACE": "", "ORCH_HOST_INPUTS": ""}
+                os.environ, {"ORCH_HOST_INPUTS": ""}
             ), mock.patch.object(console_link, "probe", return_value=False), mock.patch(
                 "subprocess.call", return_value=0
             ) as call:
@@ -358,7 +359,7 @@ class SessionCommandTest(unittest.TestCase):
         self.assertEqual(len(call.call_args_list), 3)
         for each in call.call_args_list:
             env = each.kwargs["env"]
-            self.assertEqual(env["ORCH_HOST_WORKSPACE"], (self.workspace / "workspace").resolve().as_posix())
+            self.assertNotIn("ORCH_HOST_WORKSPACE", env)
             self.assertNotIn("ORCH_HOST_INPUTS", env)
 
     def test_start_local_runs_the_session_on_the_host(self) -> None:

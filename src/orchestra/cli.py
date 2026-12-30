@@ -741,12 +741,12 @@ def _dotenv_value(name: str) -> str:
 def _compose_env() -> dict[str, str]:
     """The environment every `docker compose` call of `chat --start` runs with.
 
-    The trigger starts the lead, and the daemon resolves a bind source on the host: without
-    the host paths of ./workspace and ./data the trigger refuses the lead, or hands it an
-    empty /data. A value the shell or `.env` already gives wins.
+    The workspace is a named volume, so only the inputs are a host path: the daemon resolves
+    that bind source on the host, and without it the lead reads an empty /data. A value the
+    shell or `.env` already gives wins.
     """
     env = dict(os.environ)
-    for name, folder in (("ORCH_HOST_WORKSPACE", "workspace"), ("ORCH_HOST_INPUTS", "data")):
+    for name, folder in (("ORCH_HOST_INPUTS", "data"),):
         if env.get(name, "").strip():
             continue
         # Compose prefers the shell to `.env` even when the shell's value is empty.

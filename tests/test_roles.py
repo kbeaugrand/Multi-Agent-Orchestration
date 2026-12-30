@@ -20,9 +20,8 @@ class RoleTableTest(unittest.TestCase):
 
     def test_no_agent_role_mounts_the_workspace_root(self) -> None:
         # The workspace root is what made "which files does this one need" unanswerable.
-        # The supervisor is the exception, and it is the only one: it creates and hands over
-        # the directories the lead mounts, which is a write to the workspace and no work in it.
-        for name in ("lead", "curator", "unit"):
+        # Since #186 there is no exception: the supervisor mounts the run tree too.
+        for name in ("supervisor", "lead", "curator", "unit"):
             for mount in roles.mounts(name, run_id="run-0000000001", unit_id="unit-0001"):
                 self.assertNotEqual(mount.target, "/workspace", name)
                 if not (mount.queue or mount.inputs):
@@ -49,11 +48,13 @@ class RoleTableTest(unittest.TestCase):
         self.assertEqual([mount.target for mount in unit], ["/unit"])
         self.assertFalse(any("profile" in mount.source or "profile" in mount.target for mount in unit))
 
-    def test_the_supervisor_mounts_the_workspace_and_the_queue(self) -> None:
+    def test_the_supervisor_mounts_the_run_tree_and_the_queue(self) -> None:
+        # #186: the run tree, not the workspace root. The root is the trigger's alone, so no
+        # container of a run - supervisor included - can write another run or the profile.
         prepared = roles.mounts("supervisor", run_id="run-0000000001")
         self.assertEqual(
             [(mount.target, mount.mode) for mount in prepared],
-            [("/workspace", "rw"), ("/queue", "rw")],
+            [("/workspace/runs", "rw"), ("/workspace/state", "rw"), ("/queue", "rw")],
         )
 
     def test_a_unit_mounts_exactly_its_own_directory(self) -> None:
@@ -96,6 +97,23 @@ class RoleTableTest(unittest.TestCase):
         lead = {mount.target: mount.mode for mount in roles.mounts("lead", run_id="run-0000000001")}
         self.assertEqual(lead["/data"], "ro")
         self.assertEqual(lead["/workspace/runs/run-0000000001"], "rw")
+
+
+class PrepareWorkspaceTest(unittest.TestCase):
+    def test_it_creates_every_directory_a_service_mounts(self) -> None:
+        # #186: a service mounts a subdirectory of the volume when it is created, and Docker
+        # refuses a subpath that does not exist. The trigger prepares them all, at startup.
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            created = roles.prepare_workspace(root)
+            self.assertEqual(sorted(path.name for path in created), sorted(roles.WORKSPACE_SCAFFOLDING))
+            for path in created:
+                self.assertTrue(path.is_dir())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o777)
+            # Idempotent: a restart finds them there and creates nothing.
+            self.assertEqual(roles.prepare_workspace(root), [])
 
 
 class ScaffoldingTest(unittest.TestCase):

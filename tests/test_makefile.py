@@ -53,11 +53,13 @@ class MakefilePlatformTest(unittest.TestCase):
         self.assertIn("-m orchestra serve --port 8080", printed)
         self.assertNotIn("set \"ORCH_WORKSPACE", printed)
 
-    def test_the_host_workspace_prefix_is_per_platform(self) -> None:
+    def test_the_host_inputs_prefix_is_per_platform(self) -> None:
         windows_block = self.text.split("ifeq ($(OS),Windows_NT)", 1)[1].split("else", 1)[0]
-        self.assertIn('HOST_ENV := set "ORCH_HOST_WORKSPACE=$(WORKSPACE)" &&', windows_block)
+        self.assertIn('HOST_ENV := set "ORCH_HOST_INPUTS=$(INPUTS)" &&', windows_block)
         posix_block = self.text.split("ifeq ($(OS),Windows_NT)", 1)[1].split("else", 1)[1].split("endif", 1)[0]
-        self.assertIn("HOST_ENV := ORCH_HOST_WORKSPACE=$(WORKSPACE)", posix_block)
+        self.assertIn("HOST_ENV := ORCH_HOST_INPUTS=$(INPUTS)", posix_block)
+        # The workspace is a named volume (#184): no target passes a host path for it.
+        self.assertNotIn("ORCH_HOST_WORKSPACE", self.text)
 
 
 class RunTargetsTest(unittest.TestCase):
@@ -111,5 +113,7 @@ class RunTargetsTest(unittest.TestCase):
         printed = subprocess.run(
             ["make", "-n", "docker-demo"], capture_output=True, text=True, check=True
         ).stdout
-        self.assertIn("ORCH_HOST_WORKSPACE=", printed)
+        self.assertIn("ORCH_HOST_INPUTS=", printed)
+        # The workspace is a volume the trigger names, not a host path (#184).
+        self.assertNotIn("ORCH_HOST_WORKSPACE", printed)
         self.assertIn("docker compose --profile demo run --rm orchestra demo", printed)
