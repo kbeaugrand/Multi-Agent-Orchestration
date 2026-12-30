@@ -8,12 +8,15 @@ with a fresh context and a small environment.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import posixpath
 import sys
 import time
 import traceback
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -171,9 +174,59 @@ class Toolbox:
         self.written.append(posixpath.normpath(str(relative).replace("\\", "/")))
         return relative
 
+    def _call_file(self) -> Path | None:
+        """Where this unit records the call it is waiting on, if it has a directory.
+
+        A unit cannot write the run's catalog: it mounts only its own directory, and a unit
+        that could write the chain could rewrite the run's record. It does not need to - the
+        console reads the workspace, and the unit already writes here.
+        """
+        configured = os.environ.get("ORCH_UNIT_DIR", "").strip()
+        if configured:
+            directory = Path(configured)
+        elif self.config is not None and self.unit_id and self.run_dir:
+            directory = Path(self.config.workspace) / self.run_dir / "exec" / self.unit_id
+        else:
+            return None
+        return directory / "call.json" if directory.is_dir() else None
+
+    def _record_call(
+        self, path: Path, *, tag: str, model: str, prompt: str, error: BaseException | None = None
+    ) -> None:
+        """One small file: what is being asked, of which model, since when (#177)."""
+        record: dict[str, Any] = {
+            "unit": self.unit_id,
+            "actor": f"worker:{self.unit_id}",
+            "kind": tag,
+            "model": model,
+            "prompt": prompt,
+            "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        if error is not None:
+            record["error"] = str(error)
+            record["error_class"] = type(error).__name__
+        with contextlib.suppress(OSError):
+            path.write_text(json.dumps(record, indent=1), encoding="utf-8")
+
     def complete(self, *, tag: str, system: str, user: str, metadata: dict[str, Any] | None = None) -> str:
         """One model call on behalf of this unit, counted and recorded."""
-        completion = self.provider.complete(tag=tag, system=system, user=user, metadata=metadata or {})
+        call_file = self._call_file()
+        model = getattr(self.config, "model_worker", "") if self.config is not None else ""
+        answered = False
+        if call_file is not None:
+            self._record_call(call_file, tag=tag, model=model, prompt=user)
+        try:
+            completion = self.provider.complete(tag=tag, system=system, user=user, metadata=metadata or {})
+            answered = True
+        except BaseException as exc:
+            # A unit that dies on a provider leaves what it was asking, and why it stopped.
+            if call_file is not None:
+                self._record_call(call_file, tag=tag, model=model, prompt=user, error=exc)
+            raise
+        finally:
+            if call_file is not None and answered:
+                with contextlib.suppress(OSError):
+                    call_file.unlink()
         self.tokens_in += completion.tokens_in
         self.tokens_out += completion.tokens_out
         self.exchanges.append(

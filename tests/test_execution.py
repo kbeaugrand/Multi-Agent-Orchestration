@@ -170,13 +170,18 @@ class StoreNetworkTests(unittest.TestCase):
     def test_a_unit_is_started_on_the_store_network_with_its_credential(self) -> None:
         request = self._run(({"ORCH_S3_URL": "http://store:8333"}, {"ORCH_S3_ACCESS_KEY": "minted"}))
         self.assertEqual(request.network, "store")  # type: ignore[attr-defined]
-        self.assertEqual(request.env, {"ORCH_S3_URL": "http://store:8333"})  # type: ignore[attr-defined]
+        # The unit directory is where a unit records the call it is waiting on (#177).
+        self.assertEqual(
+            request.env,  # type: ignore[attr-defined]
+            {"ORCH_S3_URL": "http://store:8333", "ORCH_UNIT_DIR": "/unit"},
+        )
         self.assertEqual(request.secret_env, {"ORCH_S3_ACCESS_KEY": "minted"})  # type: ignore[attr-defined]
 
     def test_without_a_store_the_unit_keeps_no_network_and_no_credential(self) -> None:
         request = self._run(({}, {}))
         self.assertEqual(request.network, "none")  # type: ignore[attr-defined]
-        self.assertEqual(request.env, {})  # type: ignore[attr-defined]
+        # Nothing of the store: the only variable is where the unit records its call (#177).
+        self.assertEqual(request.env, {"ORCH_UNIT_DIR": "/unit"})  # type: ignore[attr-defined]
         self.assertEqual(request.secret_env, {})  # type: ignore[attr-defined]
 
 
