@@ -79,6 +79,9 @@ class ContainerRequest:
     role: str = "unit"
     #: The run the container belongs to. Every role's mounts are relative to it.
     run_id: str = ""
+    #: The inputs path as this process sees it. A role that mounts the inputs needs it,
+    #: and the deployment's host path (ORCH_HOST_INPUTS) wins when it is set.
+    inputs: str = ""
     unit_path: str = ""  # relative to the workspace; a unit's own directory
     timeout_s: int = 30
     network: str = "none"
@@ -213,6 +216,8 @@ def docker_args(
         if mount.queue:
             # A named volume: the daemon resolves it, not this container's filesystem.
             source = roles.queue_volume()
+        elif mount.inputs:
+            source = roles.inputs_source(request.inputs)
         elif host_workspace is not None:
             # The daemon resolves bind sources on the host, not inside this container.
             # When the launcher runs in a container with the workspace mounted, the host
@@ -273,6 +278,8 @@ def execute(
         if any(mount.queue for mount in prepared):
             # Fail here, as a refusal with a reason, rather than inside the argv builder.
             roles.queue_volume()
+        if any(mount.inputs for mount in prepared):
+            roles.inputs_source(request.inputs)
     except RoleError as exc:
         raise LaunchRefused(str(exc)) from None
     networks = [roles.network_name(name) for name in (request.network, *request.extra_networks)]

@@ -228,6 +228,7 @@ class LauncherExecuteTest(unittest.TestCase):
             "run_id": "run-lead-0001",
             "network": "memory",
             "extra_networks": ("secrets", "storage"),
+            "inputs": "/data",
         }
         base.update(overrides)
         return ContainerRequest(**base)  # type: ignore[arg-type]
@@ -266,6 +267,33 @@ class LauncherExecuteTest(unittest.TestCase):
         self.assertIn("proj_queue:/queue:rw", joined)
         self.assertNotIn(f"{self.workspace}:/workspace", joined)
         self.assertIn("--workdir /workspace", joined)
+
+    def test_the_inputs_are_mounted_from_the_host_path_the_deployment_names(self) -> None:
+        # The daemon resolves a bind source on the host: /data inside the supervisor is
+        # not the directory the lead container has to mount.
+        runner = FakeRunner(returncode=0)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "ORCH_QUEUE_VOLUME": "proj_queue",
+                "ORCH_NETWORK_PREFIX": "proj",
+                "ORCH_HOST_INPUTS": "/host/data",
+            },
+        ):
+            execute(self.lead_request(), workspace=self.workspace, store=self.store, runner=runner)
+        self.assertIn("/host/data:/data:ro", " ".join(runner.calls[0]))
+
+    def test_inputs_with_no_path_at_all_are_refused_rather_than_mounted_empty(self) -> None:
+        runner = FakeRunner()
+        with mock.patch.dict(
+            os.environ,
+            {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_HOST_INPUTS": ""},
+            clear=False,
+        ), self.assertRaises(LaunchRefused):
+            execute(
+                self.lead_request(inputs=""), workspace=self.workspace, store=self.store, runner=runner
+            )
+        self.assertEqual(runner.calls, [])
 
     def test_a_unit_may_not_ask_for_a_network_the_lead_uses(self) -> None:
         with self.assertRaises(LaunchRefused):

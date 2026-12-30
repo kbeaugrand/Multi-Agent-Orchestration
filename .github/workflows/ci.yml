@@ -559,6 +559,7 @@ jobs:
         # sibling cannot find its script.
         env:
           ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: docker compose --profile demo run --rm --no-TTY orchestra demo
       - name: a run is a lead container, and it gets only its own run
         # The claim of #166 is that a run is a supervisor and a lead container, and that the
@@ -567,6 +568,7 @@ jobs:
         # table declares - not the ones this file says it declares.
         env:
           ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           docker compose up -d trigger
           docker events --filter type=container \
@@ -615,6 +617,7 @@ jobs:
       - name: prove the isolation from inside
         env:
           ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: docker compose --profile demo run --rm --no-TTY orchestra-cli isolation-check --container
 
       - name: the console serves the workspace on the loopback port
@@ -657,7 +660,7 @@ jobs:
 
       - name: prove it from inside a sibling container
         run: |
-          export ORCH_HOST_WORKSPACE="$PWD/workspace"
+          export ORCH_HOST_WORKSPACE="$PWD/workspace" ORCH_HOST_INPUTS="$PWD/data"
           docker compose up -d trigger
           docker compose ps
           set +e

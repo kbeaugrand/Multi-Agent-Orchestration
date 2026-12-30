@@ -99,6 +99,8 @@ services:
       # The daemon resolves bind sources on the host: the trigger must know the host
       # path of ./workspace or the sibling gets an empty mount.
       ORCH_HOST_WORKSPACE: ${ORCH_HOST_WORKSPACE:-}
+      # And the host path of the inputs: the lead container mounts them read-only.
+      ORCH_HOST_INPUTS: ${ORCH_HOST_INPUTS:-}
       ORCH_LAUNCHER_IMAGE: orchestra-demo:local
       # The lead container needs the queue volume and the deployment's networks, and the
       # trigger is what creates it. These two names are the compose project's own, which is

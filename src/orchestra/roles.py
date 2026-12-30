@@ -33,6 +33,10 @@ QUEUE_VOLUME_ENV = "ORCH_QUEUE_VOLUME"
 #: asks for ``memory``; the container joins ``<prefix>_memory``.
 NETWORK_PREFIX_ENV = "ORCH_NETWORK_PREFIX"
 
+#: The host path of the read-only inputs. The lead container mounts them, and the daemon
+#: resolves a bind source on the host, so the path this process sees is not the one to use.
+INPUTS_HOST_ENV = "ORCH_HOST_INPUTS"
+
 #: What a logical network is called in the deployment. The role names stay short and
 #: stable, and this is the one place the compose naming is spelled out.
 NETWORK_ALIASES = {"store": "storage"}
@@ -53,6 +57,9 @@ class Mount:
     #: A single file rather than a directory: Docker creates a missing bind source as a
     #: directory, so a file mount is touched and handed over before the container starts.
     file: bool = False
+    #: The deployment's read-only inputs. They are not under the workspace, so the host
+    #: path comes from the deployment (ORCH_HOST_INPUTS), not from a relative source.
+    inputs: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,8 +105,9 @@ LEAD = Role(
         Mount("catalog.sqlite", "/workspace/catalog.sqlite", "rw", file=True),
         # It asks for units the way the supervisor asks for it.
         Mount("", "/queue", "rw", queue=True),
-        # The read-only inputs a run is allowed to read.
-        Mount("data", "/data", "ro"),
+        # The read-only inputs a run is allowed to read. They live beside the workspace,
+        # not inside it, so the deployment names their host path.
+        Mount("", "/data", "ro", inputs=True),
     ),
     # The lead is the orchestrator: it plans, remembers, reads its secrets, publishes and
     # reaches the model. Each of these is an internal network whose members are exactly the
@@ -154,6 +162,7 @@ def mounts(
                 mode=mount.mode,
                 queue=mount.queue,
                 file=mount.file,
+                inputs=mount.inputs,
             )
         )
     return tuple(rendered)
@@ -169,6 +178,20 @@ def queue_volume(environment: dict[str, str] | None = None) -> str:
             "the request queue, so a container that needs it cannot be given it"
         )
     return value
+
+
+def inputs_source(container_path: str, environment: dict[str, str] | None = None) -> str:
+    """The bind source for the inputs: the host path if the deployment names one."""
+    env = os.environ if environment is None else environment
+    host = str(env.get(INPUTS_HOST_ENV, "")).strip()
+    if host:
+        return host
+    if not container_path:
+        raise RoleError(
+            "the inputs have no path: this deployment names neither ORCH_HOST_INPUTS nor "
+            "the container's own inputs directory"
+        )
+    return container_path
 
 
 def network_name(logical: str, environment: dict[str, str] | None = None) -> str:
@@ -209,7 +232,7 @@ def prepare(
     """
     prepared = mounts(role, run_id=run_id, unit_id=unit_id, unit_path=unit_path)
     for mount in prepared:
-        if mount.queue:
+        if mount.queue or mount.inputs:
             continue
         path = workspace / mount.source
         if mount.file:

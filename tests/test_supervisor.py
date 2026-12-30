@@ -82,6 +82,9 @@ class LeadRequestTest(SupervisorTestBase):
         self.assertEqual(request.argv, ["python", "-m", "orchestra", "lead"])
         self.assertEqual(request.network, "memory")
         self.assertEqual(request.extra_networks, ("secrets", "storage"))
+        # The launcher refuses anything above its ceiling, and a long wallclock budget plus
+        # the lead's epilogue would ask for more than that.
+        self.assertLessEqual(request.timeout_s, 900)
 
     def test_a_secret_reaches_the_lead_as_a_secret_and_never_in_the_plain_environment(self) -> None:
         request = supervisor.lead_request(self.config)

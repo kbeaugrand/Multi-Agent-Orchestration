@@ -40,7 +40,7 @@ from typing import Any
 
 from . import roles
 from .config import Config
-from .launcher import ContainerRequest
+from .launcher import MAX_TIMEOUT_S, ContainerRequest
 
 CONTROL_FILE = "control.json"
 RESULT_FILE = "lead/result.json"
@@ -120,7 +120,11 @@ def lead_request(config: Config, *, image: str = "") -> ContainerRequest:
         argv=["python", "-m", "orchestra", "lead"],
         role="lead",
         run_id=config.run_id,
-        timeout_s=max(config.wallclock_budget_s + 120, 60),
+        inputs=str(config.inputs),
+        # The launcher refuses a timeout above its own maximum, and the lead's wallclock
+        # budget plus its epilogue can exceed it: the container is then bounded by the
+        # launcher's ceiling, and the run reports the timeout it hit.
+        timeout_s=min(max(config.wallclock_budget_s + 120, 60), MAX_TIMEOUT_S),
         network=networks[0],
         extra_networks=tuple(networks[1:]),
         env=plain,

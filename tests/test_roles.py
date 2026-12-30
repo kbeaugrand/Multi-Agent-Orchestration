@@ -23,7 +23,7 @@ class RoleTableTest(unittest.TestCase):
         for name in roles.ROLES:
             for mount in roles.mounts(name, run_id="run-0000000001", unit_id="unit-0001"):
                 self.assertNotEqual(mount.target, "/workspace", name)
-                if not mount.queue:  # the queue volume has no path of its own
+                if not (mount.queue or mount.inputs):  # neither has a path of its own
                     self.assertNotIn(mount.source, {"", "."}, name)
 
     def test_the_lead_gets_its_run_and_nothing_of_the_rest_of_the_checkout(self) -> None:
