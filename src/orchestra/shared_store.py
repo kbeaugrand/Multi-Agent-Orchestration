@@ -81,7 +81,12 @@ class Grant:
     def actions(self, bucket: str) -> list[str]:
         actions: list[str] = []
         if self.admin:
-            actions.append(f"Admin:{bucket}")
+            # Bare, not "Admin:<bucket>": the store reserves the cluster-wide Admin action for
+            # the IAM calls that mint a credential, and a bucket-scoped Admin is refused there
+            # (the real store answered 403 on CreateUser with "Admin:pages"). So the
+            # orchestrator's identity administers the store, which is exactly why its key
+            # lives in the orchestrator and nowhere else.
+            actions.append("Admin")
         for prefix in self.read:
             actions.append(f"Read:{bucket}/{prefix}*")
             actions.append(_list_action(bucket, prefix))

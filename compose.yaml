@@ -413,6 +413,10 @@ services:
     # otherwise; nothing else is writable, and there is no network to use.
     user: "0:0"
     read_only: true
+    # HOME is /tmp in this image, and the root filesystem is read-only: without a tmpfs here
+    # anything that touches $HOME fails with EROFS.
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,mode=1777
     network_mode: none
     environment:
       ORCH_S3_BUCKET: pages

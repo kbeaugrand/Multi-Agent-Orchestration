@@ -139,7 +139,7 @@ class StackCredentialTests(unittest.TestCase):
     def test_the_orchestrator_administers_and_the_console_only_reads(self):
         orchestrator, console = bucket_grants()
         self.assertTrue(orchestrator.admin)
-        self.assertIn(f"Admin:{BUCKET}", orchestrator.actions(BUCKET))
+        self.assertIn("Admin", orchestrator.actions(BUCKET))
         self.assertIn(f"Write:{BUCKET}/*", orchestrator.actions(BUCKET))
         console_actions = console.actions(BUCKET)
         self.assertIn(f"Read:{BUCKET}/*", console_actions)

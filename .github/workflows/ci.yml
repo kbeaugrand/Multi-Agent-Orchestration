@@ -546,6 +546,13 @@ jobs:
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build
         run: docker compose build
+      - name: the identities file is written before the store starts
+        # Run on its own first: `compose run` prints this container's output, where a
+        # dependency started by `up` only reports "didn't complete successfully".
+        run: |
+          docker compose run --rm --no-TTY store-identities
+          docker compose up -d seaweedfs
+          docker compose logs --no-color seaweedfs | tail -10
       - name: run the demo in the container
         run: docker compose --profile demo run --rm --no-TTY orchestra demo
       - name: prove the isolation from inside
