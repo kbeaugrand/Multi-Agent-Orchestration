@@ -153,6 +153,41 @@ def read(root: Path, name: str) -> AgentRecord:
     return parse(text, path=f"{AGENTS_DIR}/{name}")
 
 
+def version_dir(root: Path, name: str, version: int) -> Path:
+    """Where one version's words are pinned: `agents/<name>/versions/v<N>/AGENT.md`."""
+    return Path(root) / name / "versions" / f"v{int(version)}"
+
+
+def write_version(
+    root: Path, *, name: str, version: int, description: str, charter: str, method: str = ""
+) -> AgentRecord:
+    """Pin one version, and refresh the readable copy at `agents/<name>/AGENT.md`.
+
+    A version is never overwritten: the folder it lives in is its own, so a revised charter is
+    a new folder and the previous version stays readable - rollback is a catalogue read, not a
+    restore.
+    """
+    text = render(name, description, charter, method)
+    record = parse(text, path=f"{AGENTS_DIR}/{name}/versions/v{int(version)}")
+    folder = version_dir(root, name, version)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / AGENT_FILE).write_text(text, encoding="utf-8")
+    newest = Path(root) / name
+    newest.mkdir(parents=True, exist_ok=True)
+    (newest / AGENT_FILE).write_text(text, encoding="utf-8")
+    return record
+
+
+def read_version(root: Path, name: str, version: int) -> AgentRecord:
+    """One pinned version, or AgentError saying it is not there."""
+    path = version_dir(root, name, version) / AGENT_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise AgentError(f"no version v{version} of {name}: {exc}") from exc
+    return parse(text, path=f"{AGENTS_DIR}/{name}/versions/v{int(version)}")
+
+
 def catalogue(root: Path) -> tuple[list[AgentRecord], list[str]]:
     """Every agent folder that reads, and one line per folder that does not."""
     found: list[AgentRecord] = []

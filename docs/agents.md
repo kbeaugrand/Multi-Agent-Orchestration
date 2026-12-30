@@ -81,11 +81,30 @@ store.write(store.agents_root(workspace), name="epidemiologist",
 The next run that names it finds it. A folder that does not read is reported by name and
 skipped, never silently ignored.
 
+## The loop
+
+A finished run proposes the specialist it proved, in a container of its own
+(`agents/job.py`, the same shape as the skill proposal): the job carries the evidence, the
+container writes the folder and the catalogue row, and `agent.status.json` next to the run
+says what happened. A run that ends before its proposal does reports `queued`, not nothing.
+
+Three rules make "self-improving" mean something:
+
+- **Proof, not opinion.** A proposal is kept only when a unit was accepted and the run
+  recorded its metrics; otherwise it is refused with the reason kept. Without that rule a
+  system that rewrites itself every run cannot say whether it got better.
+- **A proposal is data.** It writes a charter and a method. A charter that tries to grant
+  itself tools, scope or access is refused, not trimmed, and an agent version always records
+  `tools: []`: the contract decides what each unit may use.
+- **A version is pinned.** Every version lives in its own folder,
+  `agents/<name>/versions/v<N>/AGENT.md`, so a revision writes a new one and the previous
+  version stays readable. Rollback is a catalogue read, not a restore.
+
+`ORCH_GENERATE_AGENT=0` turns the proposal off.
+
 ## What is not here yet
 
-The self-improving loop - a run proposing a new agent or a revised one asynchronously, the
-lead accepting or refusing it with recorded evidence, curation over agents, and the lead
-picking an agent by intent through the agent index - is the second half of #198. This half
-gives it the ground: a store, a version per charter, an index entry under its own `agent`
-kind (kept apart from `skill`: a procedure must not outrank a specialist for the same query),
-and a contract that names one.
+The lead does not yet *pick* an agent by intent: the index holds every version under its own
+`agent` kind, but a unit runs as an agent only when its contract names one. Curation over
+agents - duplicate charters, a version superseded by another, an agent whose skills were
+retired - is the next step, and it reuses the review the memory curation already does.

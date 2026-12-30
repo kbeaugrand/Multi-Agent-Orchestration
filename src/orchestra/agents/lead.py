@@ -298,6 +298,8 @@ class Lead:
         #: Which stored agent each unit runs as, and what a unit that named one did not get
         #: (#198). The report names the agent behind every deliverable.
         self.agent_selection: dict[str, dict[str, Any]] = {}
+        #: The agent proposal this run queued, and what became of it (#198).
+        self.agent_job: dict[str, Any] | None = None
         self._agent_index_obj: Any = None
         #: What a run that could not finish tells the person (#208): the prose answer and the
         #: manifest entry both come from it.
@@ -832,13 +834,13 @@ class Lead:
                 self.log.emit("warn", f"unit {contract.id} runs without `{wanted.name}`: {exc}")
                 resolved.append(contract)
                 continue
-            row = self._register_agent(record, contract)
+            row = self._register_agent(record, contract, root)
             payload = {
                 "name": record.name,
                 "version": row["version"],
                 "charter": record.charter,
                 "method": record.method,
-                "path": record.path,
+                "path": row["path"],
                 "digest": record.digest,
             }
             self.agent_selection[contract.id] = {
@@ -856,7 +858,7 @@ class Lead:
             resolved.append(replace(contract, payload={**contract.payload, "agent": payload}))
         return resolved
 
-    def _register_agent(self, record: Any, contract: TaskContract) -> dict[str, Any]:
+    def _register_agent(self, record: Any, contract: TaskContract, root: Path) -> dict[str, Any]:
         """One catalogue row per distinct charter: the same words keep their version (#198).
 
         A stored agent declares no tools of its own - the contract decides what each unit may
@@ -864,6 +866,19 @@ class Lead:
         selection instead.
         """
         version = self.catalog.next_agent_version(record.name, record.digest)
+        # Pin the words of this version before anything runs: a later revision writes its own
+        # folder, so the version that ran stays readable and rollback is a catalogue read.
+        try:
+            pinned = agents_store.read_version(root, record.name, version)
+        except agents_store.AgentError:
+            pinned = agents_store.write_version(
+                root,
+                name=record.name,
+                version=version,
+                description=record.description,
+                charter=record.charter,
+                method=record.method,
+            )
         known = [
             row
             for row in self.catalog.agents()
@@ -877,14 +892,62 @@ class Lead:
                 data={
                     "role": record.name,
                     "version": version,
-                    "prompt_path": f"{record.path}/{agents_store.AGENT_FILE}",
+                    "prompt_path": f"{pinned.path}/{agents_store.AGENT_FILE}",
                     "prompt_sha": record.digest,
                     "model": self.config.model_worker,
                     "tools": [],
                 },
             )
             self._index_agent(record, version)
-        return {"name": record.name, "version": version, "digest": record.digest}
+        return {"name": record.name, "version": version, "digest": record.digest, "path": pinned.path}
+
+    def _run_task_kind(self) -> str:
+        """What kind of run this was, for the proposal: the plan's kind, kept from planning."""
+        return str(getattr(self, "_planned_kind", "") or "generic")
+
+    def _queue_agent_proposal(self, tasks: list[Any], metrics: dict[str, Any]) -> dict[str, Any] | None:
+        """Ask for the specialist this run proved, in its own container (#198).
+
+        The evidence is what the run can point at - which units were accepted, and how the run
+        went - because an agent version is kept on proof, not on an opinion. Nothing is queued
+        when no unit was accepted: there is nothing to keep.
+        """
+        if os.environ.get("ORCH_GENERATE_AGENT", "1") in {"0", "false", "no"}:
+            return {"status": "disabled", "reason": "agent proposals are disabled (ORCH_GENERATE_AGENT)"}
+        accepted = [task for task in tasks if task.status == ACCEPTED]
+        if not accepted:
+            return {"status": "none", "reason": "no unit was accepted, so nothing proved an agent"}
+        from ..agents import job as agent_job
+
+        evidence = {
+            "run_id": self.config.run_id,
+            "task": self.task,
+            "task_kind": self._run_task_kind(),
+            "agents": sorted(
+                {
+                    chosen["name"]
+                    for chosen in self.agent_selection.values()
+                    if chosen.get("status") == "selected"
+                }
+            ),
+            "units": [
+                {"id": task.id, "status": task.status, "deliverable": task.deliverable}
+                for task in tasks
+            ],
+            "metrics": {
+                key: metrics.get(key)
+                for key in ("units_total", "units_accepted", "units_failed", "attempts", "unit_seconds", "wave_seconds")
+            },
+        }
+        try:
+            request_id = agent_job.enqueue(self.config, evidence)
+        except agent_job.AgentJobError as exc:
+            self.registry.log("agent_rejected", None, {"reason": f"proposal not queued: {exc}"})
+            self.log.emit("warn", f"agent proposal not queued: {exc}")
+            return {"status": "not queued", "reason": str(exc)}
+        self.registry.log("agent_queued", None, {"request": request_id})
+        self.log.emit("agent", f"agent proposal queued ({request_id})")
+        return {"status": "queued", "request": request_id, "reason": ""}
 
     def _agent_label(self, unit_id: str) -> str:
         """`name v2` for a unit that ran as a stored agent, and the reason when it could not."""
@@ -2263,6 +2326,7 @@ class Lead:
         plan = self._attach_skill(plan)
         self._acquire_mcp()
         plan = self._attach_mcp(plan)
+        self._planned_kind = self._task_kind(plan)
         plan = self._attach_agents(plan)
         plan_markdown = "# Plan\n\n" + "\n\n".join(contract.to_markdown() for contract in plan)
         self.artifacts.put(f"{self.run_dir}/plan.md", plan_markdown, producer="lead")
@@ -2709,6 +2773,8 @@ class Lead:
                     self.registry.log("skill_rejected", None, {"reason": f"proposal not queued: {exc}"})
                     self.log.emit("warn", f"skill proposal not queued: {exc}")
 
+        self.agent_job = self._queue_agent_proposal(tasks, metrics)
+
         metrics = {
             **metrics,
             "tokens": self.budget.usage.tokens,
@@ -2745,6 +2811,13 @@ class Lead:
             later = skill_state(self.config.run_dir)
             if later["status"] in {"done", "failed"}:
                 skill_job = {**skill_job, **later}
+        agent_job_state = self.agent_job
+        if agent_job_state and agent_job_state.get("status") == "queued":
+            from ..agents.job import state as agent_state
+
+            later = agent_state(self.config.run_dir)
+            if later["status"] in {"done", "failed"}:
+                agent_job_state = {**agent_job_state, **later}
         report = reply or render_report(
             run_id=self.config.run_id,
             task=self.task,
@@ -2756,6 +2829,7 @@ class Lead:
             skill=skill,
             curation=curation,
             skill_job=skill_job,
+            agent_job=agent_job_state,
             skill_search=self.skill_search,
         )
         self.sandbox.write_text(f"{self.run_dir}/report.md", report)

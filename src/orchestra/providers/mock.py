@@ -67,6 +67,8 @@ class MockProvider(Provider):
             text = self._verify(metadata)
         elif tag == "skill":
             text = self._skill(metadata)
+        elif tag == "agent":
+            text = self._agent(metadata)
         else:  # pragma: no cover - defensive
             raise ProviderError(f"mock provider has no answer for tag {tag!r}")
         return Completion(
@@ -188,6 +190,33 @@ class MockProvider(Provider):
                 "defects": metadata.get("deterministic_defects", []),
             },
             indent=2,
+        )
+
+    def _agent(self, metadata: dict[str, Any]) -> str:
+        """A deterministic specialist for the kind of work this run did.
+
+        It revises the agent that ran when one did, so the loop can be tested without a
+        model: same name, next version. Otherwise it names a new one from the task kind.
+        """
+        ran = [str(name) for name in metadata.get("agents", []) if str(name)]
+        kind = str(metadata.get("task_kind", "generic"))
+        name = ran[0] if ran else f"{kind}-specialist"
+        accepted = [str(unit.get("id", "")) for unit in metadata.get("units", []) if isinstance(unit, dict)]
+        evidence = ", ".join(f"`{unit}`" for unit in accepted) or "none"
+        return (
+            "---\n"
+            f"name: {name}\n"
+            "description: Use when this kind of work must be done by a specialist that states "
+            "its evidence before its conclusion, instead of a generic worker.\n"
+            "---\n\n"
+            "## Charter\n\n"
+            f"You are the {name.replace('-', ' ')}. You state the evidence you used before the "
+            "conclusion it supports, and you name what you could not establish. You work inside "
+            "the contract you were given: it decides the tools, the scope and the budget.\n\n"
+            "## Method\n\n"
+            "1. Read the contract's acceptance criteria first; they are what you will be judged on.\n"
+            "2. Gather evidence with the granted tools before writing a conclusion.\n"
+            f"3. Write the deliverable the contract names. Proven on units: {evidence}.\n"
         )
 
     def _skill(self, metadata: dict[str, Any]) -> str:
