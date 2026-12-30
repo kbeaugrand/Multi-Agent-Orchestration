@@ -303,7 +303,7 @@ class VaultVolumeOwnershipTests(unittest.TestCase):
 
     def test_the_entrypoint_takes_ownership_of_both_volumes(self) -> None:
         script = (Path(__file__).resolve().parents[1] / "docker" / "openbao-entrypoint.sh").read_text()
-        line = [l for l in script.splitlines() if l.startswith("chown -R 0:0")]
+        line = [row for row in script.splitlines() if row.startswith("chown -R 0:0")]
         self.assertEqual(len(line), 1, "the entrypoint no longer takes ownership of its volumes")
         self.assertIn("/openbao/data", line[0])
         self.assertIn("KEYS_DIR", line[0])
