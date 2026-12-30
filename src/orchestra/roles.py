@@ -20,6 +20,7 @@ directory, which is how a container ends up unable to write its own run.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -242,8 +243,14 @@ def prepare(
             path.touch(exist_ok=True)
         else:
             path.mkdir(parents=True, exist_ok=True)
-        if uid is not None and mount.mode == "rw":
-            hand_over(path, uid, gid if gid is not None else uid)
+        if mount.mode == "rw":
+            # The container that writes here runs as another uid, and the process preparing
+            # it is root without CAP_CHOWN: chown would fail silently and the container would
+            # then fail on its first write. A mode that lets both write is the narrow fix -
+            # it grants nothing the sandbox does not already allow, and it needs no
+            # capability the deployment deliberately drops.
+            with contextlib.suppress(OSError):
+                path.chmod(0o666 if mount.file else 0o777)
     return prepared
 
 

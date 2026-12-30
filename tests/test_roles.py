@@ -101,6 +101,19 @@ class PrepareTest(unittest.TestCase):
             # A file mount is a file: Docker would otherwise create a directory there.
             self.assertTrue((workspace / "catalog.sqlite").is_file())
 
+    def test_a_writable_mount_lets_the_container_s_uid_write(self) -> None:
+        # The preparer is root without CAP_CHOWN, so a chown would fail silently and the
+        # container would die on its first write. The mode is what makes it writable.
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            roles.prepare("lead", workspace=workspace, run_id="run-0000000001")
+            for relative in ("runs/run-0000000001", "chats", "skills", "memory", "mcp"):
+                mode = (workspace / relative).stat().st_mode & 0o777
+                self.assertEqual(mode, 0o777, relative)
+            self.assertEqual((workspace / "catalog.sqlite").stat().st_mode & 0o777, 0o666)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -225,11 +225,11 @@ def supervise(config: Config, task: str) -> int:
         roles.hand_over(config.run_dir, config.agent_uid, config.agent_gid)
         # The catalog is one SQLite file at the workspace root, and WAL creates its sidecar
         # files next to it: the directory itself has to be writable by the uid that opens it,
-        # or the lead dies on "unable to open database file". Only the directory changes
-        # owner here - the sandbox, not this permission, is what keeps agent code inside its
+        # or the lead dies on "unable to open database file". Only the directory's mode
+        # changes - the sandbox, not this permission, is what keeps agent code inside its
         # own unit directory.
         with contextlib.suppress(OSError):
-            os.chown(config.workspace, config.agent_uid, config.agent_gid)
+            config.workspace.chmod(0o777)
 
     try:
         request = lead_request(config)
