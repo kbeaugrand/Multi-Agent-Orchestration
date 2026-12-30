@@ -181,6 +181,7 @@ class Toolbox:
                     tool=str(tool),
                     arguments=kwargs.get("arguments"),
                     timeout_s=timeout_s,
+                    env=self.config.web_env(),
                 )
             return mcpmod.spawn(
                 server,
@@ -189,6 +190,7 @@ class Toolbox:
                 unit_id=self.unit_id,
                 agent=agent,
                 timeout_s=timeout_s,
+                env=self.config.web_env(),
             )
 
         return call

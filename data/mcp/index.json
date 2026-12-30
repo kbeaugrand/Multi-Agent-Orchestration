@@ -49,5 +49,21 @@
     "secrets": [
       "GITHUB_TOKEN"
     ]
+  },
+  {
+    "name": "playwright",
+    "version": "0.1.0",
+    "description": "Drive a headless Chromium: open a page, click, fill a field, read what is on screen. The only server that needs the web, so it runs on the proxy's network and every page it opens goes through the same allowlist as web.fetch.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "--no-install",
+      "@playwright/mcp",
+      "--headless",
+      "--no-sandbox"
+    ],
+    "secrets": [],
+    "image": "orchestra-mcp-playwright:local",
+    "network": "web"
   }
 ]

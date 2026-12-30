@@ -651,6 +651,27 @@ ORCH_WEB_ALLOWED_HOSTS=arxiv.org,.arxiv.org,github.com,.github.com \
   docker compose --profile web run --rm orchestra run
 ```
 
+#### A browser for the workers (Playwright MCP)
+
+`web.fetch` reads a page. A browser does more: it clicks, fills a field, and reads what is
+on screen. The Playwright MCP server gives a worker that, and it is the only MCP server
+allowed a network - the proxy's, never the one with a route out.
+
+```sh
+docker build --target mcp-playwright -t orchestra-mcp-playwright:local .
+docker compose --profile web run --rm orchestra mcp install playwright --yes
+```
+
+Then a contract grants it as a tool:
+
+```yaml
+allowed_tools: ["inputs.read", "mcp:playwright", "workspace.write"]
+```
+
+The server runs in its own container, on `weblan`, with the proxy's address in its
+environment, so every page it opens passes the same allowlist as `web.fetch`. A manifest
+may ask for `network: web` and nothing else; `mcp.py` refuses any other value.
+
 Inside that container, `sandbox.py` refuses absolute paths, `..`, NUL bytes, symlink
 escapes and writes over `ORCH_WRITE_QUOTA_MB`, and a worker can only call the tools
 its contract granted. Details, including what is deliberately out of scope:
