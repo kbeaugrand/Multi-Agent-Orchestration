@@ -287,6 +287,10 @@ def execute(
                 unit_id=request.unit_id,
                 unit_path=request.unit_path,
             )
+            # An image can add a workspace-level mount (#180 added `profile`), and an
+            # existing workspace would then refuse every run. Those directories are
+            # scaffolding; a run directory is still the run's alone.
+            roles.ensure_scaffolding(prepared, workspace)
             roles.require_sources(prepared, workspace)
         if any(mount.queue for mount in prepared):
             # Fail here, as a refusal with a reason, rather than inside the argv builder.

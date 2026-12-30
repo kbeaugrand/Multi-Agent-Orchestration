@@ -98,6 +98,39 @@ class RoleTableTest(unittest.TestCase):
         self.assertEqual(lead["/workspace/runs/run-0000000001"], "rw")
 
 
+class ScaffoldingTest(unittest.TestCase):
+    """An existing workspace must still start a run after an image adds a mount (#182)."""
+
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_a_missing_workspace_directory_is_created_for_the_role(self) -> None:
+        # The workspace of someone who upgraded: everything exists except the new directory.
+        for name in ("runs", "chats", "skills", "memory", "mcp", "state"):
+            (self.workspace / name).mkdir()
+        # The supervisor owns the run directory; this test is about the scaffolding only.
+        (self.workspace / "runs" / "run-0000000001").mkdir()
+        prepared = roles.mounts("lead", run_id="run-0000000001")
+        created = roles.ensure_scaffolding(prepared, self.workspace)
+        self.assertEqual([path.name for path in created], ["profile"])
+        self.assertTrue((self.workspace / "profile").is_dir())
+        self.assertEqual((self.workspace / "profile").stat().st_mode & 0o777, 0o777)
+        roles.require_sources(prepared, self.workspace)
+
+    def test_a_missing_run_directory_is_still_refused(self) -> None:
+        # The rule this must not weaken: the trigger does not create another container's run.
+        prepared = roles.mounts("lead", run_id="run-0000000001")
+        created = roles.ensure_scaffolding(prepared, self.workspace)
+        self.assertNotIn("run-0000000001", [path.name for path in created])
+        with self.assertRaises(roles.RoleError) as ctx:
+            roles.require_sources(prepared, self.workspace)
+        self.assertIn("does not exist", str(ctx.exception))
+
+
 class PrepareTest(unittest.TestCase):
     def test_a_missing_bind_source_is_created_before_the_container_starts(self) -> None:
         import tempfile
