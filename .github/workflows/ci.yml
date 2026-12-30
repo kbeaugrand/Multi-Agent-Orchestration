@@ -582,27 +582,28 @@ jobs:
           # that success, and the two pairs end up with different powers. The unit tests read
           # the document; nothing else starts the store from it.
           docker compose up -d seaweedfs console
-          docker compose exec -T console python -c '
-          import socket, time
-          # A plain connect: the S3 gateway answers 403 to an unauthenticated GET /, which is
-          # a healthy answer, so an HTTP check would wait for something that never comes.
-          for _ in range(40):
-              try:
-                  socket.create_connection(("seaweedfs", 8333), timeout=2).close()
-                  print("store answered")
-                  break
-              except OSError:
-                  time.sleep(2)
-          else:
-              raise SystemExit("the store never answered")
-          '
-          # The orchestrator key creates the bucket and publishes.
-          docker compose exec -T             -e ORCH_S3_ACCESS_KEY="$ORCH_S3_ACCESS_KEY"             -e ORCH_S3_SECRET_KEY="$ORCH_S3_SECRET_KEY"             console python -c '
-          import os
-          from orchestra.publish import S3Client, config_from_env
-          client = S3Client(config_from_env(dict(os.environ)))
-          client.ensure_bucket()
-          print("published", client.put("runs/ci/index.html", b"<html>ci</html>"))
+          # One script, retried as a whole: a store that is up but not yet serving is a wait,
+          # not a failure, and asking it to do the real work is the only honest probe.
+          docker compose exec -T \
+            -e ORCH_S3_ACCESS_KEY="$ORCH_S3_ACCESS_KEY" \
+            -e ORCH_S3_SECRET_KEY="$ORCH_S3_SECRET_KEY" \
+            console python -c '
+          import os, time
+          from orchestra.publish import PublishError, S3Client, config_from_env
+
+          def with_retries(action, attempts=30, pause=3):
+              last = None
+              for _ in range(attempts):
+                  try:
+                      return action()
+                  except PublishError as exc:
+                      last = exc
+                      time.sleep(pause)
+              raise SystemExit("the store never answered: %s" % last)
+
+          writer = S3Client(config_from_env(dict(os.environ)))
+          with_retries(writer.ensure_bucket)
+          print("published", with_retries(lambda: writer.put("runs/ci/index.html", b"<html>ci</html>")))
           '
           # The console credential reads that page and is refused a write, by the store.
           docker compose exec -T console python -c '
