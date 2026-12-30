@@ -279,7 +279,8 @@ jobs:
           # #200, Kevin's second requirement: the browser server a worker can be granted.
           # The image is built here, on top of the pinned Playwright base the job already
           # uses, so the build is a thin layer and not a download.
-          docker build --target mcp-playwright -t orchestra-mcp-playwright:local .
+          docker build -f docker/Dockerfile --target mcp-playwright \
+            -t orchestra-mcp-playwright:local .
           docker compose --profile web up -d trigger
           printf 'y\n' | docker compose --profile web run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
