@@ -212,6 +212,36 @@ def run_python(
     return result
 
 
+def store_access(run_id: str, unit_id: str, inputs: list[str],
+                 env: dict[str, str] | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """The store environment one unit is given, or nothing when no store is configured.
+
+    The credential is minted here, by the orchestrator, which is the only process holding the
+    deployment's admin key: a credential that could mint could grant itself any prefix. A store
+    that is configured and refuses to mint fails the unit by name - running it without the
+    shared area would write artefacts where nobody else can see them.
+    """
+    from .publish import config_from_env
+    from .shared_store import CredentialError, IamAdmin, unit_env, unit_grant
+
+    environment = dict(os.environ if env is None else env)
+    config = config_from_env(environment)
+    if config is None:
+        return {}, {}
+    try:
+        credential = IamAdmin(config).mint(
+            f"unit-{run_id}-{unit_id}", unit_grant(run_id, unit_id, inputs), config.bucket
+        )
+    except CredentialError as exc:
+        raise ExecutionError(
+            f"{unit_id}: the store refused to mint a credential for this unit: {exc}"
+        ) from None
+    plain, secret = unit_env(run_id, unit_id, credential, config)
+    plain["ORCH_SHARED_STORE"] = "1"
+    plain["ORCH_RUN_ID"] = run_id
+    return plain, secret
+
+
 def _through_queue(
     config: Config, unit_id: str, rel_dir: str, registry: Registry | None, run: str
 ) -> ExecResult:
@@ -224,6 +254,9 @@ def _through_queue(
     from .launcher import ContainerRequest
     from .queue import await_result, submit
 
+    # The unit's credential, minted here and handed over: the container joins the store
+    # network only when there is a store to reach, and reaches nothing else.
+    store_env, store_secret = store_access(run, unit_id, [])
     queue_dir = Path(config.queue_dir)
     request_id = submit(
         queue_dir,
@@ -233,7 +266,9 @@ def _through_queue(
             argv=["python", "-I", "-S", "main.py"],
             unit_path=rel_dir,
             timeout_s=config.exec_timeout_s,
-            network="none",
+            network="store" if store_env else "none",
+            env=store_env,
+            secret_env=store_secret,
         ),
     )
     answer = await_result(queue_dir, request_id, timeout=config.exec_timeout_s + 60)
@@ -277,6 +312,7 @@ def _through_launcher(
     """
     from .launcher import ContainerRequest, call
 
+    store_env, store_secret = store_access(run, unit_id, [])
     response = call(
         Path(config.launcher_socket),
         ContainerRequest(
@@ -285,7 +321,9 @@ def _through_launcher(
             argv=["python", "-I", "-S", "main.py"],
             unit_path=rel_dir,
             timeout_s=config.exec_timeout_s,
-            network="none",
+            network="store" if store_env else "none",
+            env=store_env,
+            secret_env=store_secret,
         ),
     )
     if not response.get("ok"):

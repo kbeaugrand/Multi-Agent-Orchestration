@@ -124,3 +124,57 @@ class ExecutionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoreNetworkTests(unittest.TestCase):
+    """A unit is started on the store network, with a credential minted for it, or not at all."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        (root / "workspace" / "runs").mkdir(parents=True)
+        (root / "data").mkdir()
+        (root / "queue").mkdir()
+        env = {
+            "ORCH_WORKSPACE": str(root / "workspace"),
+            "ORCH_INPUTS": str(root / "data"),
+            "ORCH_RUN_ID": "run-test",
+            "ORCH_PROVIDER": "mock",
+            "ORCH_QUEUE_DIR": str(root / "queue"),
+        }
+        patcher = mock.patch.dict(os.environ, env, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config = Config.from_env()
+        self.sandbox = Sandbox(self.config.workspace, self.config.inputs, 8 * 1024 * 1024)
+        self.captured: dict[str, object] = {}
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _run(self, access: tuple[dict[str, str], dict[str, str]]) -> object:
+        def fake_submit(queue_dir, request):  # noqa: ANN001 - the shape queue.submit has
+            self.captured["request"] = request
+            return "req-1"
+
+        def fake_await(queue_dir, request_id, timeout):  # noqa: ANN001
+            return {"ok": True, "outcome": {"exit_code": 0, "duration_s": 0.1,
+                                            "timed_out": False, "stdout": "", "stderr": ""}}
+
+        with mock.patch("orchestra.queue.submit", fake_submit), \
+                mock.patch("orchestra.queue.await_result", fake_await), \
+                mock.patch("orchestra.execution.store_access", return_value=access):
+            run_python(self.config, self.sandbox, None, "unit-a", "print(1)")
+        return self.captured["request"]
+
+    def test_a_unit_is_started_on_the_store_network_with_its_credential(self) -> None:
+        request = self._run(({"ORCH_S3_URL": "http://store:8333"}, {"ORCH_S3_ACCESS_KEY": "minted"}))
+        self.assertEqual(request.network, "store")  # type: ignore[attr-defined]
+        self.assertEqual(request.env, {"ORCH_S3_URL": "http://store:8333"})  # type: ignore[attr-defined]
+        self.assertEqual(request.secret_env, {"ORCH_S3_ACCESS_KEY": "minted"})  # type: ignore[attr-defined]
+
+    def test_without_a_store_the_unit_keeps_no_network_and_no_credential(self) -> None:
+        request = self._run(({}, {}))
+        self.assertEqual(request.network, "none")  # type: ignore[attr-defined]
+        self.assertEqual(request.env, {})  # type: ignore[attr-defined]
+        self.assertEqual(request.secret_env, {})  # type: ignore[attr-defined]

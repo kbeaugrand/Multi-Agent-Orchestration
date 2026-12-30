@@ -22,7 +22,7 @@ from .agents.lead import RunStopped
 from .config import Config, ConfigError
 from .contracts import ContractError
 from .demo import audit
-from .sandbox import PathEscape, QuotaExceeded, Sandbox
+from .sandbox import PathEscape, QuotaExceeded, open_sandbox
 
 DEMO_TASK = (
     "Audit the Python modules of data/sample_repo against the six static rules R001-R006 "
@@ -152,7 +152,7 @@ def _check(name: str, ok: bool, detail: str) -> bool:
 def _cmd_isolation(args: argparse.Namespace) -> int:
     """Prove, from inside the process, that the sandbox holds."""
     config = Config.from_env()
-    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
     ok = True
 
     for bad in ("../etc/passwd", "/etc/passwd", "runs/../../etc/passwd", "a/../../b"):
@@ -175,7 +175,7 @@ def _cmd_isolation(args: argparse.Namespace) -> int:
     finally:
         link.unlink(missing_ok=True)
 
-    tight = Sandbox(config.workspace, config.inputs, 8)
+    tight = open_sandbox(config.workspace, config.inputs, 8)
     try:
         tight.write_text("runs/.quota-test", "x" * 64)
         ok = _check("enforce write quota", False, "quota was not enforced") and ok
@@ -229,7 +229,7 @@ def _cmd_exec(args: argparse.Namespace) -> int:
     from .registry import Registry
 
     config = Config.from_env()
-    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
     script = Path(args.script).read_text(encoding="utf-8")
     registry = Registry(config.workspace / "runs" / config.run_id / "registry.sqlite", config.run_id)
     try:
@@ -295,7 +295,7 @@ def _check_disposable_store(config: Config) -> bool:
     run_dir.mkdir(parents=True, exist_ok=True)
     catalog = open_catalog(config.workspace)
     registry = Registry(run_dir / "registry.sqlite", "run-isolation")
-    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
     ok = True
     try:
         catalog.append(session_id="run-isolation", actor="lead", kind="note", prompt="p", response="r")
@@ -1149,6 +1149,49 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_store_identities(args: argparse.Namespace) -> int:
+    """Write the store's ``-s3.config`` file: the two credentials the stack itself holds.
+
+    The store authorises from that file or from a single pair in the environment, never
+    both, so this file is the only way to give the console a credential that cannot write.
+    It is produced here, by the module that also mints a unit's credential, so the document
+    cannot drift from the code that reasons about it.
+
+    Secrets go into the file and nowhere else: this prints a count, never a key.
+    """
+    from .shared_store import Identity, bucket_grants, identities_document
+
+    bucket = str(os.environ.get("ORCH_S3_BUCKET", "")).strip() or "pages"
+    wanted = [
+        ("orchestra", "ORCH_S3_ACCESS_KEY", "ORCH_S3_SECRET_KEY", bucket_grants()[0]),
+        ("console", "ORCH_S3_CONSOLE_ACCESS_KEY", "ORCH_S3_CONSOLE_SECRET_KEY", bucket_grants()[1]),
+    ]
+    identities: list[Identity] = []
+    missing: list[str] = []
+    for name, access_var, secret_var, grant in wanted:
+        access = str(os.environ.get(access_var, "")).strip()
+        secret = str(os.environ.get(secret_var, "")).strip()
+        if not access or not secret:
+            missing.append(access_var if not access else secret_var)
+            continue
+        identities.append(Identity(name, access, secret, grant))
+    if missing:
+        print("store-identities: missing " + ", ".join(missing), file=sys.stderr)
+        return 2
+    if identities[0].access_key == identities[1].access_key:
+        # One credential in both slots would make the read-only console a claim with
+        # nothing behind it, and the store would authorise writes with it.
+        print("store-identities: the console key is the orchestrator's key: the console would "
+              "be able to write. Give it its own pair.", file=sys.stderr)
+        return 2
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(identities_document(identities, bucket), indent=1), encoding="utf-8")
+    out.chmod(0o600)
+    print(f"store-identities: wrote {len(identities)} identities for bucket {bucket} to {out}")
+    return 0
+
+
 def _vault_service() -> Any:
     """The vault service the environment configures, or None when none is."""
     from .vault_client import config_from_env
@@ -1333,7 +1376,7 @@ def _assert_siblings_are_isolated(config: Config) -> bool:
 
     from .execution import run_python
 
-    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
     result = run_python(config, sandbox, None, "sibling-probe", SIBLING_PROBE)
     ok = True
     try:
@@ -1628,6 +1671,14 @@ def build_parser() -> argparse.ArgumentParser:
     publish_parser = sub.add_parser("publish", help="render a run's page and put it in the S3 store")
     publish_parser.add_argument("run_id", help="the run whose page to publish")
     publish_parser.set_defaults(func=_cmd_publish)
+
+    identities_parser = sub.add_parser(
+        "store-identities",
+        help="write the store's identities file from .env (the console's key is read-only)",
+    )
+    identities_parser.add_argument("--out", default="/keys/s3-identities.json",
+                                   help="where to write the file")
+    identities_parser.set_defaults(func=_cmd_store_identities)
 
     vault_parser = sub.add_parser("vault", help="list secret names, or check for leaks")
     vault_parser.add_argument("action", choices=["list", "check", "put", "ls", "setup"])

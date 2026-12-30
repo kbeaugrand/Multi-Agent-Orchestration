@@ -13,7 +13,9 @@ by construction, and built from the contract rather than typed by hand:
 * a unit writes under ``runs/<run>/units/<unit>/`` and reads the shared area plus the unit
   prefixes its inputs name;
 * the lead writes and reads the whole run;
-* the console reads the run and writes nothing.
+* the console reads the bucket and writes nothing;
+* exactly one identity, the orchestrator's own, carries ``Admin``: it creates the bucket and
+  mints the others. A unit never has it, so a unit cannot widen its own grant.
 
 The policy document below is SeaweedFS's identities file (``-s3.config``), whose actions take
 a bucket-relative prefix: ``Read:pages/runs/run-1/shared/*``. Prefix scoping there is what
@@ -60,21 +62,32 @@ def key(run_id: str, area: str, relative: str) -> str:
     return f"{run_prefix(run_id)}{_clean(area)}/{_clean(relative)}"
 
 
+def _list_action(bucket: str, prefix: str) -> str:
+    """The action that lists one prefix, or the whole bucket when the prefix is empty."""
+    return f"List:{bucket}" if not prefix else f"List:{bucket}/{prefix}"
+
+
 @dataclass(frozen=True)
 class Grant:
     """What one credential may touch: prefixes, relative to the bucket, ending in ``/``."""
 
     write: tuple[str, ...] = ()
     read: tuple[str, ...] = ()
+    # Bucket administration: creating the bucket, and the IAM calls that mint a narrower
+    # credential. The orchestrator holds it and nobody else: a unit that could mint would
+    # be a unit that writes outside its own grant.
+    admin: bool = False
 
     def actions(self, bucket: str) -> list[str]:
         actions: list[str] = []
+        if self.admin:
+            actions.append(f"Admin:{bucket}")
         for prefix in self.read:
             actions.append(f"Read:{bucket}/{prefix}*")
-            actions.append(f"List:{bucket}/{prefix}")
+            actions.append(_list_action(bucket, prefix))
         for prefix in self.write:
             actions.append(f"Write:{bucket}/{prefix}*")
-            actions.append(f"List:{bucket}/{prefix}")
+            actions.append(_list_action(bucket, prefix))
         return actions
 
 
@@ -122,6 +135,23 @@ def lead_grant(run_id: str) -> Grant:
 
 def console_grant(run_id: str) -> Grant:
     return Grant(write=(), read=(run_prefix(run_id),))
+
+
+def bucket_grants() -> tuple[Grant, Grant]:
+    """The two credentials the stack itself holds: the orchestrator's, and the console's.
+
+    Both are bucket-wide, and for different reasons. The orchestrator publishes a page for
+    every run and creates the bucket on the first publish, so it writes, reads and
+    administers. The console serves whichever run the person opens, so it reads the bucket
+    and nothing else - the point of the pair is that the process serving pages to a browser
+    cannot overwrite one.
+
+    Returning the two together keeps them in one place: a test asserts the console grant
+    carries no write and no admin, which is the property that makes the pair worth having.
+    """
+    orchestrator = Grant(write=("",), read=("",), admin=True)
+    console = Grant(read=("",))
+    return orchestrator, console
 
 
 def identities_document(identities: list[Identity], bucket: str) -> dict[str, object]:

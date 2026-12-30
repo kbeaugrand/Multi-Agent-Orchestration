@@ -73,6 +73,26 @@ class PrefixPolicyTests(unittest.TestCase):
             self.unit_a.put("runs/someone-else/shared/x.txt", b"nope")
         self.assertIn("403", str(caught.exception))
 
+    def test_the_console_credential_reads_what_the_orchestrator_published(self) -> None:
+        console = store_from(os.environ, os.environ.get("ORCH_S3_CONSOLE_ACCESS_KEY", ""),
+                             os.environ.get("ORCH_S3_CONSOLE_SECRET_KEY", ""))
+        if console is None:
+            self.skipTest("no console credential configured")
+        assert self.admin is not None
+        self.admin.put(f"runs/{RUN}/index.html", b"<html>published</html>")
+        self.assertEqual(console.get(f"runs/{RUN}/index.html"), b"<html>published</html>")
+
+    def test_the_console_credential_cannot_replace_a_page(self) -> None:
+        # The console serves pages to a browser; a console that could write would be able to
+        # serve something the run never published.
+        console = store_from(os.environ, os.environ.get("ORCH_S3_CONSOLE_ACCESS_KEY", ""),
+                             os.environ.get("ORCH_S3_CONSOLE_SECRET_KEY", ""))
+        if console is None:
+            self.skipTest("no console credential configured")
+        with self.assertRaises(PublishError) as caught:
+            console.put(f"runs/{RUN}/index.html", b"<html>replaced</html>")
+        self.assertIn("403", str(caught.exception))
+
     def test_the_shared_area_still_obeys_the_write_quota(self) -> None:
         assert self.unit_a is not None
         area = SharedArea(self.unit_a, RUN, quota_bytes=4)
@@ -81,6 +101,43 @@ class PrefixPolicyTests(unittest.TestCase):
 
         with self.assertRaises(QuotaExceeded):
             area.write("more.txt", b"5")
+
+
+class MintedCredentialTests(unittest.TestCase):
+    """The credential the orchestrator mints, against a real store.
+
+    This is the path a unit actually takes: the orchestrator holds the admin key, mints a
+    narrow credential through the store's IAM API, and hands it to the container. A stub can
+    prove the request we send; only a store can prove the credential it hands back reaches the
+    unit's own prefix and nothing else.
+    """
+
+    def setUp(self) -> None:
+        env = os.environ
+        self.admin = store_from(env, env.get("ORCH_S3_ACCESS_KEY", ""),
+                                env.get("ORCH_S3_SECRET_KEY", ""))
+        if self.admin is None:
+            self.skipTest("no store with an admin credential configured")
+        self.admin.ensure_bucket()
+
+    def test_the_orchestrator_mints_a_credential_that_reaches_only_its_unit(self) -> None:
+        from orchestra.execution import store_access
+
+        plain, secret = store_access("ci-mint", "minted", [], env=dict(os.environ))
+        self.assertEqual(plain.get("ORCH_SHARED_STORE"), "1")
+        client = S3Client(S3Config(
+            endpoint=plain["ORCH_S3_URL"],
+            access_key=secret["ORCH_S3_ACCESS_KEY"],
+            secret_key=secret["ORCH_S3_SECRET_KEY"],
+            bucket=plain["ORCH_S3_BUCKET"],
+        ))
+        mine = "runs/ci-mint/units/minted/mine.txt"
+        client.put(mine, b"mine")
+        self.assertEqual(client.get(mine), b"mine")
+        # And the minted credential is narrow: a sibling prefix is refused, by the store.
+        with self.assertRaises(PublishError) as caught:
+            client.put("runs/ci-mint/units/other/x.txt", b"nope")
+        self.assertIn("403", str(caught.exception))
 
 
 if __name__ == "__main__":
