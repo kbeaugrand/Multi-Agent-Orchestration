@@ -221,9 +221,13 @@ make docker-demo                 # the same, in the container
 make docker-llm                  # the demo against the model in .env (LM Studio)
 ```
 
-`--start` builds the image first (`docker compose build`, so the container never runs
-the previous code), then brings the stack up, then runs `session` in `orchestra` or, with
-the `llm` profile, in `orchestra-llm`. Without `--llm` or `--mock` it reads
+`--start` builds the images first (`docker compose --profile <demo|llm> build`, so the
+container never runs the previous code: the service the session runs in carries a profile,
+and a build without it skips that image), then brings the stack up, then runs `session` in
+`orchestra` or, with the `llm` profile, in `orchestra-llm`. It hands compose the host paths
+the trigger needs to mount the lead's directories - `ORCH_HOST_WORKSPACE` (`./workspace`)
+and `ORCH_HOST_INPUTS` (`./data`), relative to where you run it - unless your shell or
+`.env` already names them. Without `--llm` or `--mock` it reads
 `ORCH_PROVIDER` from `.env`: a person who configured LM Studio gets their model, not the
 mock one. `--no-build` skips the build when you know the image is current.
 
@@ -500,9 +504,10 @@ make docker-check         # build + prove the isolation from inside
 make docker-llm           # the demo against the model in .env (LM Studio)
 
 # the make targets export ORCH_UID/ORCH_GID so the container can write to the
-# bind-mounted ./workspace, and ORCH_HOST_WORKSPACE so the trigger can mount a unit
-# directory into the container it starts; with plain docker compose, do the same:
-ORCH_UID=$(id -u) ORCH_GID=$(id -g) ORCH_HOST_WORKSPACE=$PWD/workspace \
+# bind-mounted ./workspace, and ORCH_HOST_WORKSPACE/ORCH_HOST_INPUTS so the trigger can
+# mount the lead's directories and its read-only inputs into the container it starts;
+# with plain docker compose, do the same:
+ORCH_UID=$(id -u) ORCH_GID=$(id -g) ORCH_HOST_WORKSPACE=$PWD/workspace ORCH_HOST_INPUTS=$PWD/data \
   docker compose --profile demo run --rm orchestra demo
 # (on Windows they are skipped: Docker Desktop mounts ignore Unix ownership)
 ```
@@ -747,9 +752,10 @@ vault or another unit's files. What it costs: the `trigger` container holds the
 Docker socket, and a process with that socket can own the host - the risk
 [docs/security-model.md](docs/security-model.md) describes and nothing here removes.
 
-Two things worth knowing: `ORCH_HOST_WORKSPACE` must be the host path of `workspace`
-(the daemon resolves bind sources on the host, so a sibling gets an empty mount
-without it), and the `llm` + sibling combination is not exercised in CI - the
+Two things worth knowing: `ORCH_HOST_WORKSPACE` must be the host path of `workspace` and
+`ORCH_HOST_INPUTS` the host path of `data` (the daemon resolves bind sources on the host,
+so a trigger running in a container refuses the lead without them rather than hand it an
+empty mount), and the `llm` + sibling combination is not exercised in CI - the
 `container isolation` job proves the mock stack, not the model one.
 
 ## Contributing

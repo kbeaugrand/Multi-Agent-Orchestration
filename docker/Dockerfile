@@ -86,8 +86,8 @@ COPY --chown=root:root src/orchestra/__init__.py src/orchestra/catalog.py \
      src/orchestra/config.py src/orchestra/knowledge.py src/orchestra/launcher.py \
      src/orchestra/mcp.py src/orchestra/memory.py src/orchestra/neo4j_store.py \
      src/orchestra/publish.py src/orchestra/queue.py src/orchestra/roles.py \
-     src/orchestra/scheduler.py src/orchestra/vault.py src/orchestra/vault_client.py \
-     src/orchestra/web.py src/orchestra/
+     src/orchestra/scheduler.py src/orchestra/semantic.py src/orchestra/vault.py \
+     src/orchestra/vault_client.py src/orchestra/web.py src/orchestra/
 COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/console.py \
      src/orchestra/entrypoints/
 ENTRYPOINT ["python", "-m", "orchestra.entrypoints.console"]

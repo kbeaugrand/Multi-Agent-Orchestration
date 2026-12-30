@@ -322,6 +322,21 @@ class LauncherExecuteTest(unittest.TestCase):
         self.assertIn("ORCH_HOST_WORKSPACE", str(caught.exception))
         self.assertEqual(runner.calls, [])
 
+    def test_a_trigger_in_a_container_without_the_host_inputs_refuses_the_lead(self) -> None:
+        # The fallback is the trigger's own /data, which the daemon creates on the host as an
+        # empty directory: the lead would read an empty corpus and nothing would say so.
+        runner = FakeRunner()
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
+        with mock.patch.dict(
+            os.environ,
+            {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_HOST_WORKSPACE": "/host/ws", "ORCH_HOST_INPUTS": ""},
+        ), mock.patch("orchestra.launcher.Path.exists", return_value=True), self.assertRaises(
+            LaunchRefused
+        ) as caught:
+            execute(self.lead_request(), workspace=self.workspace, store=self.store, runner=runner)
+        self.assertIn("ORCH_HOST_INPUTS", str(caught.exception))
+        self.assertEqual(runner.calls, [])
+
     def test_a_unit_may_not_ask_for_a_network_the_lead_uses(self) -> None:
         with self.assertRaises(LaunchRefused):
             validate(

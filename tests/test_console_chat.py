@@ -279,10 +279,14 @@ class SessionCommandTest(unittest.TestCase):
         ) as compose, mock.patch("subprocess.call", return_value=0) as call:
             code = _cmd_chat(_args(start=True, mock=True))
         self.assertEqual(code, 0)
-        # build first: a stale image would run the previous code in the container.
+        # build first, in the profile the session runs in: a build without it skips the
+        # image that service uses, and the container would run the previous code.
         self.assertEqual(
             compose.call_args_list,
-            [mock.call(["build"]), mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"])],
+            [
+                mock.call(["--profile", "demo", "build"]),
+                mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"]),
+            ],
         )
         # `orchestra` carries the demo profile, so `docker compose up` never runs a
         # task nobody asked for; `run` has to name the profile to reach the service.
@@ -300,7 +304,7 @@ class SessionCommandTest(unittest.TestCase):
         self.assertEqual(
             compose.call_args_list,
             [
-                mock.call(["build"]),
+                mock.call(["--profile", "llm", "build"]),
                 mock.call(["--profile", "llm", "up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"]),
             ],
         )
@@ -333,6 +337,29 @@ class SessionCommandTest(unittest.TestCase):
             compose.call_args_list,
             [mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"])],
         )
+
+    def test_start_tells_the_trigger_where_the_workspace_and_inputs_are_on_the_host(self) -> None:
+        # The daemon resolves the lead's bind sources on the host: without these the trigger
+        # refuses the lead, or hands it an empty /data. `.env` and the shell keep their say.
+        (self.workspace / ".env").write_text("ORCH_HOST_INPUTS=/srv/corpus\n", encoding="utf-8")
+        cwd = os.getcwd()
+        os.chdir(self.workspace)
+        try:
+            with mock.patch.dict(
+                os.environ, {"ORCH_HOST_WORKSPACE": "", "ORCH_HOST_INPUTS": ""}
+            ), mock.patch.object(console_link, "probe", return_value=False), mock.patch(
+                "subprocess.call", return_value=0
+            ) as call:
+                code = _cmd_chat(_args(start=True, mock=True))
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0)
+        # build, up and run: `run` starts the trigger too when it is not up yet.
+        self.assertEqual(len(call.call_args_list), 3)
+        for each in call.call_args_list:
+            env = each.kwargs["env"]
+            self.assertEqual(env["ORCH_HOST_WORKSPACE"], (self.workspace / "workspace").resolve().as_posix())
+            self.assertNotIn("ORCH_HOST_INPUTS", env)
 
     def test_start_local_runs_the_session_on_the_host(self) -> None:
         with mock.patch.object(console_link, "probe", return_value=False), mock.patch(

@@ -98,7 +98,7 @@ docker-demo:
 	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile demo run --rm orchestra demo
 
 docker-check:
-	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra-cli isolation-check --container
+	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile demo run --rm orchestra-cli isolation-check --container
 
 # Real model on the host (LM Studio). Reads .env; see .env.example.
 docker-llm:
