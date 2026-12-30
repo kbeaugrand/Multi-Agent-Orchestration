@@ -724,13 +724,45 @@ def _cmd_assistant(args: argparse.Namespace) -> int:
     return 0
 
 
+def _dotenv_value(name: str) -> str:
+    """The value `.env` gives a variable, or "" - the file compose reads for interpolation."""
+    try:
+        lines = Path(".env").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    found = ""
+    for line in lines:
+        key, _, value = line.partition("=")
+        if key.strip() == name:
+            found = value.strip().strip("'\"")
+    return found
+
+
+def _compose_env() -> dict[str, str]:
+    """The environment every `docker compose` call of `chat --start` runs with.
+
+    The trigger starts the lead, and the daemon resolves a bind source on the host: without
+    the host paths of ./workspace and ./data the trigger refuses the lead, or hands it an
+    empty /data. A value the shell or `.env` already gives wins.
+    """
+    env = dict(os.environ)
+    for name, folder in (("ORCH_HOST_WORKSPACE", "workspace"), ("ORCH_HOST_INPUTS", "data")):
+        if env.get(name, "").strip():
+            continue
+        # Compose prefers the shell to `.env` even when the shell's value is empty.
+        env.pop(name, None)
+        if not _dotenv_value(name):
+            env[name] = (Path.cwd() / folder).resolve().as_posix()
+    return env
+
+
 def _compose(arguments: list[str]) -> int:
     """Run one `docker compose` command, with the environment the stack expects."""
     import subprocess
 
     command = ["docker", "compose", *arguments]
     print("+ " + " ".join(command), file=sys.stderr, flush=True)
-    return subprocess.call(command)
+    return subprocess.call(command, env=_compose_env())
 
 
 def _cmd_session(args: argparse.Namespace) -> int:
@@ -1007,8 +1039,9 @@ def _start_and_attach(args: argparse.Namespace) -> int:
     # it. `run` still needs the profile named to reach the service at all.
     run_profile = profile or ["--profile", "demo"]
     # A stale image is the quiet failure here: the container would run the previous
-    # code and the person would report a bug that was already fixed.
-    if not getattr(args, "no_build", False) and _compose(["build"]) != 0:
+    # code and the person would report a bug that was already fixed. The service the
+    # session runs in carries a profile, and a build without it skips that image.
+    if not getattr(args, "no_build", False) and _compose([*run_profile, "build"]) != 0:
         print("chat: docker compose could not build the image", file=sys.stderr)
         return 1
     # neo4j and openbao are part of the stack now: long-term memory lives in the
@@ -1025,7 +1058,8 @@ def _start_and_attach(args: argparse.Namespace) -> int:
     print("+ " + " ".join(command), file=sys.stderr, flush=True)
     import subprocess
 
-    return subprocess.call(command)
+    # `run` starts the trigger too when it is not up, so it needs the same host paths.
+    return subprocess.call(command, env=_compose_env())
 
 
 def _start_profile(args: argparse.Namespace) -> list[str]:

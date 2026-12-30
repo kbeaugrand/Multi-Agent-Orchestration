@@ -299,18 +299,24 @@ def execute(
     name = roles.container_name(role.name, request.unit_id, _secrets.token_hex(4))
     host_workspace = os.environ.get("ORCH_HOST_WORKSPACE", "").strip()
     host = Path(host_workspace) if host_workspace else None
-    if host is None and any(not mount.queue and not mount.inputs for mount in prepared):
+    inside = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+    if host is None and inside and any(not mount.queue and not mount.inputs for mount in prepared):
         # The daemon resolves a bind source on the host, not inside this container. Without
         # the host path the sibling gets an empty directory, and the failure surfaces much
         # later as "no such file" inside a container nobody is looking at. It is a refusal
         # only where the two differ: on a bare host the paths are the same ones.
-        inside = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
-        if inside:
-            raise LaunchRefused(
-                "ORCH_HOST_WORKSPACE is not set: this trigger runs in a container, and the "
-                "daemon would resolve the bind source on the host, giving the container an "
-                "empty mount"
-            )
+        raise LaunchRefused(
+            "ORCH_HOST_WORKSPACE is not set: this trigger runs in a container, and the "
+            "daemon would resolve the bind source on the host, giving the container an "
+            "empty mount"
+        )
+    if inside and any(mount.inputs for mount in prepared) and not os.environ.get(roles.INPUTS_HOST_ENV, "").strip():
+        # Same reason for the inputs: the fallback is this process's own path, which the
+        # daemon creates on the host as an empty directory the lead then reads as its corpus.
+        raise LaunchRefused(
+            f"{roles.INPUTS_HOST_ENV} is not set: this trigger runs in a container, and the "
+            "daemon would resolve the inputs on the host, giving the container an empty /data"
+        )
     secret_env = dict(request.secret_env)
     for key, path in request.secret_env_files.items():
         secret_env[key] = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
