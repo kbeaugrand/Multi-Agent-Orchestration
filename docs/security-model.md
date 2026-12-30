@@ -38,6 +38,22 @@ browser container with `--network bridge` by hand, the guarantee is gone - the
 enforcement lives in `compose.yaml`, and the isolation check only proves the default
 profile.
 
+**The same door for the agents (#200).** A unit used to have no web tool and no route.
+`web.fetch` gives it one, and the lead and the units join `weblan` - the proxy's network -
+never `webnet`. Two consequences are worth stating rather than discovering:
+
+- **The allowlist is the boundary for writes too.** Every method is sent, as the owner
+  asked: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS. A host on `ORCH_WEB_ALLOWED_HOSTS`
+  can therefore be written to, so the list must only hold hosts where that is acceptable,
+  and the method is recorded with every decision. What stands between a unit and a `DELETE`
+  on an allowlisted host is the contract's `allowed_tools` plus that list - not a
+  read-only guarantee.
+- **A browser server runs with `--no-sandbox`.** The Playwright MCP server needs Chromium,
+  and a container has no user namespaces to give it, so the manifest's arguments disable
+  the browser's own sandbox. That is the standard way to run Chromium in a container, and
+  it is still a sandbox that has been switched off: what protects the host is the
+  container around it, the proxy in front of it and the allowlist, not Chromium.
+
 ## Six layers, all enforced at run time
 
 | Layer | Enforced by | What it stops |
