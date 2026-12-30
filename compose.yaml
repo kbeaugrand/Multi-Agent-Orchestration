@@ -175,6 +175,41 @@ services:
     mem_limit: 256m
     restart: "no"
 
+  # The workspace volume starts empty, and a service mounts a subdirectory of it when it is
+  # created: Docker refuses a subpath that does not exist, and an older Compose silently
+  # mounts the whole volume instead. One root container creates them and exits (#186); every
+  # service that mounts a subdirectory waits for it.
+  workspace-init:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: agent
+    image: orchestra-demo:local
+    user: "0:0"
+    read_only: true
+    network_mode: none
+    restart: "no"
+    volumes:
+      - type: volume
+        source: workspace
+        target: /workspace
+    entrypoint: ["sh", "-c"]
+    # The mode, not the owner: the containers that write here run as another uid, and the
+    # deployment drops CAP_CHOWN, so a mode is the only lever (the same reason
+    # roles.ensure_scaffolding uses one).
+    command:
+      - >-
+        mkdir -p /workspace/runs /workspace/chats /workspace/skills /workspace/memory
+        /workspace/mcp /workspace/profile /workspace/state /workspace/console &&
+        chmod 0777 /workspace /workspace/runs /workspace/chats /workspace/skills
+        /workspace/memory /workspace/mcp /workspace/profile /workspace/state /workspace/console
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 64m
+
   # The demo. Not in the default profile on purpose: `docker compose up` brings the
   # stack up and stops there, so nothing runs a task nobody asked for. Reach it with
   # `docker compose --profile demo run --rm orchestra demo` (make docker-demo).
@@ -204,6 +239,9 @@ services:
     # client reads the value by name at the moment it needs it.
     networks: [memory, secrets, storage]
     depends_on:
+      # The subdirectories this service mounts have to exist before it is created (#186).
+      workspace-init:
+        condition: service_completed_successfully
       # A run starts containers, so the trigger has to be there: there is no in-process mode
       # to fall back to (#166), and a run that cannot start a unit fails instead.
       trigger:
@@ -255,10 +293,11 @@ services:
     networks: [memory, secrets, storage]
     environment: *demo-environment
     depends_on:
-      - neo4j
-      - openbao
-      - seaweedfs
-      - trigger
+      workspace-init: {condition: service_completed_successfully}
+      neo4j: {condition: service_started}
+      openbao: {condition: service_started}
+      seaweedfs: {condition: service_started}
+      trigger: {condition: service_started}
 
   # The model relay. orchestra-llm's network is internal: true, so it has no gateway,
   # and on Docker Desktop host-gateway is an address off that network ("Network is
@@ -324,6 +363,7 @@ services:
       # container reaches the store's vector API with a credential that holds no page grant.
       - storage
     depends_on:
+      workspace-init: {condition: service_completed_successfully}
       modelrelay: {condition: service_started}
       neo4j: {condition: service_started}
       openbao: {condition: service_started}
@@ -401,11 +441,12 @@ services:
     networks: [model, memory, secrets, storage]
     environment: *llm-environment
     depends_on:
-      - modelrelay
-      - neo4j
-      - openbao
-      - seaweedfs
-      - trigger
+      workspace-init: {condition: service_completed_successfully}
+      modelrelay: {condition: service_started}
+      neo4j: {condition: service_started}
+      openbao: {condition: service_started}
+      seaweedfs: {condition: service_started}
+      trigger: {condition: service_started}
 
   # The web profile. The browser is the only thing that needs the internet, and it
   # must not be able to reach it directly, so:
@@ -503,6 +544,8 @@ services:
   orchestra-web:
     <<: *orchestra
     profiles: ["web"]
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
     # Same image and filesystem posture as the default service. It joins the internal
     # network only: it can reach the browser and the proxy, and no other host.
     networks:
@@ -675,6 +718,8 @@ services:
       target: console
     image: orchestra-console:local
     command: ["--host", "0.0.0.0", "--port", "8080"]
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
     # The catalog is written 0600 by the orchestrator, which runs as root, and on a
     # bind mount its owner is whatever the host says. Reading it therefore needs the
     # same capability the orchestrator has for the same reason. The console never

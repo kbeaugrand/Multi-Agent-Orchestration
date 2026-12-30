@@ -81,6 +81,30 @@ class SupervisorServiceTest(unittest.TestCase):
                 self.assertEqual(workspace_subpaths(block(self.text, name)), ["runs"])
                 self.assertIn("- queue:/queue", block(self.text, name))
 
+    def test_a_service_that_mounts_a_subdirectory_waits_for_it(self) -> None:
+        # Docker refuses a volume subpath that does not exist, and an older Compose mounts
+        # the whole volume instead of failing: the one-shot that creates the directories
+        # runs first, and every service that mounts one waits for it (#186).
+        # The ones with their own mount list: the subdirectories, and the wait.
+        for name in ("orchestra", "orchestra-llm", "console"):
+            with self.subTest(service=name):
+                service = block(self.text, name)
+                self.assertTrue(workspace_subpaths(service), name)
+                self.assertIn("workspace-init", service)
+        # The ones that take the shared runtime's mounts: the anchor's subdirectories, and
+        # the wait of their own.
+        shared = self.text[self.text.index("x-orchestra: &orchestra") : self.text.index("\nservices:")]
+        self.assertTrue(workspace_subpaths(shared))
+        for name in ("orchestra-cli", "orchestra-llm-cli", "orchestra-web"):
+            with self.subTest(service=name):
+                service = block(self.text, name)
+                self.assertIn("<<: *orchestra", service)
+                self.assertIn("workspace-init", service)
+        init = block(self.text, "workspace-init")
+        self.assertIn('user: "0:0"', init)
+        self.assertIn("mkdir -p /workspace/runs", init)
+        self.assertIn("network_mode: none", init)
+
     def test_only_the_trigger_writes_the_workspace_root(self) -> None:
         # The rule of #186, and the one a person can check: one container holds the root
         # read-write, every other one gets a named subdirectory of it.
