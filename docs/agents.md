@@ -102,9 +102,18 @@ Three rules make "self-improving" mean something:
 
 `ORCH_GENERATE_AGENT=0` turns the proposal off.
 
+## The lead picks by intent
+
+The index holds every version under its own `agent` kind, and the lead asks it for each unit
+that does not name an agent: the unit's objective is the query, the best version above the
+threshold is offered, and the catalogue confirms the version is still the one it holds. A
+match the catalogue no longer has is not offered, and the run records why. A unit whose
+contract names an agent is never overruled, a `curate` unit keeps its own prompt, and
+`ORCH_PICK_AGENTS=0` turns the picking off. The report says what the index offered and which
+unit got which agent.
+
 ## What is not here yet
 
-The lead does not yet *pick* an agent by intent: the index holds every version under its own
-`agent` kind, but a unit runs as an agent only when its contract names one. Curation over
-agents - duplicate charters, a version superseded by another, an agent whose skills were
-retired - is the next step, and it reuses the review the memory curation already does.
+Curation over agents - duplicate charters, a version superseded by another, an agent whose
+skills were retired - is the next step, and it reuses the review the memory curation already
+does.

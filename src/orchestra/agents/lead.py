@@ -33,6 +33,7 @@ from ..contracts import (
     ContractError,
     LeadQuestion,
     TaskContract,
+    UnitAgent,
     extract_question,
     parse_links,
     parse_plan_or_reply,
@@ -298,6 +299,8 @@ class Lead:
         #: Which stored agent each unit runs as, and what a unit that named one did not get
         #: (#198). The report names the agent behind every deliverable.
         self.agent_selection: dict[str, dict[str, Any]] = {}
+        #: What the agent index was asked and what it offered (#198); the report says it.
+        self.agent_search: dict[str, Any] | None = None
         #: The agent proposal this run queued, and what became of it (#198).
         self.agent_job: dict[str, Any] | None = None
         self._agent_index_obj: Any = None
@@ -818,16 +821,29 @@ class Lead:
         says which one, rather than quietly running it as something else.
         """
         root = agents_store.agents_root(self.config.workspace)
-        if not any(contract.agent for contract in plan):
+        named = any(contract.agent for contract in plan)
+        picking = os.environ.get("ORCH_PICK_AGENTS", "1") not in {"0", "false", "no"}
+        if not named and not picking:
             return plan
         resolved: list[TaskContract] = []
         for contract in plan:
             wanted = contract.agent
+            chosen_by = "contract"
             if wanted is None:
-                resolved.append(contract)
-                continue
+                # The owner's rule (#198): the lead finds the specialist the same way it finds a
+                # skill - by intent, through the agent's own index - instead of waiting for a
+                # plan to name one. A unit that names one is never overruled.
+                wanted = self._pick_agent(contract) if picking else None
+                chosen_by = "index"
+                if wanted is None:
+                    resolved.append(contract)
+                    continue
             try:
-                record = agents_store.read(root, wanted.name)
+                record = (
+                    agents_store.read_version(root, wanted.name, wanted.version)
+                    if chosen_by == "index" and wanted.version
+                    else agents_store.read(root, wanted.name)
+                )
             except agents_store.AgentError as exc:
                 self.agent_selection[contract.id] = {"name": wanted.name, "status": "missing", "reason": str(exc)}
                 self.registry.log("unit_agent_missing", contract.id, {"name": wanted.name, "reason": str(exc)})
@@ -847,16 +863,56 @@ class Lead:
                 "name": record.name,
                 "version": row["version"],
                 "status": "selected",
+                "chosen_by": chosen_by,
                 "tools": list(contract.allowed_tools),
             }
             self.registry.log(
                 "unit_agent_selected",
                 contract.id,
-                {"name": record.name, "version": row["version"], "digest": record.digest},
+                {"name": record.name, "version": row["version"], "digest": record.digest, "chosen_by": chosen_by},
             )
-            self.log.emit("session", f"unit {contract.id} runs as `{record.name}` v{row['version']}")
+            self.log.emit(
+                "session",
+                f"unit {contract.id} runs as `{record.name}` v{row['version']}"
+                + (" (chosen by intent)" if chosen_by == "index" else ""),
+            )
             resolved.append(replace(contract, payload={**contract.payload, "agent": payload}))
         return resolved
+
+    def _pick_agent(self, contract: TaskContract) -> Any:
+        """The stored agent whose trigger best fits this unit, or None (#198).
+
+        The index answers by intent; the catalogue says whether that version is still the one
+        it holds. A match the catalogue no longer has is not offered, and the run records why
+        instead of attaching a charter nobody registered.
+        """
+        if contract.kind == "curate":
+            return None
+        index = self._agent_index()
+        match, why = index.best(contract.objective)
+        self.agent_search = {
+            "queried": index.available,
+            "units": int((self.agent_search or {}).get("units", 0)) + 1,
+            "chosen": (self.agent_search or {}).get("chosen", {}),
+            "reason": why,
+        }
+        if match is None:
+            return None
+        rows = [
+            row
+            for row in self.catalog.agents()
+            if row.get("role") == match.name and int(row.get("version", 0)) == match.version
+        ]
+        if not rows:
+            self.agent_search = {
+                **self.agent_search,
+                "reason": f"{match.name} v{match.version} is not a version the catalogue still holds",
+            }
+            return None
+        picked = dict((self.agent_search or {}).get("chosen", {}))
+        picked[contract.id] = {"name": match.name, "score": round(match.score, 4)}
+        self.agent_search = {**self.agent_search, "chosen": picked, "reason": ""}
+        return UnitAgent(match.name, match.version)
 
     def _register_agent(self, record: Any, contract: TaskContract, root: Path) -> dict[str, Any]:
         """One catalogue row per distinct charter: the same words keep their version (#198).
@@ -2830,6 +2886,7 @@ class Lead:
             curation=curation,
             skill_job=skill_job,
             agent_job=agent_job_state,
+            agent_search=self.agent_search,
             skill_search=self.skill_search,
         )
         self.sandbox.write_text(f"{self.run_dir}/report.md", report)

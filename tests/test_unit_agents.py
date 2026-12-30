@@ -79,8 +79,14 @@ class _Recorder:
 
 
 class FakeIndex:
+    """Stands in for the agent side of the vector store: it writes, and offers nothing."""
+
     def __init__(self) -> None:
         self.written: list[dict] = []
+        self.available = False
+
+    def best(self, task: str):
+        return None, "the agent index was not consulted"
 
     def index(self, **fields) -> bool:
         self.written.append(fields)
@@ -94,6 +100,7 @@ def make_lead(tmp: Path) -> Lead:
     lead.config = SimpleNamespace(run_id="run-agent-0001", workspace=tmp, model_worker="mock")
     lead.catalog = FakeCatalog()
     lead.agent_selection = {}
+    lead.agent_search = None
     lead._agent_index_obj = FakeIndex()
     return lead
 
