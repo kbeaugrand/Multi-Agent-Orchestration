@@ -33,6 +33,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from .publish import PublishError, S3Client, S3Config
@@ -382,6 +383,139 @@ class IamAdmin:
         credential = self.create_access_key(name)
         self.put_user_policy(name, policy_document(grant, bucket))
         return credential
+
+    def revoke(self, name: str) -> list[str]:
+        """Take a credential back: its keys, its policy, then the user (#159).
+
+        Idempotent on purpose. A sweep runs over a ledger that may name credentials a previous
+        sweep already removed, and a revocation that failed because it had already happened
+        would make the sweep unable to finish. The store is asked what keys the user has rather
+        than trusted to remember: the key we minted is one of them, and any other was minted by
+        something else that used the same name.
+
+        Returns what was done, for the run to record; an unknown user returns nothing rather
+        than raising, and a real refusal still raises.
+        """
+        done: list[str] = []
+        keys = self._access_keys(name)
+        for key in keys:
+            self._call("DeleteAccessKey", {"UserName": name, "AccessKeyId": key})
+            done.append(f"key {key}")
+        for policy in self._user_policies(name):
+            self._call("DeleteUserPolicy", {"UserName": name, "PolicyName": policy})
+            done.append(f"policy {policy}")
+        if self._user_exists(name):
+            self._call("DeleteUser", {"UserName": name})
+            done.append("user")
+        return done
+
+    def _access_keys(self, name: str) -> list[str]:
+        """The access keys the store holds for a user, or none when it holds no such user."""
+        try:
+            body = self._call("ListAccessKeys", {"UserName": name})
+        except CredentialError as exc:
+            if _unknown_user(exc):
+                return []
+            raise
+        return re.findall(r"<AccessKeyId>([^<]+)</AccessKeyId>", body)
+
+    def _user_policies(self, name: str) -> list[str]:
+        try:
+            body = self._call("ListUserPolicies", {"UserName": name})
+        except CredentialError as exc:
+            if _unknown_user(exc):
+                return []
+            raise
+        return re.findall(r"<member>([^<]+)</member>", body) or re.findall(r"<PolicyName>([^<]+)</PolicyName>", body)
+
+    def _user_exists(self, name: str) -> bool:
+        try:
+            self._call("GetUser", {"UserName": name})
+        except CredentialError as exc:
+            if _unknown_user(exc):
+                return False
+            raise
+        return True
+
+
+def _unknown_user(exc: CredentialError) -> bool:
+    """Whether the store said the user is not there, as opposed to refusing the call."""
+    text = str(exc)
+    return "NoSuchEntity" in text or "not found" in text.lower()
+
+
+#: What a run minted, so the set is knowable without asking the store (#159).
+CREDENTIALS_FILE = "credentials.json"
+
+
+def ledger_path(workspace: Path, run_id: str) -> Path:
+    return Path(workspace) / "runs" / _clean(run_id) / CREDENTIALS_FILE
+
+
+def record_credential(workspace: Path, run_id: str, *, name: str, unit_id: str, access_key: str) -> None:
+    """Write down one minted credential, before it is handed to anybody.
+
+    Recorded first on purpose: a credential nobody wrote down is a credential nobody can
+    revoke, and the run that mints it is the only one that knows it exists.
+    """
+    path = ledger_path(workspace, run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entries = credentials_for(workspace, run_id)
+    entries = [entry for entry in entries if entry.get("name") != name]
+    entries.append(
+        {
+            "name": name,
+            "unit": unit_id,
+            "access_key": access_key,
+            "minted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+    )
+    _write_ledger(path, entries)
+
+
+def credentials_for(workspace: Path, run_id: str) -> list[dict[str, str]]:
+    """What this run minted and has not revoked yet."""
+    path = ledger_path(workspace, run_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    entries = data.get("credentials") if isinstance(data, dict) else None
+    return [entry for entry in entries or [] if isinstance(entry, dict) and entry.get("name")]
+
+
+def forget_credential(workspace: Path, run_id: str, name: str) -> None:
+    """Drop one entry once it is revoked: the ledger is what is still live, not a history."""
+    path = ledger_path(workspace, run_id)
+    entries = [entry for entry in credentials_for(workspace, run_id) if entry.get("name") != name]
+    _write_ledger(path, entries)
+
+
+def _write_ledger(path: Path, entries: list[dict[str, str]]) -> None:
+    temp = path.with_suffix(".json.tmp")
+    temp.write_text(json.dumps({"credentials": entries}, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
+def sweep(admin: IamAdmin, workspace: Path, run_id: str) -> dict[str, Any]:
+    """Revoke everything the ledger still lists for a run, and say what was done (#159).
+
+    Safe to run more than once, and safe to run after a run was killed: a credential already
+    gone is not an error, and one the store refuses is reported rather than raised, so a sweep
+    that meets a broken entry still cleans up the rest.
+    """
+    done: dict[str, list[str]] = {}
+    refused: dict[str, str] = {}
+    for entry in credentials_for(workspace, run_id):
+        name = str(entry.get("name", ""))
+        try:
+            actions = admin.revoke(name)
+        except CredentialError as exc:
+            refused[name] = str(exc)
+            continue
+        forget_credential(workspace, run_id, name)
+        done[name] = actions
+    return {"revoked": done, "refused": refused}
 
 
 def unit_env(run_id: str, unit_id: str, credential: Credential,
