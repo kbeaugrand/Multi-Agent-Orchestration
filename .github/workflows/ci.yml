@@ -622,8 +622,6 @@ jobs:
           assert lead == normalise(table["lead"]["mounts"]), (lead, table["lead"]["mounts"])
           supervisor = normalise(recorded["mounts"]["supervisor"])
           assert supervisor == normalise(table["supervisor"]["mounts"]), supervisor
-          for source, target, _ in lead:
-              assert source != "", "a lead mount has no source"
           print("lead mounts:", lead)
           PY
 

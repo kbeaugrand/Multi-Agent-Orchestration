@@ -95,7 +95,9 @@ def _cmd_roles(args: argparse.Namespace) -> int:
         table[name] = {
             "mounts": [
                 {
-                    "source": "queue" if mount.queue else mount.source,
+                    "source": (
+                        "queue" if mount.queue else "inputs" if mount.inputs else mount.source
+                    ),
                     "target": mount.target,
                     "mode": mount.mode,
                 }

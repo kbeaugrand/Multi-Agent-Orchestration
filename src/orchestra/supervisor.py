@@ -367,7 +367,13 @@ def _record(
 
 
 def _mount_row(mount: roles.Mount) -> dict[str, str]:
-    source = "queue" if mount.queue else mount.source
+    """One row of the recorded mount list. A volume and the inputs have no path of their own."""
+    if mount.queue:
+        source = "queue"
+    elif mount.inputs:
+        source = "inputs"
+    else:
+        source = mount.source
     return {"source": source, "target": mount.target, "mode": mount.mode}
 
 
