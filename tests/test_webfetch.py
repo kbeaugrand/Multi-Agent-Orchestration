@@ -60,6 +60,39 @@ class RefusalTest(unittest.TestCase):
             fetch("https://user:secret@example.com/", allowlist="example.com", proxy="proxy:3128")
         self.assertIn("credentials", str(raised.exception))
 
+    def test_a_method_outside_the_list_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch("https://example.com/", allowlist="example.com", proxy="proxy:3128", method="TRACE")
+        self.assertIn("not a method this tool sends", str(raised.exception))
+
+    def test_a_get_carrying_a_body_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch("https://example.com/", allowlist="example.com", proxy="proxy:3128", body='{"a": 1}')
+        self.assertIn("does not take a body", str(raised.exception))
+
+    def test_an_oversized_body_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch(
+                "https://example.com/",
+                allowlist="example.com",
+                proxy="proxy:3128",
+                method="POST",
+                body="x" * (webfetch.MAX_BODY_BYTES + 1),
+            )
+        self.assertIn("the limit is", str(raised.exception))
+
+    def test_a_content_type_outside_the_list_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch(
+                "https://example.com/",
+                allowlist="example.com",
+                proxy="proxy:3128",
+                method="POST",
+                body="x",
+                content_type="multipart/form-data",
+            )
+        self.assertIn("is not sent", str(raised.exception))
+
     def test_only_http_and_https_are_fetched(self) -> None:
         with self.assertRaises(FetchRefused) as raised:
             fetch("file:///etc/passwd", allowlist="example.com", proxy="proxy:3128")
@@ -101,6 +134,13 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(page["host"], "example.com")
         self.assertIn("matches example.com", page["rule"])
         self.assertFalse(page["truncated"])
+
+    def test_a_post_carries_its_body_and_its_method(self) -> None:
+        page = self._fetch(_Answer(b'{"ok": true}'), method="POST", body='{"q": "x"}')
+        request = self.opener.open.call_args[0][0]
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.data, b'{"q": "x"}')
+        self.assertEqual(page["method"], "POST")
 
     def test_a_big_page_is_capped_and_says_so(self) -> None:
         page = self._fetch(_Answer(b"x" * 500), max_bytes=100)

@@ -130,7 +130,9 @@ LEAD = Role(
     # The lead is the orchestrator: it plans, remembers, reads its secrets, publishes and
     # reaches the model. Each of these is an internal network whose members are exactly the
     # peers it needs - the memory database, the vault, the page store, the model relay.
-    networks=("none", "memory", "secrets", "storage", "model"),
+    # `weblan` is the proxy's own network: the lead can check a source before it plans, and
+    # the only way off it is the proxy, which decides per host (#200). Never `webnet`.
+    networks=("none", "memory", "secrets", "storage", "model", "weblan"),
 )
 
 CURATOR = Role(
@@ -175,7 +177,9 @@ SKILL = Role(
 UNIT = Role(
     name="unit",
     mounts=(),  # derived from the request: exactly one directory, the unit's own
-    networks=("none", "store"),
+    # The unit reaches the web the same way the lead does: through the proxy network, never
+    # through the one that has a route out (#200).
+    networks=("none", "store", "weblan"),
     workdir="/unit",
 )
 

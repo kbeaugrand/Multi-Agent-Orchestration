@@ -631,6 +631,26 @@ ORCH_WEB_ALLOWED_HOSTS=example.com,docs.example.com \
 Every navigation and refusal is recorded as a `web_step` row: host, port, method,
 allowed, reason.
 
+#### The same door for the agents
+
+A unit used to have no web tool and no route, so a run that needed a source could not
+get one. `web.fetch` gives it one, and the route is the proxy:
+
+- the lead and the units join `weblan` - the proxy's network - and never `webnet`;
+- `ORCH_WEB_PROXY` and `ORCH_WEB_ALLOWED_HOSTS` reach their containers, so the tool
+  asks the same allowlist the proxy will, before it dials, and a refusal comes back as
+  an observation the unit can act on instead of a failed run;
+- every method is sent, which makes the allowlist the boundary for writes as well;
+- the model host is excluded from the proxy (`NO_PROXY`), so a model call never
+  depends on the allowlist;
+- a contract may narrow the list with `payload.web_hosts`, and can never widen it.
+
+```sh
+ORCH_WEB_PROXY=webproxy:3128 \
+ORCH_WEB_ALLOWED_HOSTS=arxiv.org,.arxiv.org,github.com,.github.com \
+  docker compose --profile web run --rm orchestra run
+```
+
 Inside that container, `sandbox.py` refuses absolute paths, `..`, NUL bytes, symlink
 escapes and writes over `ORCH_WRITE_QUOTA_MB`, and a worker can only call the tools
 its contract granted. Details, including what is deliberately out of scope:

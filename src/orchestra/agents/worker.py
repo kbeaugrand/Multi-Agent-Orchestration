@@ -127,7 +127,13 @@ class Toolbox:
         result = run_python(self.config, self.sandbox, None, self.unit_id, script, timeout_s=timeout_s)
         return result.as_dict()
 
-    def _web_fetch(self, url: str) -> dict[str, Any]:
+    def _web_fetch(
+        self,
+        url: str,
+        method: str = "GET",
+        body: str = "",
+        content_type: str = "application/json",
+    ) -> dict[str, Any]:
         """Read one page through the proxy, and report a refusal instead of failing the unit.
 
         The allowlist is the proxy's own matcher, so a unit that asks for a host the deployment
@@ -143,6 +149,9 @@ class Toolbox:
                 allowlist=self.config.web_allowed_hosts,
                 proxy=self.config.web_proxy,
                 hosts=self.web_hosts,
+                method=method,
+                body=body,
+                content_type=content_type,
             )
         except FetchRefused as exc:
             return {"url": url, "refused": str(exc), "text": ""}

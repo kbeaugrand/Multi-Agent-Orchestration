@@ -14,7 +14,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 _RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{5,40}$")
 
@@ -310,6 +310,34 @@ class Config:
             log_level=_str("ORCH_LOG_LEVEL", "info").lower(),
         )
 
+    def web_env(self) -> dict[str, str]:
+        """What a container is told so it can reach the web the only way it may (#200).
+
+        The proxy address is the route; the allowlist is repeated here because the tool asks
+        the same question the proxy will, before it dials, so a unit gets a refusal it can act
+        on. The model host is excluded from the proxy: a model call is not a web fetch, and it
+        must not depend on the allowlist.
+        """
+        proxy = self.web_proxy.strip()
+        if not proxy:
+            return {"ORCH_WEB_PROXY": "", "ORCH_WEB_ALLOWED_HOSTS": self.web_allowed_hosts}
+        address = proxy if "://" in proxy else f"http://{proxy}"
+        no_proxy = "localhost,127.0.0.1"
+        model_host = urlsplit(self.base_url).hostname if self.base_url else ""
+        if model_host:
+            no_proxy = f"{no_proxy},{model_host}"
+        return {
+            "ORCH_WEB_PROXY": proxy,
+            "ORCH_WEB_ALLOWED_HOSTS": self.web_allowed_hosts,
+            "HTTP_PROXY": address,
+            "HTTPS_PROXY": address,
+            "ALL_PROXY": address,
+            "http_proxy": address,
+            "https_proxy": address,
+            "NO_PROXY": no_proxy,
+            "no_proxy": no_proxy,
+        }
+
     def child_env(self) -> dict[str, str]:
         """Environment handed to worker and verifier subprocesses.
 
@@ -337,6 +365,7 @@ class Config:
             "ORCH_REASONING_SKILL": self.reasoning_skill,
             "ORCH_HTTP_TIMEOUT_S": str(self.http_timeout_s),
             "ORCH_ALLOWED_HOSTS": ",".join(self.allowed_hosts),
+            **self.web_env(),
             "ORCH_SKILL_MATCH_MIN": str(self.skill_match_min),
             "ORCH_WRITE_QUOTA_MB": str(self.write_quota_mb),
             "ORCH_DEMO_INJECT_FAULT": "1" if self.inject_fault else "0",

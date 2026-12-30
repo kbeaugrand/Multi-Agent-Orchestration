@@ -32,8 +32,14 @@ from .webproxy import DEFAULT_PORTS, decide, parse_allowlist
 #: enough that one fetch cannot fill the model's context by itself.
 MAX_BYTES = 200_000
 FETCH_TIMEOUT_S = 20.0
-#: Only reading: a write to somebody else's system is not a research tool (#200, open question).
 SCHEMES = ("http", "https")
+#: Every method is allowed (#200, the owner's answer). The allowlist is therefore the boundary
+#: for writes too: a host on it can be posted to, so the list must only hold hosts where that is
+#: acceptable, and the method is recorded with every decision.
+METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+#: A body is bounded, and so is what it may claim to be: a fetch is not a file upload.
+MAX_BODY_BYTES = 64_000
+CONTENT_TYPES = ("application/json", "text/plain", "application/x-www-form-urlencoded")
 
 
 class FetchRefused(RuntimeError):
@@ -51,6 +57,7 @@ class Page:
     truncated: bool
     host: str
     rule: str
+    method: str = "GET"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +68,7 @@ class Page:
             "bytes": self.bytes,
             "truncated": self.truncated,
             "rule": self.rule,
+            "method": self.method,
         }
 
 
@@ -96,6 +104,9 @@ def fetch(
     allowlist: str,
     proxy: str,
     hosts: str = "",
+    method: str = "GET",
+    body: str = "",
+    content_type: str = "application/json",
     timeout_s: float = FETCH_TIMEOUT_S,
     max_bytes: int = MAX_BYTES,
 ) -> dict[str, Any]:
@@ -104,6 +115,17 @@ def fetch(
     ``hosts`` is the contract's own narrowing: when it is set, the host must pass both lists.
     """
     scheme, host, port, path = _target(url)
+    verb = method.strip().upper() or "GET"
+    if verb not in METHODS:
+        raise FetchRefused(f"{method!r} is not a method this tool sends; one of {', '.join(METHODS)}")
+    payload = body.encode("utf-8") if body else b""
+    if payload and len(payload) > MAX_BODY_BYTES:
+        raise FetchRefused(f"the body is {len(payload)} bytes; the limit is {MAX_BODY_BYTES}")
+    if payload and verb in {"GET", "HEAD"}:
+        raise FetchRefused(f"a {verb} does not take a body")
+    mime = content_type.split(";")[0].strip().lower()
+    if payload and mime not in CONTENT_TYPES:
+        raise FetchRefused(f"content type {mime!r} is not sent; one of {', '.join(CONTENT_TYPES)}")
     if not proxy.strip():
         raise FetchRefused(
             "no proxy is configured (ORCH_WEB_PROXY): a unit reaches the web through the proxy "
@@ -118,32 +140,37 @@ def fetch(
         if not narrow:
             raise FetchRefused(f"the contract does not grant this host: {why}")
     # S310 asks about file: and custom schemes; _target refused anything but http and https.
+    headers = {"User-Agent": "orchestra-webfetch/1", "Accept": "text/html,text/plain,*/*"}
+    if payload:
+        headers["Content-Type"] = mime
     request = urllib.request.Request(  # noqa: S310
         f"{scheme}://{host}{'' if port == DEFAULT_PORTS[scheme] else ':' + str(port)}{path}",
-        headers={"User-Agent": "orchestra-webfetch/1", "Accept": "text/html,text/plain,*/*"},
-        method="GET",
+        data=payload or None,
+        headers=headers,
+        method=verb,
     )
     opener = urllib.request.build_opener(_proxy_handler(proxy))
     try:
         with opener.open(request, timeout=timeout_s) as answer:
-            body = answer.read(max_bytes + 1)
+            raw = answer.read(max_bytes + 1)
             status = int(getattr(answer, "status", 0) or 0)
             final = answer.geturl()
     except urllib.error.HTTPError as exc:
         # A 404 is an answer, not a failure of the fetch: the unit should see it.
-        body = exc.read(max_bytes + 1) if hasattr(exc, "read") else b""
+        raw = exc.read(max_bytes + 1) if hasattr(exc, "read") else b""
         status = int(exc.code)
         final = url
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise FetchRefused(f"{host}: the proxy could not fetch it: {exc}") from exc
-    truncated = len(body) > max_bytes
-    text = body[:max_bytes].decode("utf-8", errors="replace")
+    truncated = len(raw) > max_bytes
+    text = raw[:max_bytes].decode("utf-8", errors="replace")
     return Page(
         url=final,
         status=status,
         text=text,
-        bytes=len(body),
+        bytes=len(raw),
         truncated=truncated,
         host=host,
         rule=reason,
+        method=verb,
     ).as_dict()

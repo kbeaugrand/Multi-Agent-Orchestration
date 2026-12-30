@@ -68,6 +68,26 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(child["ORCH_API_KEY"], "secret-key")
         self.assertNotIn("SECRET_THAT_MUST_NOT_LEAK", child)
 
+    def test_a_container_is_told_the_proxy_and_the_allowlist(self):
+        with env(
+            ORCH_WEB_PROXY="webproxy:3128",
+            ORCH_WEB_ALLOWED_HOSTS="example.com,.arxiv.org",
+            ORCH_BASE_URL="http://host.docker.internal:1234/v1",
+            ORCH_MODEL_LEAD="m",
+        ):
+            child = Config.from_env().child_env()
+        self.assertEqual(child["ORCH_WEB_PROXY"], "webproxy:3128")
+        self.assertEqual(child["ORCH_WEB_ALLOWED_HOSTS"], "example.com,.arxiv.org")
+        self.assertEqual(child["HTTPS_PROXY"], "http://webproxy:3128")
+        # A model call is not a web fetch: it must not depend on the allowlist.
+        self.assertIn("host.docker.internal", child["NO_PROXY"])
+
+    def test_no_proxy_configured_leaves_the_container_without_a_route(self):
+        with env(ORCH_WEB_PROXY="", ORCH_BASE_URL="http://host.docker.internal:1234/v1", ORCH_MODEL_LEAD="m"):
+            child = Config.from_env().child_env()
+        self.assertEqual(child["ORCH_WEB_PROXY"], "")
+        self.assertNotIn("HTTPS_PROXY", child)
+
     @unittest.skipUnless(os.name == "nt", "SYSTEMROOT only matters on Windows")
     def test_a_windows_child_keeps_systemroot_so_it_can_resolve_the_model_host(self):
         with env(SYSTEMROOT=r"C:\Windows"):
