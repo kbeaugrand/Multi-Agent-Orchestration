@@ -44,7 +44,8 @@ Everything comes from the environment. There is no config file to drift.
 | `ORCH_MAX_UNITS` | `24` | Hard cap on planned units |
 | `ORCH_MAX_ATTEMPTS` | `2` | Attempts before a unit fails |
 | `ORCH_TOKEN_BUDGET` | `200000` | Token cap for the whole run |
-| `ORCH_WALLCLOCK_BUDGET_S` | `900` | Wall-clock cap |
+| `ORCH_WALLCLOCK_BUDGET_S` | `900` offline, `3600` with a model | Wall-clock cap for the lead |
+| `ORCH_MAX_CONTAINER_TIMEOUT_S` | `7200` | The most one container may be asked to run; a budget above it is refused |
 | `ORCH_WRITE_QUOTA_MB` | `64` | Bytes a run may write |
 | `ORCH_UNIT_TIMEOUT_S` | `180` | Kill a unit after this |
 | `ORCH_RUN_ID` | random | Run identifier, `^[a-z0-9][a-z0-9-]{5,40}$` |

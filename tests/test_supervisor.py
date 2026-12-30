@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from orchestra import roles, supervisor
+from orchestra import launcher, roles, supervisor
 from orchestra.config import Config
 
 
@@ -84,7 +84,26 @@ class LeadRequestTest(SupervisorTestBase):
         self.assertEqual(request.extra_networks, ("secrets", "storage"))
         # The launcher refuses anything above its ceiling, and a long wallclock budget plus
         # the lead's epilogue would ask for more than that.
-        self.assertLessEqual(request.timeout_s, 900)
+        self.assertLessEqual(request.timeout_s, launcher.max_timeout_s())
+
+    def test_a_budget_above_the_old_ceiling_reaches_the_container(self) -> None:
+        # #187: ORCH_WALLCLOCK_BUDGET_S=1800 used to be silently capped at 900 by the
+        # launcher's constant, so the documented knob did nothing.
+        with mock.patch.dict(os.environ, {"ORCH_WALLCLOCK_BUDGET_S": "1800"}):
+            config = Config.from_env()
+        self.assertEqual(config.wallclock_budget_s, 1800)
+        # The container gets the budget plus the lead's epilogue, not the old 900 cap.
+        self.assertEqual(supervisor.lead_request(config).timeout_s, 1920)
+
+    def test_the_ceiling_is_the_deployment_s_to_raise(self) -> None:
+        with mock.patch.dict(os.environ, {"ORCH_MAX_CONTAINER_TIMEOUT_S": "600"}):
+            self.assertEqual(launcher.max_timeout_s(), 600)
+        with mock.patch.dict(os.environ, {"ORCH_MAX_CONTAINER_TIMEOUT_S": "not-a-number"}):
+            self.assertEqual(launcher.max_timeout_s(), launcher.DEFAULT_MAX_TIMEOUT_S)
+        with mock.patch.dict(os.environ, {"ORCH_MAX_CONTAINER_TIMEOUT_S": ""}):
+            self.assertEqual(launcher.max_timeout_s(), launcher.DEFAULT_MAX_TIMEOUT_S)
+        # The default fits a real-model run, which the old 900-second cap did not.
+        self.assertGreaterEqual(launcher.DEFAULT_MAX_TIMEOUT_S, 3600)
 
     def test_a_secret_reaches_the_lead_as_a_secret_and_never_in_the_plain_environment(self) -> None:
         request = supervisor.lead_request(self.config)
