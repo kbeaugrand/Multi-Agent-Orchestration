@@ -217,6 +217,11 @@ def supervise(config: Config, task: str) -> int:
     # The lead writes the run directory as its own uid, so the directory and everything the
     # supervisor created for it are handed over before it starts.
     if os.geteuid() == 0:
+        # The deployment drops CAP_CHOWN, so a chown here fails silently and the lead then
+        # cannot open its registry ("unable to open database file"). The mode is the lever
+        # that works everywhere - the same one the trigger uses for the scaffolding (#183).
+        with contextlib.suppress(OSError):
+            config.run_dir.chmod(0o777)
         roles.hand_over(config.run_dir, config.agent_uid, config.agent_gid)
         # The catalog is one SQLite file at the workspace root, and WAL creates its sidecar
         # files next to it: the directory itself has to be writable by the uid that opens it,
