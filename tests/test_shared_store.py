@@ -539,13 +539,26 @@ class StoreAccessTests(unittest.TestCase):
         with mock.patch("orchestra.shared_store.IamAdmin", Admin):
             plain, secret = execution.store_access(
                 "run-1", "u1", [],
-                {"ORCH_S3_URL": "http://seaweedfs:8333", "ORCH_S3_ACCESS_KEY": "a",
-                 "ORCH_S3_SECRET_KEY": "s", "ORCH_S3_BUCKET": "pages"},
+                {"ORCH_SHARED_STORE": "1", "ORCH_S3_URL": "http://seaweedfs:8333",
+                 "ORCH_S3_ACCESS_KEY": "a", "ORCH_S3_SECRET_KEY": "s", "ORCH_S3_BUCKET": "pages"},
             )
         self.assertEqual(plain["ORCH_SHARED_STORE"], "1")
         self.assertEqual(plain["ORCH_RUN_ID"], "run-1")
         self.assertEqual(plain["ORCH_SHARED_WRITE_PREFIX"], "runs/run-1/units/u1/")
         self.assertEqual(secret["ORCH_S3_SECRET_KEY"], "MINTEDSECRET")
+
+    def test_a_store_configured_for_pages_but_not_asked_for_mints_nothing(self):
+        # The isolation check runs inside a container that has the store configured for pages:
+        # minting a credential there would fail on a store that cannot mint, for a shared area
+        # the run never asked for.
+        from orchestra.execution import store_access
+
+        plain, secret = store_access(
+            "run-1", "u1", [],
+            {"ORCH_S3_URL": "http://seaweedfs:8333", "ORCH_S3_ACCESS_KEY": "a",
+             "ORCH_S3_SECRET_KEY": "s", "ORCH_S3_BUCKET": "pages"},
+        )
+        self.assertEqual((plain, secret), ({}, {}))
 
     def test_a_store_that_refuses_to_mint_fails_the_unit_by_name(self):
         from unittest import mock
@@ -565,8 +578,8 @@ class StoreAccessTests(unittest.TestCase):
         with mock.patch("orchestra.shared_store.IamAdmin", Admin), self.assertRaises(ExecutionError) as caught:
             execution.store_access(
                 "run-1", "u1", [],
-                {"ORCH_S3_URL": "http://seaweedfs:8333", "ORCH_S3_ACCESS_KEY": "a",
-                 "ORCH_S3_SECRET_KEY": "s"},
+                {"ORCH_SHARED_STORE": "1", "ORCH_S3_URL": "http://seaweedfs:8333",
+                 "ORCH_S3_ACCESS_KEY": "a", "ORCH_S3_SECRET_KEY": "s"},
             )
         self.assertIn("u1", str(caught.exception))
         self.assertIn("HTTP 403", str(caught.exception))
