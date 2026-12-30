@@ -44,6 +44,26 @@ def _truncation_warning(tokens_in: int, system: str, user: str, tag: str) -> str
     )
 
 
+def _user_content(user: str, metadata: dict | None) -> object:
+    """The user message, with the screenshots the caller sent (#200).
+
+    A vision model reads the OpenAI shape: text and `image_url` parts in one message, each
+    image a data URI. Without images this stays a plain string, so a text model sees exactly
+    the request it saw before.
+    """
+    images = (metadata or {}).get("images") or []
+    if not images:
+        return user
+    parts: list[dict] = [{"type": "text", "text": user}]
+    for image in images:
+        data = str(image.get("data", ""))
+        mime = str(image.get("mime", "image/png"))
+        if not data:
+            continue
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
+    return parts if len(parts) > 1 else user
+
+
 class OpenAICompatibleProvider(Provider):
     name = "openai"
 
@@ -98,7 +118,7 @@ class OpenAICompatibleProvider(Provider):
             "max_tokens": self.max_tokens,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": user},
+                {"role": "user", "content": _user_content(user, metadata)},
             ],
         }
         effort = self.reasoning_by_tag.get(tag, "")

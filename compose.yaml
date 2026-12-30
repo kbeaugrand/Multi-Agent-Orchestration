@@ -286,6 +286,9 @@ services:
       # refused because nobody had set the proxy was a feature that did not work (#210).
       ORCH_WEB_PROXY: ${ORCH_WEB_PROXY:-webproxy:3128}
       ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
+      # Screenshots to the model: off unless the deployment says the model reads images.
+      ORCH_VISION_IMAGES: ${ORCH_VISION_IMAGES:-0}
+      ORCH_VISION_MAX_IMAGES: ${ORCH_VISION_MAX_IMAGES:-2}
       # Not enabled yet: the store still refuses to mint a unit's credential (#162), and a
       # demo that cannot start a unit is worse than a demo that keeps the directory. Set it to
       # "1" to exercise the store once that issue is closed.
@@ -457,6 +460,9 @@ services:
       # refused because nobody had set the proxy was a feature that did not work (#210).
       ORCH_WEB_PROXY: ${ORCH_WEB_PROXY:-webproxy:3128}
       ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
+      # Screenshots to the model: off unless the deployment says the model reads images.
+      ORCH_VISION_IMAGES: ${ORCH_VISION_IMAGES:-0}
+      ORCH_VISION_MAX_IMAGES: ${ORCH_VISION_MAX_IMAGES:-2}
       ORCH_MAX_WORKERS: ${ORCH_MAX_WORKERS:-2}
       ORCH_MAX_ATTEMPTS: ${ORCH_MAX_ATTEMPTS:-2}
       ORCH_TOKEN_BUDGET: ${ORCH_TOKEN_BUDGET:-1000000}
