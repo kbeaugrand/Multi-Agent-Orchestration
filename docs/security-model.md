@@ -491,11 +491,23 @@ rather than typed by hand:
   "IAM write operations are disabled on this server", which is what #162 spent three attempts
   guessing at): the store service starts with `-s3.iam.readOnly=false`, and the orchestrator's
   identity is the only one that may use them - a unit's credential carries no `iam:` action
-  and no `Admin`. `ORCH_SHARED_STORE` stays off in compose until a run can revoke what it
-  minted (#159): a key that outlives its run is worse than a shared directory. Proven against
-  a real store in the `shared (seaweedfs)` CI job: the console's read-only key, the sandbox
-  writing the shared area with the orchestrator's own credential, and a minted credential
-  reaching its own prefix and being refused a sibling's;
+  and no `Admin`.
+- a credential does not outlive what it was minted for (#159). Every mint is written to the
+  run's ledger (`runs/<run>/credentials.json`, names and key ids, never secrets) before it is
+  handed over, the unit's credential is revoked when that unit finishes - successfully or not -
+  and the supervisor sweeps the run's ledger when the run ends, which covers a lead that was
+  killed before it could clean up. Revoking is idempotent, and a store that refuses a deletion
+  is reported rather than allowed to fail a run that has already happened. Proven against a
+  real store in the `shared (seaweedfs)` CI job: a minted credential works, is revoked, and is
+  refused afterwards; plus the console's read-only key, the sandbox writing the shared area
+  with the orchestrator's own credential, and a minted credential reaching its own prefix and
+  being refused a sibling's;
+- `ORCH_SHARED_STORE` stays off in compose for one remaining reason: the lead is the process
+  that mints a unit's credential, and the credential the supervisor gives the lead is scoped to
+  the run's prefixes and carries no IAM rights, so the mint would be refused. Deciding whether
+  the lead gets a run-scoped minting policy (users named `unit-<run>-*`) or whether the
+  supervisor mints on the lead's behalf is the next step; until then the demo keeps the shared
+  directory;
 - the unit's container joins the `store` network, `internal: true`, whose only other member
   is the store. It reaches the store and nothing else: no gateway, no route out, no host port
   on the store itself.

@@ -233,7 +233,8 @@ def run_python(
 
 
 def store_access(run_id: str, unit_id: str, inputs: list[str],
-                 env: dict[str, str] | None = None) -> tuple[dict[str, str], dict[str, str]]:
+                 env: dict[str, str] | None = None,
+                 workspace: Path | None = None) -> tuple[dict[str, str], dict[str, str]]:
     """The store environment one unit is given, or nothing when the run did not ask for one.
 
     The switch is ``ORCH_SHARED_STORE``, the same one the sandbox reads: a deployment may well
@@ -248,7 +249,7 @@ def store_access(run_id: str, unit_id: str, inputs: list[str],
     """
     from .publish import config_from_env
     from .sandbox import _truthy
-    from .shared_store import CredentialError, IamAdmin, unit_env, unit_grant
+    from .shared_store import CredentialError, IamAdmin, record_credential, unit_env, unit_grant
 
     environment = dict(os.environ if env is None else env)
     if not _truthy(environment.get("ORCH_SHARED_STORE")):
@@ -256,18 +257,43 @@ def store_access(run_id: str, unit_id: str, inputs: list[str],
     config = config_from_env(environment)
     if config is None:
         return {}, {}
+    name = f"unit-{run_id}-{unit_id}"
     try:
-        credential = IamAdmin(config).mint(
-            f"unit-{run_id}-{unit_id}", unit_grant(run_id, unit_id, inputs), config.bucket
-        )
+        credential = IamAdmin(config).mint(name, unit_grant(run_id, unit_id, inputs), config.bucket)
     except CredentialError as exc:
         raise ExecutionError(
             f"{unit_id}: the store refused to mint a credential for this unit: {exc}"
         ) from None
+    # Written down before it is handed over (#159): a credential nobody recorded is one
+    # nothing can revoke, and the ledger is what the run-end sweep reads.
+    if workspace is not None:
+        record_credential(workspace, run_id, name=name, unit_id=unit_id, access_key=credential.access_key)
     plain, secret = unit_env(run_id, unit_id, credential, config)
     plain["ORCH_SHARED_STORE"] = "1"
     plain["ORCH_RUN_ID"] = run_id
     return plain, secret
+
+
+def _revoke_unit_credential(config: Config, run_id: str, unit_id: str) -> None:
+    """Take the unit's credential back as soon as the unit is done, however it ended (#159).
+
+    A refusal here never fails the unit: the unit has already run, and the run-end sweep will
+    try again with the supervisor's own key. What it must not do is stay quiet - the record
+    says which credential survived and why.
+    """
+    from .publish import config_from_env
+    from .shared_store import CredentialError, IamAdmin, forget_credential
+
+    name = f"unit-{run_id}-{unit_id}"
+    store = config_from_env(dict(os.environ))
+    if store is None:
+        return
+    try:
+        IamAdmin(store).revoke(name)
+    except CredentialError as exc:
+        print(f"store: the credential of {unit_id} was not revoked: {exc}", file=sys.stderr)
+        return
+    forget_credential(config.workspace, run_id, name)
 
 
 def _through_queue(
@@ -283,8 +309,9 @@ def _through_queue(
     from .queue import await_result, submit
 
     # The unit's credential, minted here and handed over: the container joins the store
-    # network only when there is a store to reach, and reaches nothing else.
-    store_env, store_secret = store_access(run, unit_id, [])
+    # network only when there is a store to reach, and reaches nothing else. The run's
+    # workspace is where the ledger lives, so the credential can be revoked later (#159).
+    store_env, store_secret = store_access(run, unit_id, [], workspace=config.workspace)
     # The unit directory is the mount at /unit, so that is where its call file goes (#177).
     # The network decision is the credential's, not the environment's: a unit with no store
     # still gets this one variable and must still reach nothing.
@@ -304,7 +331,10 @@ def _through_queue(
             secret_env=store_secret,
         ),
     )
-    answer = await_result(queue_dir, request_id, timeout=config.exec_timeout_s + 60)
+    try:
+        answer = await_result(queue_dir, request_id, timeout=config.exec_timeout_s + 60)
+    finally:
+        _revoke_unit_credential(config, run, unit_id)
     if not answer.get("ok"):
         raise ExecutionError(
             f"trigger refused the request: {answer.get('refused') or answer.get('error')}"

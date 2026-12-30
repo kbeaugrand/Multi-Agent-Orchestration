@@ -293,10 +293,11 @@ services:
       # default, means it does not wait: a plan is never blocked on a proposal.
       ORCH_PLAN_SKILL_WAIT_S: ${ORCH_PLAN_SKILL_WAIT_S:-0}
       # Minting works since #162 (the store disables IAM writes by default; the store service
-      # above turns them on). Not enabled here yet: nothing revokes a unit's credential when
-      # the run ends (#159), and a demo that leaves a working key behind for every run is
-      # worse than a demo that keeps the directory. Set it to "1" to exercise the store once
-      # that issue is closed.
+      # above turns them on) and a run now revokes what it minted (#159). Not enabled here yet
+      # because the lead is the process that mints a unit's credential, and the credential the
+      # supervisor hands the lead is scoped to the run and carries no IAM rights: the mint
+      # would be refused. Giving the lead a run-scoped minting policy, or minting in the
+      # supervisor, is the next step.
       ORCH_SHARED_STORE: "0"
       ORCH_PROVIDER: mock
       ORCH_MAX_WORKERS: "4"

@@ -274,7 +274,37 @@ def supervise(config: Config, task: str) -> int:
         duration_s=float(outcome["duration_s"]),
         timed_out=bool(outcome["timed_out"]),
     )
-    return _record(config, prepared, lead, request)
+    # Whatever the lead managed to revoke itself, the run does not end with a live credential
+    # (#159): the supervisor holds the admin key, so it sweeps the run's ledger - including
+    # units whose lead was killed before it could clean up.
+    revoked = sweep_run_credentials(config)
+    return _record(config, prepared, lead, request, revoked=revoked)
+
+
+def sweep_run_credentials(config: Config) -> dict[str, Any]:
+    """Revoke every credential this run still has live, and say what happened (#159).
+
+    Idempotent: a credential already gone is not an error, and a sweep that meets one broken
+    entry still cleans up the rest. Never raises - a run that failed must not also fail on
+    the way out - but what it could not revoke is reported, because a live credential nobody
+    mentions is the exact thing this issue is about.
+    """
+    from .publish import config_from_env
+    from .shared_store import CredentialError, IamAdmin, credentials_for, sweep
+
+    live = credentials_for(config.workspace, config.run_id)
+    if not live:
+        return {"revoked": {}, "refused": {}}
+    store = config_from_env(dict(os.environ))
+    if store is None:
+        return {"revoked": {}, "refused": {entry["name"]: "no store configured" for entry in live}}
+    try:
+        outcome = sweep(IamAdmin(store), config.workspace, config.run_id)
+    except CredentialError as exc:  # pragma: no cover - sweep() already reports per entry
+        return {"revoked": {}, "refused": {"*": str(exc)}}
+    if outcome.get("refused"):
+        print(f"run: credentials still live: {', '.join(sorted(outcome['refused']))}", file=sys.stderr)
+    return outcome
 
 
 def _taken(queue_dir: Path, request_id: str) -> bool:
@@ -332,6 +362,7 @@ def _record(
     prepared: tuple[roles.Mount, ...],
     lead: LeadOutcome,
     request: ContainerRequest | None = None,
+    revoked: dict[str, Any] | None = None,
 ) -> int:
     """Write what the supervisor saw, say it, and turn it into the run's exit code.
 
@@ -342,6 +373,9 @@ def _record(
     lead_mounts = roles.mounts("lead", run_id=config.run_id)
     supervisor = {
         "run_id": config.run_id,
+        # What the run minted and what it took back (#159): a reader can see that no
+        # credential outlived the run, or which one did and why.
+        "credentials": revoked or {"revoked": {}, "refused": {}},
         "containers": [{"role": "lead", "name": lead.container, "exit_code": lead.exit_code}],
         "mounts": {
             "supervisor": [_mount_row(mount) for mount in prepared],

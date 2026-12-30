@@ -135,6 +135,37 @@ class MintedCredentialTests(unittest.TestCase):
         self.assertIn("403", str(caught.exception))
 
 
+class RevocationTests(unittest.TestCase):
+    """A credential the orchestrator takes back stops working, against a real store (#159)."""
+
+    def test_a_revoked_credential_is_refused_by_the_store(self) -> None:
+        from orchestra.shared_store import IamAdmin, unit_grant
+
+        env = os.environ
+        admin = store_from(env, env.get("ORCH_S3_ADMIN_ACCESS_KEY", ""), env.get("ORCH_S3_ADMIN_SECRET_KEY", ""))
+        if admin is None:
+            self.skipTest("no store with an admin credential configured")
+        admin.ensure_bucket()
+        bucket = env.get("ORCH_S3_BUCKET", "pages").strip() or "pages"
+        name = "ci-revoked-unit"
+        credential = IamAdmin(admin.config).mint(name, unit_grant(RUN, "revoked", []), bucket)
+        minted = store_from(env, credential.access_key, credential.secret_key)
+        assert minted is not None
+        minted.put(f"runs/{RUN}/units/revoked/before.txt", b"before")
+        self.assertEqual(minted.get(f"runs/{RUN}/units/revoked/before.txt"), b"before")
+
+        IamAdmin(admin.config).revoke(name)
+
+        # The key no longer works: not a delete call that was sent, a credential the store
+        # refuses. Reading with it must fail, and it must fail as a refusal, not as a missing
+        # object that would mean the credential still worked.
+        with self.assertRaises(PublishError) as caught:
+            minted.get(f"runs/{RUN}/units/revoked/before.txt")
+        self.assertIn("403", str(caught.exception))
+        # Revoking twice is not an error: a sweep may meet a credential it already removed.
+        self.assertEqual(IamAdmin(admin.config).revoke(name), [])
+
+
 class SandboxStoreTests(unittest.TestCase):
     """The sandbox writes the run's shared area to the store, with a real credential.
 
