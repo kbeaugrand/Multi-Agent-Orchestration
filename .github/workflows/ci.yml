@@ -966,7 +966,9 @@ jobs:
           fi
           # What the server answered, whatever happens: the job log needs admin rights.
           # One line, with a newline of its own: `while read` skips a last line that has none.
-          printf '%s\n' "$out" | tr '\n' ' ' | cut -c1-900 > /tmp/mcp-one-line
+          # The answer's own text, not the tool list: that is what says whether the page loaded.
+          printf '%s\n' "$out" | jq -c '.result' 2>/dev/null | cut -c1-900 > /tmp/mcp-one-line \
+            || printf '%s\n' "$out" | tr '\n' ' ' | cut -c1-900 > /tmp/mcp-one-line
           while IFS= read -r line; do
             echo "::error::mcp-out: ${line//\%/%25}"
           done < /tmp/mcp-one-line
