@@ -99,3 +99,27 @@ class SpawnTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IndexTest(unittest.TestCase):
+    """The manifest has to name something the image can actually run (#200)."""
+
+    def setUp(self) -> None:
+        import json
+        from pathlib import Path
+
+        entries = json.loads(Path("data/mcp/index.json").read_text(encoding="utf-8"))
+        self.playwright = next(entry for entry in entries if entry["name"] == "playwright")
+
+    def test_the_server_is_started_from_the_package_it_installs(self) -> None:
+        # `npx --no-install` exits 127: the global install lands in /usr/lib/node_modules and
+        # npx looks in a local node_modules. The probe in CI is what settled it.
+        self.assertEqual(self.playwright["command"], "sh")
+        script = " ".join(self.playwright["args"])
+        self.assertIn("npm root -g", script)
+        self.assertIn("@playwright/mcp/cli.js", script)
+        self.assertNotIn("--no-install", script)
+
+    def test_it_asks_for_the_proxy_network_and_its_own_image(self) -> None:
+        self.assertEqual(self.playwright["network"], "web")
+        self.assertEqual(self.playwright["image"], "orchestra-mcp-playwright:local")
