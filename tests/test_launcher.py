@@ -551,3 +551,83 @@ class ForbiddenFlagTest(unittest.TestCase):
         # server impossible to start for a reason that had nothing to do with security.
         self.assertFalse(_carries_container_flag("--user-data-dir=/tmp/pw-profile"))
         self.assertFalse(_carries_container_flag("--version"))
+
+
+class LingeringStdinTest(unittest.TestCase):
+    """A server that launches a browser needs its stream open while it works (#200).
+
+    `subprocess.run(input=...)` writes everything and closes in the same breath. The
+    Playwright server read end-of-input while Chromium was starting, shut down cleanly, and
+    the session saw exit 0 with no answer for its call - which looks like a broken server.
+    """
+
+    def _fake_popen(self, answers: list[str], *, exit_early: bool = False) -> mock.Mock:
+        import io
+
+        process = mock.Mock()
+        process.stdin = mock.Mock()
+        process.stdout = io.StringIO("".join(line + "\n" for line in answers))
+        process.stderr = io.StringIO("")
+        process.returncode = 0
+        # The reader thread drains stdout, so `communicate` has nothing left: the poll answers
+        # what the caller waits for.
+        process.poll = mock.Mock(return_value=0 if exit_early else None)
+        process.wait = mock.Mock(return_value=0)
+        spawn = mock.Mock(return_value=process)
+        return spawn
+
+    def test_the_stream_closes_once_the_answers_arrive(self) -> None:
+        from orchestra.launcher import _run_lingering
+
+        spawn = self._fake_popen(['{"id": 1}', '{"id": 2}', '{"id": 3}'])
+        completed = _run_lingering(
+            ["docker", "run"], stdin_text="{}\n", linger_s=30, expect_lines=3,
+            timeout_s=5, env={}, popen=spawn,
+        )
+        self.assertEqual(completed.returncode, 0)
+        self.assertIn('{"id": 3}', completed.stdout)
+        # Closed on the third answer, not on the linger: the container is not left idling.
+        spawn.return_value.stdin.close.assert_called_once()
+        self.assertLess(spawn.return_value.wait.call_args[1]["timeout"], 6)
+
+    def test_a_linger_bounds_the_wait_when_the_caller_does_not_say(self) -> None:
+        import time
+
+        from orchestra.launcher import _run_lingering
+
+        spawn = self._fake_popen([])
+        started = time.monotonic()
+        _run_lingering(
+            ["docker", "run"], stdin_text="{}\n", linger_s=0.3, expect_lines=0,
+            timeout_s=5, env={}, popen=spawn,
+        )
+        self.assertGreaterEqual(time.monotonic() - started, 0.25)
+
+    def test_a_request_without_a_linger_closes_at_once(self) -> None:
+        request = ContainerRequest(unit_id="u1", image="img", argv=["sh"], stdin="{}\n")
+        self.assertEqual(request.stdin_linger_s, 0.0)
+        self.assertEqual(request.stdin_expect_lines, 0)
+
+    def test_the_session_asks_for_both(self) -> None:
+        """The MCP session is the caller that needs it; the fields are not set by accident."""
+        import inspect
+
+        from orchestra import mcp
+
+        source = inspect.getsource(mcp.session)
+        self.assertIn("stdin_linger_s=", source)
+        self.assertIn("stdin_expect_lines=", source)
+
+
+class SharedMemoryTest(unittest.TestCase):
+    """A browser needs more than the 64 MB default /dev/shm (#200)."""
+
+    def test_shm_size_is_only_passed_when_asked_for(self) -> None:
+        plain = ContainerRequest(unit_id="u1", image="img", argv=["sh"])
+        args = docker_args(plain, workspace=Path("/w"), name="c", mounts=())
+        self.assertNotIn("--shm-size", args)
+
+        browser = ContainerRequest(unit_id="u1", image="img", argv=["sh"], shm_size="256m")
+        args = docker_args(browser, workspace=Path("/w"), name="c", mounts=())
+        self.assertIn("--shm-size", args)
+        self.assertIn("256m", args)

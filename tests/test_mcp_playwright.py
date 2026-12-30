@@ -123,3 +123,27 @@ class IndexTest(unittest.TestCase):
     def test_it_asks_for_the_proxy_network_and_its_own_image(self) -> None:
         self.assertEqual(self.playwright["network"], "web")
         self.assertEqual(self.playwright["image"], "orchestra-mcp-playwright:local")
+
+    def test_it_names_the_browser_the_image_ships(self) -> None:
+        """The image carries Chromium under /ms-playwright, and no Chrome channel.
+
+        Without `--browser chromium` the server asks for /opt/google/chrome/chrome, does not
+        find it, and answers the call with "Chromium distribution 'chrome' is not found" -
+        which is a fact about the image, not about the page (#200).
+        """
+        script = " ".join(self.playwright["args"])
+        self.assertIn("--browser chromium", script)
+        self.assertNotIn("--browser chrome", script)
+
+
+class BrowserImageTest(unittest.TestCase):
+    """The browser the server expects has to be in the image (#200)."""
+
+    def test_the_image_installs_the_browser_the_server_asks_for(self) -> None:
+        # The base image ships chromium-1148; the server asks for the build of the playwright
+        # version it depends on, and answered "Browser chrome-for-testing is not installed"
+        # until the image installed it.
+        from pathlib import Path
+
+        dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("install-browser chromium", dockerfile)

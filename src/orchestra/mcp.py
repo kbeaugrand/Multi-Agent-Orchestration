@@ -117,6 +117,27 @@ def load_manifest(path: Path) -> Manifest:
     return manifest
 
 
+def _from_entry(entry: Mapping[str, Any]) -> Manifest:
+    """An index entry as a manifest, with every field the entry carries.
+
+    `image` and `network` used to be dropped here, and the omission was invisible until a
+    server ran: the Playwright server was installed with no image, started in the default
+    agent image, and exited 127 with "node: not found" - which reads like a broken server
+    rather than a lost field (#200).
+    """
+    return Manifest(
+        name=str(entry["name"]),
+        version=str(entry.get("version", "0")),
+        description=str(entry.get("description", "")),
+        transport=str(entry.get("transport", "stdio")),
+        command=str(entry["command"]),
+        args=[str(a) for a in entry.get("args", [])],
+        secrets=[str(s) for s in entry.get("secrets", [])],
+        image=str(entry.get("image", "")),
+        network=str(entry.get("network", "none")),
+    )
+
+
 def search(index_path: Path, query: str) -> list[Manifest]:
     """Search the local index. No network: the index is a file in this repository."""
     if not index_path.is_file():
@@ -130,17 +151,7 @@ def search(index_path: Path, query: str) -> list[Manifest]:
     for entry in entries:
         if needle in json.dumps(entry).lower():
             try:
-                found.append(
-                    Manifest(
-                        name=str(entry["name"]),
-                        version=str(entry.get("version", "0")),
-                        description=str(entry.get("description", "")),
-                        transport=str(entry.get("transport", "stdio")),
-                        command=str(entry["command"]),
-                        args=[str(a) for a in entry.get("args", [])],
-                        secrets=[str(s) for s in entry.get("secrets", [])],
-                    )
-                )
+                found.append(_from_entry(entry))
             except (KeyError, TypeError):
                 continue
     return found
@@ -169,15 +180,7 @@ def search_for_task(index_path: Path, task: str) -> list[Manifest]:
         if score == 0:
             continue
         try:
-            manifest = Manifest(
-                name=str(entry["name"]),
-                version=str(entry.get("version", "0")),
-                description=str(entry.get("description", "")),
-                transport=str(entry.get("transport", "stdio")),
-                command=str(entry["command"]),
-                args=[str(a) for a in entry.get("args", [])],
-                secrets=[str(s) for s in entry.get("secrets", [])],
-            )
+            manifest = _from_entry(entry)
         except (KeyError, TypeError):
             continue
         scored.append((score, -position, manifest))
@@ -358,6 +361,13 @@ def session(
             env=_runtime_env(manifest, env),
             unit_path=f"runs/{unit_id}/exec/{name}",
             stdin="".join(json.dumps(message) + "\n" for message in messages),
+            # A browser launches Chromium before it answers a call, so the stream stays open
+            # for a while after the last message instead of closing at once (#200).
+            stdin_linger_s=min(float(timeout_s), 30.0),
+            stdin_expect_lines=len(messages),
+            # Chromium crashes on the default 64 MB /dev/shm, and the crash reads as a closed
+            # browser rather than as a missing mount option (#200).
+            shm_size="256m",
         ),
     )
     answer = await_result(queue_dir, request_id, timeout=timeout_s + 60)
@@ -366,7 +376,13 @@ def session(
     outcome = answer["outcome"]
     replies = _answers(str(outcome.get("stdout", "")))
     if 1 not in replies:
-        raise McpSessionError(f"{name} did not answer initialize (exit {outcome.get('exit_code')})")
+        # The container's own words, not just its code: a server that exits 127 has told the
+        # truth about why on stderr, and dropping it left a code nobody could act on (#200).
+        said = " ".join(str(outcome.get("stderr", "")).split())[-600:]
+        raise McpSessionError(
+            f"{name} did not answer initialize (exit {outcome.get('exit_code')})"
+            + (f": {said}" if said else "")
+        )
     tools: list[str] = []
     listed = replies.get(2, {}).get("result", {}).get("tools")
     if isinstance(listed, list):
@@ -375,7 +391,16 @@ def session(
     if tool:
         call = replies.get(3)
         if call is None:
-            raise McpSessionError(f"{name} did not answer tools/call for {tool}")
+            # Same rule as a server that will not start: the container's own words travel with
+            # the failure, and the tools it did list, because a name it does not know is the
+            # most likely reason a call goes unanswered (#200).
+            said = " ".join(str(outcome.get("stderr", "")).split())[-600:]
+            known = ", ".join(tools) or "none"
+            raise McpSessionError(
+                f"{name} did not answer tools/call for {tool} "
+                f"(exit {outcome.get('exit_code')}; it listed: {known})"
+                + (f": {said}" if said else "")
+            )
         if "error" in call:
             raise McpSessionError(f"{name} refused {tool}: {call['error']}")
         result = call.get("result")
@@ -389,6 +414,9 @@ def session(
         "result": result,
         "exit_code": int(outcome.get("exit_code", 0)),
         "duration_s": float(outcome.get("duration_s", 0.0)),
+        # Kept in the result so a person debugging a server that will not start sees what it
+        # said, without needing the job log (#200).
+        "stderr": " ".join(str(outcome.get("stderr", "")).split())[-600:],
     }
 
 

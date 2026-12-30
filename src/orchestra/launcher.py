@@ -15,11 +15,13 @@ without a daemon.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import secrets as _secrets
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -139,6 +141,19 @@ class ContainerRequest:
     #: Requests written to the container's stdin, one JSON-RPC message per line.
     #: Empty means no stdin stream at all, which is what a plain command wants.
     stdin: str = ""
+    #: How long to hold the stream open after the last message (#200). A server that answers
+    #: in milliseconds does not care; a browser that launches Chromium does. Closing at once
+    #: made the server see end-of-input while the call was still running, and it exited
+    #: cleanly with no answer - which looked like a broken server.
+    stdin_linger_s: float = 0.0
+    #: `/dev/shm` for the container, when the process needs a real one (#200). Chromium
+    #: crashes on the 64 MB default, and the crash reads as "the browser closed" rather than
+    #: as a missing mount option.
+    shm_size: str = ""
+    #: How many answer lines to wait for before closing the stream (#200). A session knows
+    #: how many requests it sent; a server that has answered them all is done, and waiting
+    #: for the linger would only make the container sit idle until its timeout.
+    stdin_expect_lines: int = 0
 
 
 def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None:
@@ -274,6 +289,8 @@ def docker_args(
         # element becomes the entrypoint and the rest its arguments.
         "--entrypoint",
         request.argv[0],
+        # A browser needs more than the 64 MB default, and only asks for it (#200).
+        *(["--shm-size", request.shm_size] if request.shm_size else []),
     ]
     for mount in mounts:
         if mount.queue:
@@ -309,6 +326,73 @@ class LaunchOutcome:
         return asdict(self)
 
 
+def _run_lingering(
+    args: list[str],
+    *,
+    stdin_text: str,
+    linger_s: float,
+    expect_lines: int,
+    timeout_s: int,
+    env: dict[str, str],
+    popen: Any = None,
+) -> subprocess.CompletedProcess:
+    """Run a container, write its input, and keep the stream open until it has answered (#200).
+
+    `subprocess.run(input=...)` writes everything and closes the stream in the same breath.
+    A server that answers instantly never notices; a browser that launches Chromium reads
+    end-of-input first, treats it as a shutdown, and exits 0 with the call unanswered.
+
+    So the stream closes on the condition the caller knows: when `expect_lines` answers have
+    arrived, or after `linger_s` when the caller did not say. The container is still bounded
+    by `timeout_s`, and a container that overruns is killed and reported as a timeout.
+    """
+    spawn = popen or subprocess.Popen
+    process = spawn(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    chunks: list[str] = []
+    try:
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+
+        def _read() -> None:
+            assert process.stdout is not None
+            for line in process.stdout:
+                chunks.append(line)
+
+        reader = threading.Thread(target=_read, daemon=True)
+        reader.start()
+        process.stdin.write(stdin_text)
+        process.stdin.flush()
+        started = time.monotonic()
+        while True:
+            if process.poll() is not None:
+                break
+            answered = sum(1 for line in chunks if line.strip())
+            if expect_lines and answered >= expect_lines:
+                break
+            if not expect_lines and time.monotonic() - started >= linger_s:
+                break
+            if time.monotonic() - started >= timeout_s:
+                raise subprocess.TimeoutExpired(args, timeout_s)
+            time.sleep(0.05)
+        with contextlib.suppress(OSError, ValueError):
+            process.stdin.close()
+        process.wait(timeout=max(1.0, float(timeout_s)))
+        reader.join(timeout=2.0)
+        err = process.stderr.read()
+        return subprocess.CompletedProcess(args, process.returncode, "".join(chunks), err)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        with contextlib.suppress(Exception):
+            process.wait(timeout=10)
+        raise subprocess.TimeoutExpired(args, timeout_s, output="".join(chunks), stderr="") from None
+
+
 def execute(
     request: ContainerRequest,
     *,
@@ -316,6 +400,7 @@ def execute(
     store: Path,
     runner: Any = subprocess.run,
     clock: Any = time.monotonic,
+    popen: Any = None,
 ) -> LaunchOutcome:
     """Validate, run one container, remove it. The only place that talks to Docker."""
     validate(request, workspace=workspace, store=store)
@@ -395,15 +480,26 @@ def execute(
                 request, workspace=workspace, name=name, mounts=prepared,
                 network=networks[0], workspace_volume=volume,
             )
-            completed = runner(
-                args,
-                capture_output=True,
-                timeout=request.timeout_s,
-                check=False,
-                text=True,
-                env=docker_env,
-                **({"input": request.stdin} if request.stdin else {}),
-            )
+            if request.stdin and (request.stdin_linger_s > 0 or request.stdin_expect_lines > 0):
+                completed = _run_lingering(
+                    args,
+                    stdin_text=request.stdin,
+                    linger_s=request.stdin_linger_s,
+                    expect_lines=request.stdin_expect_lines,
+                    timeout_s=request.timeout_s,
+                    env=docker_env,
+                    popen=popen,
+                )
+            else:
+                completed = runner(
+                    args,
+                    capture_output=True,
+                    timeout=request.timeout_s,
+                    check=False,
+                    text=True,
+                    env=docker_env,
+                    **({"input": request.stdin} if request.stdin else {}),
+                )
         else:
             # A container joins one network when it is created; the rest are attached
             # before it starts. The lead needs the memory database, the vault, the store
@@ -493,6 +589,9 @@ def handle(line: str, *, workspace: Path, store: Path, runner: Any = subprocess.
             extra_networks=tuple(str(name) for name in payload.get("extra_networks", ())),
             timeout_s=int(payload.get("timeout_s", 30)),
             network=str(payload.get("network", "none")),
+            stdin_linger_s=float(payload.get("stdin_linger_s", 0.0)),
+            stdin_expect_lines=int(payload.get("stdin_expect_lines", 0)),
+            shm_size=str(payload.get("shm_size", "")),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),
             env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
         )

@@ -897,6 +897,89 @@ jobs:
           echo "== registry row =="
           docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c 'ls /workspace/runs/*/registry.sqlite >/dev/null && echo registry present'
 
+      - name: what the browser image looks like from inside
+        # #200: the server exits 127 with "npm: not found" and "node: not found" through the
+        # trigger, while the same command works by hand. This asks the image itself, with the
+        # same flags the launcher uses, so the next fix is not another guess.
+        run: |
+          set +e
+          # Build it here: this step must not depend on running after another one.
+          docker build -f docker/Dockerfile --target mcp-playwright -t orchestra-mcp-playwright:local . >/tmp/mcp-probe-build.log 2>&1 \
+            || tail -20 /tmp/mcp-probe-build.log | while IFS= read -r line; do echo "::error::build: ${line//\%/%25}"; done
+          out=$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --pids-limit 128 --memory 512m --user 10001:10001 --workdir /unit \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            -e HOME=/tmp --entrypoint sh orchestra-mcp-playwright:local -c '
+              echo "PATH=$PATH"
+              echo "sh=$(command -v sh)"
+              echo "node=$(command -v node)"
+              echo "npm=$(command -v npm)"
+              echo "npx=$(command -v npx)"
+              echo "usrbin=$(ls /usr/bin/node /usr/bin/npm 2>&1 | tr "\n" " ")"
+              echo "usrlocal=$(ls /usr/local/bin/node /usr/local/bin/npm 2>&1 | tr "\n" " ")"
+              echo "ms-playwright=$(ls /ms-playwright 2>&1 | head -3 | tr "\n" " ")"
+              echo "run=$(node -e "console.log(process.version)" 2>&1)"
+            ' 2>&1)
+          echo "$out"
+          printf '%s\n' "$out" > "$GITHUB_WORKSPACE/mcp-browser.log"
+          printf '%s\n' "$out" | while IFS= read -r line; do echo "::error::image: ${line//\%/%25}"; done
+          exit 0
+
+      - name: a worker drives the browser through the MCP
+        # #200: the browser server is the one MCP allowed a network, and the proof is a real
+        # page opened through it. The step is deliberately loud on failure: the job log needs
+        # admin rights to read back, so what the container said is emitted as an annotation.
+        env:
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
+          ORCH_WEB_ALLOWED_HOSTS: pages
+        run: |
+          set +e
+          docker build -f docker/Dockerfile --target mcp-playwright -t orchestra-mcp-playwright:local . >/tmp/mcp-build.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            tail -20 /tmp/mcp-build.log | while IFS= read -r line; do echo "::error::build: ${line//\%/%25}"; done
+            exit $status
+          fi
+          docker compose --profile web up -d trigger webproxy pages
+          printf 'y\n' | docker compose run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
+            orchestra-cli mcp install --name playwright --dir /workspace/mcp --index /data/mcp/index.json
+          # stdout carries the answer, stderr carries compose's container chatter.
+          out=$(docker compose run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
+            orchestra-cli mcp call --name playwright --dir /workspace/mcp --unit ci-browser --agent lead \
+              --tool browser_navigate --arguments '{"url":"http://pages/"}' 2>/tmp/mcp-err.log)
+          status=$?
+          echo "$out" | tail -40
+          # The whole answer, kept as an artifact: a job log needs admin rights to read back,
+          # and the interesting line is not always the last one.
+          printf '%s\n' "$out" > "$GITHUB_WORKSPACE/mcp-browser.log"
+          docker compose ps -a --format '{{.Names}} {{.Status}}' >> "$GITHUB_WORKSPACE/mcp-browser.log"
+          if [ "$status" -ne 0 ]; then
+            echo "$out" | grep -E 'did not answer|refused|McpError|Traceback|Error|exit [0-9]+' | tail -8 | while IFS= read -r line; do
+              echo "::error::mcp: ${line//\%/%25}"
+            done
+            docker compose logs --no-color trigger | tail -10 | while IFS= read -r line; do
+              echo "::error::trigger: ${line//\%/%25}"
+            done
+            exit $status
+          fi
+          # What the server answered, whatever happens: the job log needs admin rights.
+          # One line, with a newline of its own: `while read` skips a last line that has none.
+          # The answer's own text, not the tool list: that is what says whether the page loaded.
+          printf '%s\n' "$out" | jq -c '.result' 2>/dev/null | cut -c1-900 > /tmp/mcp-one-line \
+            || printf '%s\n' "$out" | tr '\n' ' ' | cut -c1-900 > /tmp/mcp-one-line
+          while IFS= read -r line; do
+            echo "::error::mcp-out: ${line//\%/%25}"
+          done < /tmp/mcp-one-line
+          tail -c 600 /tmp/mcp-err.log | tr '\n' ' ' > /tmp/mcp-one-err
+          printf '\n' >> /tmp/mcp-one-err
+          while IFS= read -r line; do
+            echo "::error::mcp-err: ${line//\%/%25}"
+          done < /tmp/mcp-one-err
+          echo "$out" | grep -q '"server": "playwright"' || { echo "::error::the answer came from another server"; exit 1; }
+          echo "$out" | grep -qi 'pages' || { echo "::error::the browser did not load the page"; exit 1; }
+
       - name: the scheduler cannot plan, and has no way out
         run: |
           docker compose run --rm --no-TTY --entrypoint sh scheduler -c '
@@ -906,6 +989,14 @@ jobs:
             test -S /var/run/docker.sock && echo "SOCKET: the scheduler can reach Docker" && exit 1
             echo "no socket, as expected"
           '
+      - name: keep what the browser server said
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-browser-output
+          path: mcp-browser.log
+          if-no-files-found: ignore
+
       - name: keep the run report
         if: always()
         uses: actions/upload-artifact@v4
