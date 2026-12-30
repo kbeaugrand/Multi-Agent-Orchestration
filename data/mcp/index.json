@@ -60,7 +60,8 @@
       "--no-install",
       "@playwright/mcp",
       "--headless",
-      "--no-sandbox"
+      "--no-sandbox",
+      "--user-data-dir=/tmp/pw-profile"
     ],
     "secrets": [],
     "image": "orchestra-mcp-playwright:local",

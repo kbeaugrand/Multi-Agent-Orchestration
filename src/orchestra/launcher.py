@@ -32,6 +32,10 @@ IMAGE_ALLOWLIST = frozenset(
     {
         "orchestra-demo:local",
         "python:3.12-slim",
+        # The Playwright MCP server (#200). A manifest names its own image, and the trigger
+        # refuses anything not on this list, so the browser server has to be here - it is
+        # still the trigger that decides, and the role still decides the network.
+        "orchestra-mcp-playwright:local",
     }
 )
 
