@@ -475,9 +475,12 @@ class Console:
         finally:
             catalog.close()
         if not sessions:
+            # A unit can be mid-call while the catalog says nothing is running (a killed
+            # lead, a review that outlives it). The call files are still the truth (#177).
+            pending = self._inflight_html(self._inflight())
             body = (
                 '<h2>Live</h2><p class="muted">No session is running right now. '
-                "Start one with <code>make demo</code> and reload this page.</p>"
+                "Start one with <code>make demo</code> and reload this page.</p>" + pending
             )
             return Page("Live", body, "live", 3)
         links = "".join(
@@ -494,23 +497,58 @@ class Console:
         return Page("Live", body, "live", 2)
 
     def _inflight(self, session_id: str | None = None) -> list[dict[str, Any]]:
-        """The model calls that are running right now (#157)."""
+        """The model calls that are running right now (#157), the units' included (#177).
+
+        The lead records its own in the catalog. A unit cannot - it mounts only its unit
+        directory - so it writes one small file there, and this reads both.
+        """
         catalog = self._catalog()
         try:
-            return catalog.inflight(session_id)
+            rows = catalog.inflight(session_id)
         finally:
             catalog.close()
+        runs = [session_id] if session_id else [p.name for p in (self.workspace / "runs").glob("*") if p.is_dir()]
+        now = time.time()
+        for run in runs:
+            for path in sorted((self.workspace / "runs" / run / "exec").glob("*/call.json")):
+                try:
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                try:
+                    started = datetime.fromisoformat(str(record.get("started_at", ""))).timestamp()
+                except ValueError:
+                    started = now
+                rows.append(
+                    {
+                        "id": f"{run}-{record.get('unit', path.parent.name)}",
+                        "session_id": run,
+                        "actor": record.get("actor") or f"worker:{record.get('unit', '')}",
+                        "kind": record.get("kind", ""),
+                        "model": record.get("model", ""),
+                        "prompt": record.get("prompt", ""),
+                        "error": record.get("error", ""),
+                        "running_s": round(max(0.0, now - started), 1),
+                    }
+                )
+        return rows
 
     def _inflight_html(self, rows: list[dict[str, Any]]) -> str:
         """What is being asked, to whom, and for how long: the answer to "is it stuck?"."""
         if not rows:
             return ""
+        def shown(row: dict[str, Any]) -> str:
+            text = f"failed: {row['error']}" if row.get("error") else ""
+            return f'<span class="muted">{esc(text)}</span> ' if text else ""
+
         body = "".join(
             f"""<tr><td class="mono">{esc(row["actor"])}</td>
 <td>{pill(esc(row["kind"]))}</td>
 <td class="mono">{esc(row["model"] or "-")}</td>
 <td class="mono">{esc(row["running_s"])} s</td>
-<td><details data-key="inflight-{row["id"]}"><summary>prompt</summary>
+<td>{shown(row)}<details data-key="inflight-{row["id"]}"><summary>prompt</summary>
 <pre>{esc((row["prompt"] or "")[:8000])}</pre></details></td></tr>"""
             for row in rows
         )
