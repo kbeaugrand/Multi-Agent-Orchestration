@@ -128,6 +128,30 @@ STEP_LABELS = {
 }
 
 
+#: Roughly four characters per token, which is close enough to tell a person how big a
+#: prompt is and to notice when a model received far less than we sent.
+CHARS_PER_TOKEN = 4
+
+
+def size_note(text: str) -> str:
+    """How much text a block holds, in characters and in estimated tokens."""
+    chars = len(text or "")
+    return f"{chars:,} characters, about {chars // CHARS_PER_TOKEN:,} tokens"
+
+
+def full_block(text: str, what: str) -> str:
+    """A block that shows the whole text, scrollable, and says how big it is.
+
+    Nothing is cut silently (#191): a prompt that looks truncated in the console reads as a
+    truncated prompt to the person watching, and the model received the whole thing.
+    """
+    body = text or ""
+    return (
+        f'<p class="muted mono">{esc(what)}: {esc(size_note(body))}</p>'
+        f'<pre style="max-height:32rem;overflow:auto;white-space:pre-wrap">{esc(body)}</pre>'
+    )
+
+
 def esc(value: Any) -> str:
     return html.escape(str(value if value is not None else ""))
 
@@ -549,7 +573,7 @@ class Console:
 <td class="mono">{esc(row["model"] or "-")}</td>
 <td class="mono">{esc(row["running_s"])} s</td>
 <td>{shown(row)}<details data-key="inflight-{row["id"]}"><summary>prompt</summary>
-<pre>{esc((row["prompt"] or "")[:8000])}</pre></details></td></tr>"""
+{full_block(row["prompt"] or "", "prompt")}</details></td></tr>"""
             for row in rows
         )
         return (
@@ -638,8 +662,8 @@ class Console:
   <span class="muted mono">sha {esc(exchange.hash[:10])}</span>
   <div class="muted">{esc(head)}</div>
 </summary>
-<h3>prompt</h3><pre>{esc(exchange.prompt[:4000])}</pre>
-<h3>response</h3><pre>{esc(exchange.response[:6000])}</pre>
+<h3>prompt</h3>{full_block(exchange.prompt, "prompt")}
+<h3>response</h3>{full_block(exchange.response, "response")}
 <p class="muted mono">prev {esc(exchange.prev_hash[:16])} &rarr; hash {esc(exchange.hash)}</p>
 </details>"""
             )
@@ -656,7 +680,8 @@ class Console:
         body = f"""{live_note}
 <div class="cards">
   <div class="card"><div class="v">{status_pill(session["status"])}</div><div class="l">status</div></div>
-  <div class="card"><div class="v">{esc(session["units_accepted"])}/{esc(session["units_total"])}</div><div class="l">units accepted</div></div>
+  <div class="card"><div class="v">{esc(session["units_accepted"])}/{esc(session["units_total"])}</div>
+  <div class="l">units accepted</div></div>
   <div class="card"><div class="v">{esc(session["attempts"])}</div><div class="l">attempts</div></div>
   <div class="card"><div class="v">{esc(session["tokens"])}</div><div class="l">tokens</div></div>
   <div class="card"><div class="v">{len(exchanges)}</div><div class="l">exchanges</div></div>
@@ -687,7 +712,7 @@ many exchanges travelled that way. Built from the log, so a session that is stil
 <h2>Exchanges ({len(exchanges)})</h2>
 {"".join(timeline) or '<p class="muted">no exchange recorded</p>'}
 <h2>Report</h2>
-<details data-key="report"><summary>report.md</summary><pre>{esc(report[:12000])}</pre></details>"""  # noqa: E501
+<details data-key="report"><summary>report.md</summary>{full_block(report, "report")}</details>"""
         return Page(f"Session {session_id}", body, "sessions", 2 if running else 0)
 
     def page_agents(self) -> Page:

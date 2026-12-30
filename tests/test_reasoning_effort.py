@@ -195,5 +195,37 @@ class ComposeTest(unittest.TestCase):
             self.assertIn(line, text)
 
 
+class TruncationWarningTest(unittest.TestCase):
+    """#191: a server that read less of the prompt than we sent has to say so."""
+
+    def test_a_server_that_read_far_less_than_we_sent_is_reported(self) -> None:
+        from orchestra.providers.openai_compatible import _truncation_warning
+
+        system, user = "s" * 400, "u" * 76_000  # about 19 100 tokens of text
+        warning = _truncation_warning(2_048, system, user, "plan")
+        self.assertIn("truncated the prompt", warning)
+        self.assertIn("plan", warning)
+
+    def test_a_server_that_read_what_we_sent_says_nothing(self) -> None:
+        from orchestra.providers.openai_compatible import _truncation_warning
+
+        system, user = "s" * 400, "u" * 7_600
+        self.assertEqual(_truncation_warning(2_000, system, user, "plan"), "")
+
+    def test_a_short_prompt_is_not_judged(self) -> None:
+        # Below a couple of hundred tokens the estimate is noise, and a warning would be too.
+        from orchestra.providers.openai_compatible import _truncation_warning
+
+        self.assertEqual(_truncation_warning(1, "s" * 40, "u" * 40, "plan"), "")
+        self.assertEqual(_truncation_warning(0, "s" * 4_000, "u" * 40_000, "plan"), "")
+
+    def test_the_provider_carries_the_warning_on_the_completion(self) -> None:
+        from orchestra.providers.base import Completion
+
+        completion = Completion(text="ok", model="m", tokens_in=10, truncation_warning="cut")
+        self.assertEqual(completion.truncation_warning, "cut")
+        self.assertEqual(Completion(text="ok", model="m").truncation_warning, "")
+
+
 if __name__ == "__main__":
     unittest.main()

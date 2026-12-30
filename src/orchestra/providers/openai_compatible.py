@@ -22,6 +22,27 @@ from urllib.parse import urlparse
 
 from .base import Completion, Provider, ProviderError
 
+#: Four characters per token, the same estimate the console shows.
+CHARS_PER_TOKEN = 4
+
+
+def _truncation_warning(tokens_in: int, system: str, user: str, tag: str) -> str:
+    """Say it when the server read far less than we sent.
+
+    A local server silently cuts a prompt to its context window: the answer that comes back
+    is about the beginning of the prompt, and nothing in the reply says so. We sent a known
+    number of characters, so a count well below ours is evidence (#191).
+    """
+    estimate = (len(system) + len(user)) // CHARS_PER_TOKEN
+    if tokens_in <= 0 or estimate < 200:
+        return ""
+    if tokens_in >= estimate * 0.5:
+        return ""
+    return (
+        f"{tag}: the server reports {tokens_in} prompt tokens for about {estimate}; it "
+        "truncated the prompt at its context window, so the answer read only part of it"
+    )
+
 
 class OpenAICompatibleProvider(Provider):
     name = "openai"
@@ -110,11 +131,13 @@ class OpenAICompatibleProvider(Provider):
                         "(finish_reason=length); raise ORCH_LLM_MAX_TOKENS or the model's context"
                     )
                 usage = data.get("usage") or {}
+                tokens_in = int(usage.get("prompt_tokens") or 0)
                 return Completion(
                     text=choice["message"]["content"],
                     model=data.get("model", chosen),
-                    tokens_in=int(usage.get("prompt_tokens") or 0),
+                    tokens_in=tokens_in,
                     tokens_out=int(usage.get("completion_tokens") or 0),
+                    truncation_warning=_truncation_warning(tokens_in, system, user, tag),
                 )
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:400]
