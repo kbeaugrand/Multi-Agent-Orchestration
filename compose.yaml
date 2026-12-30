@@ -204,12 +204,20 @@ services:
       # Long-term memory is the same graph in this profile as in the default one:
       # without this the run would quietly write memory to a file instead.
       - memory
+      # And the vault, for the same reason: without it the memory password is read from
+      # .env and nothing says so, so a person who deposited the secret in the vault would
+      # believe the real-model run used it. The vault is either where secrets come from or
+      # it is not, and a profile flag is not a good reason for it to change.
+      - secrets
     depends_on:
       - modelrelay
       - neo4j
+      - openbao
     environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
+      ORCH_VAULT_URL: "http://openbao:8200"
+      ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
       # Model connection: everything comes from .env (see .env.example).
       ORCH_PROVIDER: ${ORCH_PROVIDER:-lmstudio}
       ORCH_BASE_URL: ${ORCH_BASE_URL:-http://host.docker.internal:1234/v1}

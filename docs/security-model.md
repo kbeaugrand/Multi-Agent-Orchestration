@@ -346,6 +346,12 @@ publish.
 
 ## The vault: a service, not a file
 
+Both orchestrator profiles - the offline demo and `orchestra-llm` - join the vault's network and
+carry its URL and token, so a secret is read from the same place whichever profile runs. A
+profile that did not would read the memory password from `.env` without saying so, which is the
+kind of difference nobody can see at run time.
+
+
 Secrets live in an OpenBao service of their own, so the orchestrator reads a value by
 name when it needs it instead of holding the whole environment at start-up. The
 guarantee is exact:

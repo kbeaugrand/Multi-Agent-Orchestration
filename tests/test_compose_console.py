@@ -207,6 +207,23 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertIn('"up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"', cli)
 
 
+class VaultProfileTests(unittest.TestCase):
+    """Both profiles are the same application: secrets come from the vault in both."""
+
+    def test_every_orchestrator_profile_carries_the_vault(self):
+        text = Path("compose.yaml").read_text(encoding="utf-8")
+        for name in ("orchestra", "orchestra-llm"):
+            with self.subTest(profile=name):
+                service = block(text, name)
+                self.assertIn("ORCH_VAULT_URL", service)
+                self.assertIn("ORCH_VAULT_TOKEN", service)
+                self.assertIn("secrets", service)
+
+    def test_the_llm_profile_starts_the_vault_it_needs(self):
+        text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.assertIn("      - openbao", block(text, "orchestra-llm"))
+
+
 class QuickstartTests(unittest.TestCase):
     """The README is the first thing a person follows: it must ask for what compose requires."""
 
