@@ -174,6 +174,22 @@ SKILL = Role(
     networks=("none", "model"),
 )
 
+AGENT_WRITER = Role(
+    name="agent-writer",
+    mounts=(
+        # The job and the outcome: one run's proposal, in that run's directory.
+        Mount("runs/{run}", "/workspace/runs/{run}", "rw"),
+        # The agent folder it writes, and the catalogue row that registers it (#198).
+        Mount("agents", "/workspace/agents", "rw"),
+        Mount("state", "/workspace/state", "rw"),
+        Mount("", "/data", "ro", inputs=True),
+    ),
+    # The model, because writing a charter is a model call, and `none`, because the offline
+    # demo's proposal is a mock call with no route. Never the vault, never the store: a
+    # proposal reads the run it was given and writes one folder.
+    networks=("none", "model"),
+)
+
 UNIT = Role(
     name="unit",
     mounts=(),  # derived from the request: exactly one directory, the unit's own
@@ -185,7 +201,7 @@ UNIT = Role(
 
 #: The image every role runs today. One image per role is #165; this table is where the
 #: image will be named per role, so the change stays a change of one column.
-ROLES = {role.name: role for role in (SUPERVISOR, LEAD, CURATOR, SKILL, UNIT)}
+ROLES = {role.name: role for role in (SUPERVISOR, LEAD, CURATOR, SKILL, AGENT_WRITER, UNIT)}
 
 
 def get(name: str) -> Role:

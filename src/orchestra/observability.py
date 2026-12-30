@@ -73,6 +73,21 @@ def _skill_search_line(search: Mapping[str, Any]) -> str:
     return line
 
 
+def _agent_job_line(job: Mapping[str, Any]) -> str:
+    """The agent proposal, in one line: queued, disabled, or what it kept (#198)."""
+    status = str(job.get("status", "unknown"))
+    line = f"- **Agent proposal**: `{status}`"
+    if job.get("request"):
+        line += f" (container request `{job['request']}`)"
+    if job.get("agent"):
+        line += f" - `{job['agent']}`"
+        if job.get("version"):
+            line += f" v{job['version']}"
+    if job.get("reason"):
+        line += f" - {job['reason']}"
+    return line
+
+
 def _skill_job_line(job: Mapping[str, Any]) -> str:
     """The skill proposal, in one line: queued, not queued and why, or what it produced."""
     status = str(job.get("status", "unknown"))
@@ -154,6 +169,7 @@ def render_report(
     curation: Mapping[str, Any] | None = None,
     skill_job: Mapping[str, Any] | None = None,
     skill_search: Mapping[str, Any] | None = None,
+    agent_job: Mapping[str, Any] | None = None,
     failure: Mapping[str, Any] | None = None,
     web: Mapping[str, Any] | None = None,
 ) -> str:
@@ -176,6 +192,7 @@ def render_report(
         *([_curation_line(curation)] if curation else []),
         *([_skill_job_line(skill_job)] if skill_job else []),
         *([_skill_search_line(skill_search)] if skill_search else []),
+        *([_agent_job_line(agent_job)] if agent_job else []),
         "",
     ]
     if failure:

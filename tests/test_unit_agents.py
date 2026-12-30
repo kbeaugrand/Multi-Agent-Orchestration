@@ -416,7 +416,7 @@ class RunAsAnAgentTest(unittest.TestCase):
         finally:
             catalogue.close()
         self.assertEqual([row["version"] for row in agents], [1])
-        self.assertEqual(agents[0]["prompt_path"], "agents/epidemiologist/AGENT.md")
+        self.assertEqual(agents[0]["prompt_path"], "agents/epidemiologist/versions/v1/AGENT.md")
         self.assertEqual(agents[0]["tools"], [])  # an agent declares no tools: the contract decides
 
 

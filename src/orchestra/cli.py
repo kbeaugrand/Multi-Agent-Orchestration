@@ -139,6 +139,13 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_agent(args: argparse.Namespace) -> int:
+    """One agent proposal, then exit. Started by the trigger, removed with the container."""
+    from .agents.job import main as agent_main
+
+    return agent_main()
+
+
 def _cmd_skills(args: argparse.Namespace) -> int:
     from .skills.store import SkillStore
 
@@ -1780,6 +1787,11 @@ def build_parser() -> argparse.ArgumentParser:
         "skill", help="propose a skill for one run, in the container the trigger started"
     )
     skill_parser.set_defaults(func=_cmd_skill)
+
+    agent_parser = sub.add_parser(
+        "agent", help="propose an agent for one run, in the container the trigger started"
+    )
+    agent_parser.set_defaults(func=_cmd_agent)
 
     curation_parser = sub.add_parser(
         "curation", help="review the memory links of one run, in the container the trigger started"

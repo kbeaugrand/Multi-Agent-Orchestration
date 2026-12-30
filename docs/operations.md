@@ -51,6 +51,7 @@ Everything comes from the environment. There is no config file to drift.
 | `ORCH_RUN_ID` | random | Run identifier, `^[a-z0-9][a-z0-9-]{5,40}$` |
 | `ORCH_DEMO_INJECT_FAULT` | `1` | Drop one real finding on the first attempt of `mod_04_runner.py` |
 | `ORCH_GENERATE_SKILL` | `1` | Run the skill writer at the end |
+| `ORCH_GENERATE_AGENT` | `1` | Queue an agent proposal at the end of a run whose units were accepted |
 | `ORCH_PLAN_SKILL_WAIT_S` | `0` | Seconds a plan may wait for a skill proposed for its own run; `0` never waits |
 | `ORCH_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `ORCH_UID` / `ORCH_GID` | `1000` | Requested host owner for run artifacts, not the orchestrator's uid/gid |

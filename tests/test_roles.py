@@ -16,7 +16,9 @@ from orchestra import roles
 
 class RoleTableTest(unittest.TestCase):
     def test_a_role_is_named_for_every_container_a_run_uses(self) -> None:
-        self.assertEqual(sorted(roles.ROLES), ["curator", "lead", "skill", "supervisor", "unit"])
+        self.assertEqual(
+            sorted(roles.ROLES), ["agent-writer", "curator", "lead", "skill", "supervisor", "unit"]
+        )
 
     def test_no_agent_role_mounts_the_workspace_root(self) -> None:
         # The workspace root is what made "which files does this one need" unanswerable.
