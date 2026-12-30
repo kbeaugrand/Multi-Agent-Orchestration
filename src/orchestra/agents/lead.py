@@ -265,6 +265,7 @@ class Lead:
         self.remember: list[dict[str, Any]] = []
         #: The memory review this run asked for, and what became of it. The report says it.
         self.curation: dict[str, Any] | None = None
+        self.skill_job: dict[str, Any] | None = None
         #: The files the person owns and this agent keeps current (#179).
         self.profile = Profile(config.workspace / "profile")
         self.profile_update: dict[str, str] = {}
@@ -600,11 +601,57 @@ class Lead:
         self.agents = definitions.register(self.catalog, self.config, self.config.run_id)
         self.log.emit("session", "session opened in the catalog", session=self.config.run_id)
 
+    def _record_skill(self, skill: dict[str, Any]) -> None:
+        """Register, confirm or reject a proposal, with the reason either way (#168)."""
+        status = skill.get("status", "produced")
+        name = skill.get("name", "")
+        if status == "produced" and name:
+            known = {row["digest"]: row for row in self.catalog.skills() if row["name"] == name}
+            same = known.get(skill.get("digest", ""))
+            if same:
+                self.catalog.append(
+                    session_id=self.config.run_id,
+                    actor="skill-writer",
+                    kind="skill_confirmed",
+                    data={"name": name, "version": same["version"], "digest": same["digest"]},
+                )
+            else:
+                self.catalog.append(
+                    session_id=self.config.run_id,
+                    actor="skill-writer",
+                    kind="skill_registered",
+                    data={
+                        "name": name,
+                        "version": self.catalog.next_skill_version(name),
+                        "task_kind": skill.get("task_kind", "generic"),
+                        "description": skill.get("description", ""),
+                        "path": skill.get("path", ""),
+                        "digest": skill.get("digest", ""),
+                        "gate": skill.get("gate", "passed"),
+                    },
+                )
+            self.log.emit("skill", f"skill {name}: {skill.get('gate', 'passed')}", path=skill.get("path", ""))
+            return
+        if status in {"rejected", "error"}:
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="skill-writer",
+                kind="skill_rejected",
+                data={"name": name, "task_kind": skill.get("task_kind", "generic"), "reason": skill.get("reason", "")},
+            )
+            self.log.emit("warn", f"skill rejected: {skill.get('reason', '')}")
+            return
+        self.log.emit("info", f"no skill produced: {skill.get('reason', '')}")
+
     def _attach_skill(self, plan: list[TaskContract]) -> list[TaskContract]:
-        """Reuse the newest validated skill for this kind of task, if the catalog has one."""
-        if not any(contract.kind == "audit" for contract in plan):
-            return plan
-        skill = self.catalog.usable_skill("audit")
+        """Reuse the newest validated skill for this kind of task, if the catalog has one (#168).
+
+        The kind is the run's, not the audit's: a skill a previous run produced for this kind
+        of work is offered to the units that do it. An audit skill brings its scanner; any
+        other brings its procedure, which the unit reads in its contract.
+        """
+        kind = self._task_kind(plan)
+        skill = self.catalog.usable_skill(kind)
         if not skill:
             return plan
         self.reused_skill = skill
@@ -620,12 +667,29 @@ class Lead:
             },
         )
         self.log.emit("session", f"reusing skill {skill['name']} v{skill['version']}")
+        procedure = "" if kind == "audit" else self._skill_procedure(skill.get("path", ""))
+        carried = {"skill_path": skill["path"]}
+        if procedure:
+            carried["skill_procedure"] = procedure
         return [
-            replace(contract, payload={**contract.payload, "skill_path": skill["path"]})
-            if contract.kind == "audit"
-            else contract
+            replace(contract, payload={**contract.payload, **carried}) if contract.kind == kind else contract
             for contract in plan
         ]
+
+    @staticmethod
+    def _task_kind(plan: list[TaskContract]) -> str:
+        """What kind of run this is, for skills: the audit is its own, everything else generic."""
+        return "audit" if any(contract.kind == "audit" for contract in plan) else "generic"
+
+    def _skill_procedure(self, path: str) -> str:
+        """The reusable part of a document skill: what a unit is shown when it reuses one."""
+        if not path:
+            return ""
+        try:
+            text = (self.config.workspace / path / "SKILL.md").read_text(encoding="utf-8")
+        except OSError:
+            return ""
+        return text[: skill_writer.SKILL_PROCEDURE_CHARS]
 
     # -- memory -------------------------------------------------------------
     def _long_term(self) -> Any:
@@ -2032,10 +2096,15 @@ class Lead:
         )
 
         skill: dict[str, Any] | None = None
-        # The skill writer packages and gates the audit scanner: a run without audit
-        # units has nothing it could validate, so it records no skill.
         modules = [str(c.payload["module"]) for c in plan if c.kind == "audit" and c.payload.get("module")]
-        if modules and os.environ.get("ORCH_GENERATE_SKILL", "1") not in {"0", "false", "no"}:
+        skills_on = os.environ.get("ORCH_GENERATE_SKILL", "1") not in {"0", "false", "no"}
+        accepted = [task.id for task in tasks if task.status == ACCEPTED]
+        if not skills_on:
+            # Silence about skills was the defect (#168): say it, once, in the report.
+            skill = {"status": "disabled", "reason": "skills are disabled (ORCH_GENERATE_SKILL)"}
+        elif not modules and not accepted:
+            skill = {"status": "none", "reason": "no unit was accepted, so nothing proved a procedure"}
+        elif modules:
             defects = [
                 defect["detail"]
                 for verdict in verdicts
@@ -2081,8 +2150,39 @@ class Lead:
                     )
                 self.log.emit("skill", f"skill {skill['name']}: {skill['gate']}", path=skill["path"])
             except Exception as exc:  # a failed skill must not fail the run
-                skill = {"name": "repository-static-audit", "gate": "error", "reason": f"{type(exc).__name__}: {exc}"}
+                skill = {
+                    "name": "repository-static-audit",
+                    "status": "error",
+                    "gate": "error",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                }
                 self.log.emit("error", "skill generation failed", error=str(exc))
+        else:
+            # Any other kind of run proposes a skill too (#168): the lead writes down the
+            # procedure it just followed, and the runtime decides whether it is reusable.
+            evidence = {
+                "run_id": self.config.run_id,
+                "task": self.task,
+                "task_kind": "generic",
+                "units": accepted,
+                "deliverables": {task.id: task.deliverable for task in tasks if task.status == ACCEPTED},
+                "kinds": sorted({contract.kind for contract in plan}),
+            }
+            # The proposal runs in its own container, queued like the memory review (#195):
+            # a model call that writes a procedure is slow, and the run that just answered a
+            # person must not wait for it. The job carries the evidence; the container writes
+            # the skill and `skill.status.json` next to the run.
+            from ..skill_job import SkillJobError, enqueue
+
+            try:
+                request_id = enqueue(self.config, evidence)
+                self.skill_job = {"status": "queued", "request": request_id, "reason": ""}
+                self.registry.log("skill_queued", None, {"request": request_id})
+                self.log.emit("skill", f"skill proposal queued ({request_id})")
+            except SkillJobError as exc:
+                self.skill_job = {"status": "not queued", "request": "", "reason": str(exc)}
+                self.registry.log("skill_rejected", None, {"reason": f"proposal not queued: {exc}"})
+                self.log.emit("warn", f"skill proposal not queued: {exc}")
 
         metrics = {
             **metrics,
@@ -2109,6 +2209,15 @@ class Lead:
             later = curation_state(self.config.run_dir)
             if later["status"] in {"done", "failed"}:
                 curation = {**curation, **later}
+        # The proposal runs in another container (#195): a run that ends before it does says
+        # so, and the console follows it to done or failed.
+        skill_job = self.skill_job
+        if skill_job and skill_job.get("status") == "queued":
+            from ..skill_job import state as skill_state
+
+            later = skill_state(self.config.run_dir)
+            if later["status"] in {"done", "failed"}:
+                skill_job = {**skill_job, **later}
         report = reply or render_report(
             run_id=self.config.run_id,
             task=self.task,
@@ -2119,6 +2228,7 @@ class Lead:
             metrics=metrics,
             skill=skill,
             curation=curation,
+            skill_job=skill_job,
         )
         self.sandbox.write_text(f"{self.run_dir}/report.md", report)
         self.sandbox.write_text(f"{self.run_dir}/metrics.json", json.dumps(metrics, indent=2) + "\n")
@@ -2156,7 +2266,11 @@ class Lead:
             "status": status,
             "counts": counts,
             "metrics": metrics,
-            "skill": skill,
+            # The run's answer says what was produced, and nothing else: the outcome of a
+            # proposal that produced nothing is in the report and the log, not in a field a
+            # caller reads to know whether there is a new skill (#168).
+            "skill": skill if (skill or {}).get("gate") == "passed" else None,
+            "skill_job": skill_job,
             "report": f"{self.run_dir}/report.md",
             "catalog": chain.as_dict(),
         }

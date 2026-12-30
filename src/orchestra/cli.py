@@ -77,6 +77,13 @@ def _cmd_curation(args: argparse.Namespace) -> int:
     return curation_main()
 
 
+def _cmd_skill(args: argparse.Namespace) -> int:
+    """One skill proposal, then exit. Started by the trigger, removed with the container."""
+    from .skill_job import main as skill_main
+
+    return skill_main()
+
+
 def _cmd_lead(args: argparse.Namespace) -> int:
     """Run the lead of one run. The supervisor starts this, in a container of its own."""
     from .supervisor import run_lead
@@ -1697,6 +1704,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     lead = sub.add_parser("lead", help="run the lead of an existing run, in its own container")
     lead.set_defaults(func=_cmd_lead)
+
+    skill_parser = sub.add_parser(
+        "skill", help="propose a skill for one run, in the container the trigger started"
+    )
+    skill_parser.set_defaults(func=_cmd_skill)
 
     curation_parser = sub.add_parser(
         "curation", help="review the memory links of one run, in the container the trigger started"

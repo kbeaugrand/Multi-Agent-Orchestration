@@ -604,6 +604,30 @@ class Console:
             return "queued", ""
         return "none", ""
 
+    def _skill_proposal(self, session_id: str) -> tuple[str, str, str]:
+        """What the run's skill proposal did (#195), read from the run directory.
+
+        ``queued`` means the proposal is owed, not lost: the job is there and the container
+        has not answered yet. A run that ends before it does says so.
+        """
+        run_dir = self.workspace / "runs" / session_id
+        status = run_dir / "skill.status.json"
+        if status.is_file():
+            try:
+                data = json.loads(status.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return "unknown", "the outcome is unreadable", ""
+            if isinstance(data, dict):
+                return (
+                    str(data.get("status", "unknown")),
+                    str(data.get("reason", "")),
+                    str(data.get("skill", "")),
+                )
+            return "unknown", "the outcome is unreadable", ""
+        if (run_dir / "skill.json").is_file():
+            return "queued", "", ""
+        return "none", "", ""
+
     def page_session(self, session_id: str) -> Page | None:
         catalog = self._catalog()
         try:
@@ -671,6 +695,7 @@ class Console:
         report = self._report_excerpt(session_id)
         inflight = self._inflight_html(self._inflight(session_id))
         review_status, review_reason = self._memory_review(session_id)
+        skill_status, skill_reason, skill_name = self._skill_proposal(session_id)
         reason = f' <span class="muted">{esc(review_reason)}</span>' if review_reason else ""
         live_note = (
             f"<p>{pill('live', 'live')} this session is still running: the page refreshes every 2 s.</p>"
@@ -696,6 +721,7 @@ class Console:
 <tr><th>reused skill</th><td class="mono">{esc(session["reused_skill"] or "-")}</td></tr>
 <tr><th>produced skill</th><td class="mono">{esc(session["produced_skill"] or "-")}</td></tr>
 <tr><th>memory review</th><td>{status_pill(review_status)}{reason}</td></tr>
+<tr><th>skill proposal</th><td>{status_pill(skill_status)}{skill_name}{skill_reason}</td></tr>
 </tbody></table>
 {inflight}
 <h2>Exchange graph</h2>
