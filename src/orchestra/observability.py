@@ -77,6 +77,26 @@ def _skill_job_line(job: Mapping[str, Any]) -> str:
     return line
 
 
+def _failure_section(failure: Mapping[str, Any]) -> list[str]:
+    """Why the run stopped, in the words the person was given (#208).
+
+    The report keeps the same reasons as the answer, so the record and the conversation cannot
+    disagree about what happened.
+    """
+    lines = ["## Why the run stopped", "", str(failure.get("headline", ""))]
+    reasons = failure.get("reasons") or []
+    if reasons:
+        lines.append("")
+        for reason in reasons:
+            line = f"- {reason.get('sentence', reason.get('kind', 'unknown'))}"
+            units = reason.get("units") or []
+            if units:
+                line += f" (units: {', '.join('`' + str(unit) + '`' for unit in units)})"
+            lines.append(line)
+    lines.append("")
+    return lines
+
+
 def render_report(
     *,
     run_id: str,
@@ -90,6 +110,7 @@ def render_report(
     curation: Mapping[str, Any] | None = None,
     skill_job: Mapping[str, Any] | None = None,
     skill_search: Mapping[str, Any] | None = None,
+    failure: Mapping[str, Any] | None = None,
 ) -> str:
     """Render the run report that a human actually reads."""
     lines = [
@@ -111,6 +132,10 @@ def render_report(
         *([_skill_job_line(skill_job)] if skill_job else []),
         *([_skill_search_line(skill_search)] if skill_search else []),
         "",
+    ]
+    if failure:
+        lines += _failure_section(failure)
+    lines += [
         "## Units",
         "",
         "| unit | status | attempts | verdict | deliverable |",

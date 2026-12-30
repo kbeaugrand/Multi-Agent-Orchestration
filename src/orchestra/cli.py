@@ -805,7 +805,12 @@ def _cmd_session(args: argparse.Namespace) -> int:
         index += 1
         code = _session_run(args, request, index=index, session=session)
         if code:
-            print(f"that run exited {code}; ask again, or Ctrl-D to stop", file=sys.stderr, flush=True)
+            print(
+                f"the run stopped before it finished (exit {code}); the reason is above. "
+                "Ask again with a change, or Ctrl-D to stop.",
+                file=sys.stderr,
+                flush=True,
+            )
 
 
 def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: str = "") -> int:
@@ -867,7 +872,7 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
                 return 0
         if status == ATTACH_EXITED:
             code = child.poll()
-            print(f"session: the run exited ({code}) before its console appeared", file=sys.stderr)
+            print(f"session: the run stopped before its console appeared (exit {code})", file=sys.stderr)
             for line in list(tail)[-10:]:
                 print(f"  {line}", file=sys.stderr)
             return 1
@@ -905,7 +910,7 @@ def _session_run(args: argparse.Namespace, task: str, index: int = 1, session: s
         for line in list(tail)[-5:]:
             print(f"  {line[:300]}", file=sys.stderr)
         if child.returncode not in (0, None):
-            print(f"the run exited {child.returncode}", file=sys.stderr)
+            print(f"the run stopped before it finished (exit {child.returncode})", file=sys.stderr)
             return int(child.returncode)
         return 0
     finally:

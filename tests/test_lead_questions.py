@@ -344,8 +344,11 @@ class FinalAnswerTest(_Base):
         answer = self.lead._answer("failed", plan)  # noqa: SLF001
         self.assertIn("## summary\n\ntext of runs/r1/artifacts/summary.md", answer)
         self.assertNotIn("text of runs/r1/artifacts/facts.md", answer)  # an intermediate result
-        self.assertIn("- extra: failed (no final deliverable after 12 turns)", answer)
-        self.assertTrue(answer.endswith("Report: runs/r1/report.md"))
+        # A failure is answered in words a person can act on, not with the unit table (#208).
+        self.assertIn("a unit failed (extra)", answer)
+        self.assertIn("no final deliverable after 12 turns", answer)
+        self.assertIn("runs/r1/report.md", answer)
+        self.assertNotIn("Unfinished units", answer)
 
 
 if __name__ == "__main__":

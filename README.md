@@ -217,8 +217,18 @@ starting workers or generating a skill. Delegated work runs in `generic` units: 
 model-driven worker reads its contract, calls only the tools it was granted (one
 JSON action per turn, at most 12 turns), and returns the complete deliverable,
 which the runtime writes and the verifier judges. When the run ends, the lead
-answers in the chat with the accepted deliverable (and names any unit that did not
-finish); `orchestra run` prints the same text in the `answer` field.
+answers in the chat with the accepted deliverable; `orchestra run` prints the same
+text in the `answer` field.
+
+**A run that could not finish says so in words a person can act on.** Instead of
+the unit table (`failed (timeout after 900s)`), the answer names what stopped the
+run and the setting that bounds it, with the value in force and one worth trying:
+`a unit hit its own time limit (diagnostic-voies): ORCH_UNIT_TIMEOUT_S is 900, try
+1800`. The same reasons go into a `failure` block of the run manifest and the
+report's *Why the run stopped* section, and the per-unit detail stays in
+`report.md`. A reason that no setting bounds - a dependency on a failed unit, a
+verification refusal - says what happened and invents no knob. The console never
+reports the exit code alone.
 
 The lead answers "what can you do?" as a general assistant, not with an
 inventory of the example files. It offers the demo's `audit` and `synthesis`
