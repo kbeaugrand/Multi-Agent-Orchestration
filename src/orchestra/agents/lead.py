@@ -65,6 +65,7 @@ from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
 from ..sandbox import open_sandbox
 from ..semantic import SemanticIndex, open_semantic
 from ..session_history import SessionHistory
+from ..skills.index import SkillIndex
 from ..skills.store import SkillStore
 from . import definitions, skill_writer
 
@@ -266,6 +267,9 @@ class Lead:
         #: The memory review this run asked for, and what became of it. The report says it.
         self.curation: dict[str, Any] | None = None
         self.skill_job: dict[str, Any] | None = None
+        #: What the skill index was asked and what it offered (#194); the report says it.
+        self.skill_search: dict[str, Any] | None = None
+        self._skill_index_obj: SkillIndex | None = None
         #: The files the person owns and this agent keeps current (#179).
         self.profile = Profile(config.workspace / "profile")
         self.profile_update: dict[str, str] = {}
@@ -275,6 +279,8 @@ class Lead:
         #: The vector index, built on first use (see _semantic).
         self._semantic_index: SemanticIndex | None = None
         self._semantic_ready = False
+        #: The score of the skill the index offered, for the report (#194).
+        self._skill_score = 0.0
         #: Taken when the session opens; the kernel drops it if this process dies.
         self._run_lock: RunLock | None = None
         #: Opened only when ORCH_CONSOLE asks for it; see _console_open.
@@ -630,6 +636,9 @@ class Lead:
                         "gate": skill.get("gate", "passed"),
                     },
                 )
+            newest = [row for row in self.catalog.skills() if row["name"] == name]
+            if newest:
+                self._index_skill(max(newest, key=lambda row: int(row["version"])), skill)
             self.log.emit("skill", f"skill {name}: {skill.get('gate', 'passed')}", path=skill.get("path", ""))
             return
         if status in {"rejected", "error"}:
@@ -643,6 +652,62 @@ class Lead:
             return
         self.log.emit("info", f"no skill produced: {skill.get('reason', '')}")
 
+    def _skill_index(self) -> SkillIndex:
+        """The skill side of the vector store, built once so a gap is reported once."""
+        if self._skill_index_obj is None:
+            self._skill_index_obj = SkillIndex(
+                self._semantic(), min_score=float(getattr(self.config, "skill_match_min", 0.35))
+            )
+        return self._skill_index_obj
+
+    def _index_skill(self, row: dict[str, Any], skill: dict[str, Any]) -> None:
+        """Embed one registered version, so a later run can find it by what it is for (#194).
+
+        A failure here never fails the run: the catalogue still holds the skill, the exact
+        lookup still finds it, and the warning says the index did not take it.
+        """
+        try:
+            written = self._skill_index().index(
+                name=str(row.get("name", "")),
+                version=int(row.get("version", 0)),
+                description=str(row.get("description") or skill.get("description", "")),
+                task_kind=str(row.get("task_kind", "")),
+                procedure=self._skill_procedure(str(row.get("path", ""))),
+            )
+        except (RuntimeError, ValueError) as exc:  # pragma: no cover - the index warns and backs off
+            self.log.emit("warn", f"skill not indexed: {exc}")
+            return
+        if not written and self._skill_index().available:
+            self.log.emit("warn", "skill not indexed: the vector store did not take it")
+        self.catalog.append(
+            session_id=self.config.run_id,
+            actor="skill-writer",
+            kind="skill_indexed" if written else "skill_index_skipped",
+            data={"name": row.get("name", ""), "version": row.get("version", 0), "digest": row.get("digest", "")},
+        )
+
+    def _match_skill(self, kind: str) -> tuple[dict[str, Any] | None, str]:
+        """The skill this task is about, by intent first and by kind second (#194).
+
+        The index answers "what is this task about"; the catalogue answers "is that version
+        still the registered one, and is it of this kind". A match the catalogue no longer
+        holds is not offered, and the reason the run fell back is returned for the report.
+        """
+        self._skill_score = 0.0
+        match, why = self._skill_index().best(self.task)
+        if match is not None:
+            rows = {
+                row["name"]: row
+                for row in self.catalog.skills()
+                if row.get("gate") == "passed" and row.get("task_kind") == kind
+            }
+            row = rows.get(match.name)
+            if row is not None and int(row["version"]) == match.version:
+                self._skill_score = match.score
+                return row, ""
+            why = f"{match.name} v{match.version} is not a {kind} skill the catalogue still holds"
+        return self.catalog.usable_skill(kind), why
+
     def _attach_skill(self, plan: list[TaskContract]) -> list[TaskContract]:
         """Reuse the newest validated skill for this kind of task, if the catalog has one (#168).
 
@@ -651,7 +716,14 @@ class Lead:
         other brings its procedure, which the unit reads in its contract.
         """
         kind = self._task_kind(plan)
-        skill = self.catalog.usable_skill(kind)
+        skill, why = self._match_skill(kind)
+        self.skill_search = {
+            "queried": self._skill_index().available,
+            "task_kind": kind,
+            "matched": (skill or {}).get("name", ""),
+            "score": self._skill_score,
+            "reason": why,
+        }
         if not skill:
             return plan
         self.reused_skill = skill
@@ -2229,6 +2301,7 @@ class Lead:
             skill=skill,
             curation=curation,
             skill_job=skill_job,
+            skill_search=self.skill_search,
         )
         self.sandbox.write_text(f"{self.run_dir}/report.md", report)
         self.sandbox.write_text(f"{self.run_dir}/metrics.json", json.dumps(metrics, indent=2) + "\n")
@@ -2271,6 +2344,7 @@ class Lead:
             # caller reads to know whether there is a new skill (#168).
             "skill": skill if (skill or {}).get("gate") == "passed" else None,
             "skill_job": skill_job,
+            "skill_search": self.skill_search,
             "report": f"{self.run_dir}/report.md",
             "catalog": chain.as_dict(),
         }

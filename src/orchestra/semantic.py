@@ -43,7 +43,7 @@ from urllib.parse import urlparse
 
 from .publish import S3Client, S3Config
 
-KINDS = ("memory", "entity", "relation")
+KINDS = ("memory", "entity", "relation", "skill")
 #: Embeddings per request: a batch is one HTTP call, and the model has a context to respect.
 EMBED_BATCH = 16
 # Qwen's byte-level tokenizer needs at most one token per UTF-8 byte, plus special tokens.

@@ -228,7 +228,7 @@ class VectorStoreTests(unittest.TestCase):
         ]})
         hits = store.query([0.0] * DIM, 5, ())
         self.assertEqual([hit.id for hit in hits], ["a", "b"], "closest first")
-        store.query([0.0] * DIM, 5, ("memory", "entity", "relation"))
+        store.query([0.0] * DIM, 5, semantic.KINDS)
         store.query([0.0] * DIM, 5, ("memory",))
         filters = [body.get("filter") for _, _, body in opener.requests]
         self.assertEqual(filters, [None, None, {"kind": {"$in": ["memory"]}}])

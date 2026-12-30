@@ -155,6 +155,8 @@ class Config:
     reasoning_worker: str
     reasoning_verifier: str
     reasoning_skill: str
+    #: Below this cosine score a skill is not offered to the plan (#194).
+    skill_match_min: float
     wallclock_budget_s: int
     write_quota_mb: int
     unit_timeout_s: int
@@ -274,6 +276,9 @@ class Config:
             wallclock_budget_s=_int(
                 "ORCH_WALLCLOCK_BUDGET_S", 900 if provider == "mock" else 3600, minimum=10
             ),
+            # A procedure offered to a unit is a commitment: the default asks for a clear
+            # match rather than a near one, and the exact lookup still runs below it.
+            skill_match_min=_float("ORCH_SKILL_MATCH_MIN", 0.35, minimum=0.0),
             write_quota_mb=_int("ORCH_WRITE_QUOTA_MB", 64, minimum=1),
             unit_timeout_s=_int("ORCH_UNIT_TIMEOUT_S", 300, minimum=5),
             exec_timeout_s=_int("ORCH_EXEC_TIMEOUT_S", 30, minimum=1),
@@ -332,6 +337,7 @@ class Config:
             "ORCH_REASONING_SKILL": self.reasoning_skill,
             "ORCH_HTTP_TIMEOUT_S": str(self.http_timeout_s),
             "ORCH_ALLOWED_HOSTS": ",".join(self.allowed_hosts),
+            "ORCH_SKILL_MATCH_MIN": str(self.skill_match_min),
             "ORCH_WRITE_QUOTA_MB": str(self.write_quota_mb),
             "ORCH_DEMO_INJECT_FAULT": "1" if self.inject_fault else "0",
         }
@@ -390,6 +396,7 @@ class Config:
             "ORCH_MAX_ATTEMPTS": str(self.max_attempts),
             "ORCH_TOKEN_BUDGET": str(self.token_budget),
             "ORCH_WALLCLOCK_BUDGET_S": str(self.wallclock_budget_s),
+            "ORCH_SKILL_MATCH_MIN": str(self.skill_match_min),
             "ORCH_WRITE_QUOTA_MB": str(self.write_quota_mb),
             "ORCH_UNIT_TIMEOUT_S": str(self.unit_timeout_s),
             "ORCH_EXEC_TIMEOUT_S": str(self.exec_timeout_s),
