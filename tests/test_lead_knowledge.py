@@ -1,11 +1,15 @@
 """What the lead does with the entities and relations a unit proposes."""
 
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from orchestra.agents.lead import Lead
 from orchestra.knowledge import Entity, Relation, check_entity, check_relation
+from orchestra.memory import LongTerm
+from orchestra.vault import Vault
 
 
 class RecordingRegistry:
@@ -25,12 +29,25 @@ class QuietLog:
 
 
 class FakeGraph:
+    vault = None
+
     def __init__(self):
         self.entities_written = []
         self.relations_written = []
+        self.links = []
 
     def entities(self):
         return list(self.entities_written)
+
+    def resolve(self, entity_id):
+        return entity_id
+
+    def current_relations(self, entity_id=""):
+        return [r for r in self.relations_written if entity_id in ("", r.subject, r.object)]
+
+    def link(self, memory_id, entity, source=""):
+        self.links.append((memory_id, entity.id, source))
+        return True
 
     def write_entity(self, name, kind, scope, source):
         # The real graph refuses an unknown kind before it writes anything; the fake
@@ -120,6 +137,123 @@ class ProposalTests(unittest.TestCase):
         lead = make_lead(graph)
         lead._knowledge_proposals("u-1", {"entity_proposals": [{"kind": "service"}]})
         self.assertEqual(lead.registry.kinds(), [])
+
+    def test_a_name_the_graph_holds_is_reused_not_written_again(self):
+        graph = FakeGraph()
+        lead = make_lead(graph)
+        lead._knowledge_proposals("u-1", {"entity_proposals": [{"name": "the queue", "kind": "service"}]})
+        lead._knowledge_proposals(
+            "u-2",
+            {
+                "entity_proposals": [{"name": "The Queue", "kind": "service"}],
+                "relation_proposals": [
+                    {"subject": "the queue", "predicate": "uses", "statement": "the queue feeds the scheduler",
+                     "object": "the scheduler"}
+                ],
+            },
+        )
+        self.assertEqual([entity.name for entity in graph.entities_written], ["the queue", "the scheduler"])
+        self.assertEqual(graph.relations_written[0].subject, graph.entities_written[0].id)
+
+
+class LinkTests(unittest.TestCase):
+    """The reported bug: entries were kept, but nothing joined them to what they are about."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = LongTerm(Path(self._tmp.name))
+        self.graph = FakeGraph()
+        self.lead = make_lead(self.graph)
+        self.lead.config.run_id = "chat-1"
+        self.lead._long_term = lambda: self.store  # type: ignore[method-assign]
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _remember(self, *items):
+        self.lead.remember = list(items)
+        return self.lead._remember()
+
+    def _rows(self, kind):
+        return [payload for logged, payload in self.lead.registry.rows if logged == kind]
+
+    def test_two_entries_about_one_person_meet_at_one_entity(self):
+        notices = self._remember(
+            {"scope": "person", "text": "The person's name is Kevin BEAUGRAND.",
+             "about": [{"name": "Kevin BEAUGRAND", "kind": "person"}]},
+            {"scope": "person", "text": "Kevin BEAUGRAND prefers French.",
+             "about": [{"name": "kevin beaugrand", "kind": "person"}, {"name": "French", "kind": "concept"}],
+             "relations": [{"subject": "Kevin BEAUGRAND", "predicate": "uses", "object": "French"}]},
+        )
+        self.assertEqual(notices, [])
+        kevin, french = self.graph.entities_written
+        self.assertEqual((kevin.name, kevin.kind, kevin.source), ("Kevin BEAUGRAND", "person", "lead:chat-1"))
+        ids = {entry.text: entry.id for entry in self.store.current()}
+        name, preference = ids["The person's name is Kevin BEAUGRAND."], ids["Kevin BEAUGRAND prefers French."]
+        self.assertEqual(
+            self.graph.links,
+            [(name, kevin.id, "lead:chat-1"), (preference, kevin.id, "lead:chat-1"),
+             (preference, french.id, "lead:chat-1")],
+        )
+        (relation,) = self.graph.relations_written
+        self.assertEqual((relation.subject, relation.predicate, relation.object), (kevin.id, "uses", french.id))
+        self.assertEqual(relation.statement, "Kevin BEAUGRAND prefers French.")
+        self.assertEqual(len(self._rows("memory_linked")), 3)
+
+    def test_a_fact_kept_before_it_had_links_is_linked_not_written_twice(self):
+        kept = self.store.write("person", "The person's name is Kevin BEAUGRAND.", source="lead:chat-0")
+        # Recall shows the sentence without its scope, so a restatement may not repeat it.
+        self._remember(
+            {"scope": "task", "text": "the person's name is Kevin BEAUGRAND.",
+             "about": [{"name": "Kevin BEAUGRAND", "kind": "person"}]}
+        )
+        self.assertEqual([entry.id for entry in self.store.current()], [kept.id])
+        self.assertEqual(self.graph.links, [(kept.id, self.graph.entities_written[0].id, "lead:chat-1")])
+        self.assertEqual(self._rows("memory_exists"), [{"id": kept.id, "scope": "person", "source": "lead:chat-0"}])
+        self.assertEqual(self._rows("memory_written"), [])
+
+    def test_without_a_graph_the_entry_is_kept_and_the_missing_link_recorded(self):
+        self.lead._knowledge = lambda: None  # type: ignore[method-assign]
+        notices = self._remember(
+            {"scope": "person", "text": "The person's name is Kevin BEAUGRAND.",
+             "about": [{"name": "Kevin BEAUGRAND", "kind": "person"}]}
+        )
+        self.assertEqual(notices, [])
+        self.assertEqual(len(self.store.current()), 1)
+        self.assertEqual(self._rows("knowledge_rejected")[0]["reason"], "no knowledge database")
+
+    def test_a_name_holding_a_secret_is_refused_and_never_recorded(self):
+        vault_file = Path(self._tmp.name) / "vault.env"
+        vault_file.write_text("PORTAL_PASSWORD=hunter2-not-a-real-one # portal\n", encoding="utf-8")
+        self.graph.vault = Vault(vault_file)
+        self.lead.config.vault_file = str(vault_file)
+        self.lead.log = mock.Mock()
+        notices = self._remember(
+            {"scope": "person", "text": "The person signs in to the portal.",
+             "about": [{"name": "portal hunter2-not-a-real-one", "kind": "service"}]}
+        )
+        self.assertEqual(notices, [])
+        self.assertEqual(len(self.store.current()), 1)
+        self.assertEqual((self.graph.entities_written, self.graph.links), ([], []))
+        (rejected,) = self._rows("knowledge_rejected")
+        self.assertEqual(rejected["name"], "portal secret://PORTAL_PASSWORD")
+        self.assertIn("secret://PORTAL_PASSWORD", rejected["reason"])
+        self.assertNotIn("hunter2-not-a-real-one", repr(self.lead.registry.rows) + repr(self.lead.log.mock_calls))
+
+    def test_a_worker_entry_is_linked_under_its_unit_and_a_bad_link_is_rejected(self):
+        self.lead._memory_proposals(
+            "u-1",
+            [
+                {"scope": "repository", "text": "The queue hands work to the scheduler.",
+                 "about": [{"name": "the queue", "kind": "service"}]},
+                {"scope": "repository", "text": "The scheduler is single-threaded.",
+                 "about": [{"name": "the scheduler", "kind": "gadget"}]},
+            ],
+        )
+        (entry,) = self.store.current()
+        self.assertEqual(entry.text, "The queue hands work to the scheduler.")
+        self.assertEqual(self.graph.links, [(entry.id, self.graph.entities_written[0].id, "unit:u-1")])
+        self.assertIn("kind", self._rows("memory_rejected")[0]["reason"])
 
 
 class LongTermBackendTests(unittest.TestCase):

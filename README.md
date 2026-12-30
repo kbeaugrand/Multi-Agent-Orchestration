@@ -253,12 +253,45 @@ node without a source is refused before the write, a value the vault recognises 
 refused before the write, and a correction supersedes instead of overwriting, so the
 previous statement stays readable.
 
-Agents propose, the lead decides. A worker returns `memory_proposals`,
-`entity_proposals` and `relation_proposals`; the lead accepts or rejects each one, the
-decision is recorded (`entity_accepted`, `relation_rejected`, ...) with its reason, and
-only an accepted proposal is written, with the unit that proposed it as its source. A
-model never writes the graph on its own: an agent-run model that could plant a fact
-would be a fact later runs believe.
+Agents propose, the lead decides. A worker puts `memory_proposals`, `entity_proposals`
+and `relation_proposals` in its final answer (a curator may also put its proposals in the
+`proposals` object of a JSON deliverable); the runtime hands them to the lead in the
+unit's result, and the lead reads them only once the verifier has accepted the unit - a
+rejected attempt rests on a deliverable nobody vouched for, and its retry proposes again.
+The lead accepts or rejects each one, the decision is recorded (`entity_accepted`,
+`relation_rejected`, ...) with its reason, and only an accepted proposal is written, with
+the unit that proposed it as its source. A model never writes the graph on its own: an
+agent-run model that could plant a fact would be a fact later runs believe.
+
+The lead is the one agent that writes memory itself. When someone asks it to keep
+something ("remember that I am Kevin"), its reply or its plan carries
+`"remember": [{"scope": "person", "text": "..."}]` - at most eight entries, each one
+sentence of at most 500 characters, the same bound as a worker's proposal - and the
+runtime writes each entry with `lead:<run-id>` as its source, through the same source and
+vault checks. An entry that is not written (memory off, a secret, a store that did not
+answer) is recorded as `memory_refused` and said in the answer, with its scope and reason
+but never its text, so a reply cannot say "noted" while nothing was kept. A malformed
+`remember` gets the same repair round as a malformed plan.
+
+An entry also says what it is about, so the graph links what it keeps. Each entry (and a
+worker's `memory_proposals`) may carry `"about": [{"name": "Kevin", "kind": "person"}]`,
+up to four entities, and `"relations": [{"subject": "Kevin", "predicate": "uses",
+"object": "French"}]`, up to four, whose statement is the entry's own sentence. Once the
+entry is kept, the lead joins it to each entity with a `MENTIONS` edge sourced like the
+entry, and writes the relations. A name the graph already holds - case aside, or as an
+alias a merge absorbed - is that entity, not a new one, so two entries about the same
+person meet at one node. A sentence memory already holds - case and scope aside - is not
+written twice: said again with its `about`, the existing entry is linked
+(`memory_exists`), which is how an entry kept before it had links gets them; asking the
+lead to link what it knows makes it restate what it recalls. Every link is recorded (`entity_written`,
+`memory_linked`, `relation_written`), and one that cannot be written - no database, a
+secret in a name - is recorded as `knowledge_rejected` (`relation_rejected` for a
+relation) and leaves the entry kept: the fact matters more than its place in the graph.
+What the registry and the event log keep of a proposal, a link or a refusal goes through
+the vault first, so a secret value in it is recorded as `secret://NAME` - even when that
+value is the very thing refused. A proposal the lead cannot decide - a malformed field, a
+graph that fails mid-decision - is recorded as rejected and the run goes on: the unit's
+work was already accepted.
 
 The graph is curated too. Duplicates merge into one entity that names the others as
 aliases, an entity is re-filed under the theme that describes it, and a relation whose
@@ -269,10 +302,14 @@ any other proposal. Every structural change is recorded as `knowledge_reorganise
 what changed, by whom and why. Nothing is deleted, ever: the graph only grows, and the
 current view is what the supersession chains leave standing.
 
-What the lead reads back is bounded. Recall goes by theme, by entity or by scope, and
-what reaches the prompt is capped (eight entries, six relations), each line carrying its
-source - an unbounded graph in a prompt is how a context window dies, and a line without
-a source is a claim nobody can check. A database that is configured but unreachable is a
+What the lead reads back is bounded. Before it plans, the lead recalls the eight newest
+entries that are not a run's own summary - `run:<id>` is bookkeeping, counted but not
+recalled, or a few runs would push every kept fact out - so what someone asked it to keep
+reaches the next conversation, with or without a database. With one, recall also goes by
+the themes and entities the request mentions, capped at eight entries and six relations.
+Every line carries its source and is given as context, not instruction - an unbounded
+graph in a prompt is how a context window dies, and a line without a source is a claim
+nobody can check. A database that is configured but unreachable is a
 recorded warning (`memory_refused`), never a failed run: the work someone asked for does
 not stop because a store did not answer.
 
@@ -285,7 +322,9 @@ reason, instead of the run.
 
 The console shows all of it on `/memory`: themes as groups, entities with their kind,
 relations as labelled arrows whose statement, source and state sit under the graph and
-in the arrow's `<title>`, and the entries with the entities they mention. Inline SVG, no
+in the arrow's `<title>`, and the entries with the entities they mention - an `about`
+column in the table, and dashed arrows from each entry to its entities in the drawing,
+where two entries about one entity meet. Inline SVG, no
 script, no external asset, read-only, with a `verify` that re-hashes every node and
 reports a hand-edited one.
 

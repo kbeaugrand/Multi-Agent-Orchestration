@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Config
-from ..contracts import KNOWN_TOOLS, TaskContract, tool_guide
+from ..contracts import KNOWN_TOOLS, REMEMBER_TEXT_LIMIT, TaskContract, tool_guide
 from ..demo import audit
 from ..jsonio import JSONExtractionError, extract_json
+from ..knowledge import KINDS, PREDICATES
+from ..memory import SCOPES
 from ..providers import build_provider
 from ..sandbox import Sandbox
 
@@ -358,6 +360,41 @@ def run_synthesis_unit(contract: TaskContract, toolbox: Toolbox, sandbox: Sandbo
 
 CURATOR_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "curator.md"
 
+#: What a unit may propose for memory and the graph. The lead reads them from the
+#: result's ``payload.proposals`` and decides each one once the unit is accepted.
+PROPOSAL_KEYS = (
+    "memory_proposals",
+    "entity_proposals",
+    "relation_proposals",
+    "merge_proposals",
+    "refile_proposals",
+    "repoint_proposals",
+)
+
+
+def _proposal_rule(contract: TaskContract) -> str:
+    """How to propose, in the protocol, so the keys the model writes are the ones read."""
+    scopes = "|".join(sorted(SCOPES))
+    kinds = "|".join(sorted(KINDS))
+    predicates = ", ".join(sorted(PREDICATES))
+    rule = (
+        "- `final` may also propose what later runs should know. You never write memory yourself: "
+        "the lead decides each proposal once the deliverable is accepted.\n"
+        '  `"memory_proposals": [{"scope": "' + scopes + '", "text": "<one self-contained sentence, at most '
+        + str(REMEMBER_TEXT_LIMIT) + ' characters>", "about": [{"name": "<an entity the sentence names>", "kind": "'
+        + kinds + '"}]}]`\n'
+        '  `"entity_proposals": [{"name": "...", "kind": "' + kinds + '"}]`\n'
+        '  `"relation_proposals": [{"subject": "<entity>", "predicate": "<predicate>", "object": "<entity>", '
+        '"statement": "<one sentence>"}]`, the predicate one of ' + predicates + ".\n"
+        "  Propose only facts the evidence shows, never a secret.\n"
+    )
+    if contract.kind == "curate":
+        rule += (
+            "- Put `merge_proposals`, `refile_proposals` and `repoint_proposals` in `final.proposals` "
+            "or in the `proposals` object of a JSON deliverable.\n"
+        )
+    return rule
+
 
 def generic_system_prompt(contract: TaskContract) -> str:
     """The role prompt plus the action protocol, written from the granted tools."""
@@ -370,6 +407,7 @@ def generic_system_prompt(contract: TaskContract) -> str:
         + '- `{"tool": "<name>", "args": {...}}` calls one granted tool. Its result comes back next turn.\n'
         + '- `{"final": {"summary": "...", "content": ...}}` finishes. `content` is the complete '
         + f"deliverable; the runtime writes it to `{contract.deliverable}`.{json_rule}\n"
+        + _proposal_rule(contract)
         + '- `{"blocked": "..."}` stops when a missing input, permission or tool prevents the objective.\n\n'
         + "Granted tools (no other tool exists for this unit):\n"
         + tool_guide(contract.allowed_tools)
@@ -451,6 +489,34 @@ def _deliverable_text(contract: TaskContract, content: Any) -> str:
     return text.rstrip() + "\n"
 
 
+def _proposals(contract: TaskContract, final: dict[str, Any], deliverable: str) -> dict[str, list[dict[str, Any]]]:
+    """What the unit proposes, from `final`, `final.proposals` or a JSON deliverable's `proposals`.
+
+    Collected, not decided: only objects are kept, each once, and the lead decides them.
+    """
+    sources: list[Any] = [final, final.get("proposals")]
+    if contract.deliverable.endswith(".json"):
+        try:
+            document = json.loads(deliverable)
+        except json.JSONDecodeError:
+            document = None
+        if isinstance(document, dict):
+            sources.append(document.get("proposals"))
+    found: dict[str, list[dict[str, Any]]] = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in PROPOSAL_KEYS:
+            items = source.get(key)
+            if not isinstance(items, list):
+                continue
+            bucket = found.setdefault(key, [])
+            for item in items:
+                if isinstance(item, dict) and item not in bucket:
+                    bucket.append(item)
+    return {key: items for key, items in found.items() if items}
+
+
 def run_generic_unit(
     contract: TaskContract, toolbox: Toolbox, sandbox: Sandbox, *, max_steps: int = MAX_STEPS
 ) -> tuple[str, dict[str, Any]]:
@@ -493,7 +559,15 @@ def run_generic_unit(
             sandbox.write_text(contract.deliverable, deliverable)
             summary = "\n".join(str(final.get("summary") or "").strip().splitlines()[:10])
             summary = (summary + "\n" if summary else "") + f"deliverable: {contract.deliverable}"
-            return summary, {"turns": step + 1, "tools": list(toolbox.calls), "deliverable": contract.deliverable}
+            meta: dict[str, Any] = {
+                "turns": step + 1,
+                "tools": list(toolbox.calls),
+                "deliverable": contract.deliverable,
+            }
+            proposals = _proposals(contract, final, deliverable)
+            if proposals:
+                meta["proposals"] = proposals
+            return summary, meta
         tool = action.get("tool")
         args = action.get("args") or {}
         shown = _clip(json.dumps(action, ensure_ascii=False), 2_000)

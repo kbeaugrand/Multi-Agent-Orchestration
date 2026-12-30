@@ -334,13 +334,21 @@ class KnowledgeGraph:
             )
         return relation
 
-    def link(self, memory_id: str, entity: Entity) -> None:
-        """Say that an entry is about an entity."""
+    def link(self, memory_id: str, entity: Entity, source: str = "") -> bool:
+        """Say that an entry is about an entity, and who said so; False when the entry is not here.
+
+        The edge carries the source that drew it, which is not always the entry's: a
+        later run may link an entry an earlier one wrote. Linking twice is one edge.
+        Both ends were checked when they were written, so the link adds no text.
+        """
         self._ensure()
-        self.client.run(
-            "MATCH (m:Memory {id: $memory}), (e:Entity {id: $entity}) MERGE (m)-[:MENTIONS]->(e)",
-            {"memory": memory_id, "entity": entity.id},
+        rows = self.client.run(
+            "MATCH (m:Memory {id: $memory}), (e:Entity {id: $entity})"
+            " MERGE (m)-[r:MENTIONS]->(e) ON CREATE SET r.source = $source, r.ts = $ts"
+            " RETURN m.id AS id",
+            {"memory": memory_id, "entity": entity.id, "source": source.strip(), "ts": _now()},
         )
+        return bool(rows)
 
     def file_under(self, entity: Entity, theme: Theme, source: str, *, supersedes: str = "") -> Filing:
         """Put an entity in a theme, as a node so a re-filing can supersede it."""
@@ -462,6 +470,23 @@ class KnowledgeGraph:
             {"memory": memory_id},
         )
         return [str(row.get("name", "")) for row in rows]
+
+    def mentions(self) -> list[dict[str, str]]:
+        """Which entry mentions which entity, in one round trip."""
+        rows = self.client.run(
+            "MATCH (m:Memory)-[:MENTIONS]->(e:Entity)"
+            " RETURN m.id AS memory, e.id AS entity, e.name AS entity_name, e.kind AS kind"
+            " ORDER BY m.id, e.name"
+        )
+        return [
+            {
+                "memory": str(row.get("memory", "")),
+                "entity": str(row.get("entity", "")),
+                "entity_name": str(row.get("entity_name", "")),
+                "kind": str(row.get("kind", "") or ""),
+            }
+            for row in rows
+        ]
 
     def membership(self) -> list[dict[str, str]]:
         """Which entity sits in which theme, in one round trip."""

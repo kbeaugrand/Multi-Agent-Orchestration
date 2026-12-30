@@ -6,7 +6,8 @@ You receive a contract, the entities, themes and relations the graph currently h
 and the artifacts of the units that fed it. Read that evidence with the granted tools
 before you propose anything.
 
-What you may propose, in your final answer, in the `proposals` object of the deliverable:
+What you may propose, in the `proposals` object of your final answer (or of a JSON
+deliverable):
 
 - `merge_proposals`: `{"name": "<surviving name>", "kind": "<kind>", "duplicates":
   ["<name>", ...], "why": "<one sentence>"}`. Two names are duplicates when they name

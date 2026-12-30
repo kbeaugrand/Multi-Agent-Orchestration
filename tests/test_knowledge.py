@@ -98,11 +98,14 @@ class WriteShapeTests(unittest.TestCase):
         statements = [statement for statement, _ in self.client.statements]
         self.assertTrue(any("[:SUPERSEDES]->(old)" in statement for statement in statements))
 
-    def test_linking_an_entry_to_an_entity_is_a_mentions_edge(self):
+    def test_linking_an_entry_to_an_entity_is_a_sourced_mentions_edge(self):
         entity = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
-        self.graph.link("mem-abcdef123456", entity)
-        statements = [statement for statement, _ in self.client.statements]
-        self.assertTrue(any("[:MENTIONS]->" in statement for statement in statements))
+        linked = self.graph.link("mem-abcdef123456", entity, "lead:run-1")
+        statement, parameters = self.client.statements[-1]
+        self.assertIn("MERGE (m)-[r:MENTIONS]->(e)", statement)
+        self.assertEqual(parameters["source"], "lead:run-1")
+        # The recording client returns no row, as a database does when the entry is not there.
+        self.assertFalse(linked)
 
     def test_a_theme_is_joined_to_its_entities(self):
         entity = self.graph.write_entity("the queue", "service", "repository", "unit:u-1")
@@ -178,8 +181,14 @@ class GraphTests(unittest.TestCase):
 
         memory = Neo4jLongTerm(self.client)
         entry = memory.write("repository", "the queue is the only channel", "unit:u-1")
-        self.graph.link(entry.id, self.queue)
+        self.assertTrue(self.graph.link(entry.id, self.queue, "lead:run-1"))
+        self.assertTrue(self.graph.link(entry.id, self.queue, "lead:run-2"))  # linking twice is one edge
         self.assertEqual(self.graph.entities_of(entry.id), ["the queue"])
+        self.assertEqual(
+            [row for row in self.graph.mentions() if row["memory"] == entry.id],
+            [{"memory": entry.id, "entity": self.queue.id, "entity_name": "the queue", "kind": "service"}],
+        )
+        self.assertFalse(self.graph.link("mem-not-written", self.queue, "lead:run-1"))
 
     def test_a_re_filing_supersedes_the_previous_one(self):
         theme = self.graph.write_theme("isolation", "unit:u-1")
