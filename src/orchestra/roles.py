@@ -165,9 +165,11 @@ SKILL = Role(
         Mount("state", "/workspace/state", "rw"),
         Mount("", "/data", "ro", inputs=True),
     ),
-    # The model, because writing a procedure is a model call. Not the store and not the
-    # vault: a proposal reads the run it was given and writes one file.
-    networks=("model",),
+    # The model, because writing a procedure is a model call - and `none`, because the
+    # offline demo has no model network to join and a proposal there is a mock call that
+    # needs no route at all. Not the store and not the vault: a proposal reads the run it was
+    # given and writes one file.
+    networks=("none", "model"),
 )
 
 UNIT = Role(

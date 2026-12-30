@@ -752,6 +752,41 @@ jobs:
           test ! -f "workspace/runs/$run_id/curation.json" || {
             echo "the job is still there after the review"; exit 1; }
 
+      - name: a queued skill proposal outlives the run that asked for it
+        # #195: the proposal is a container the trigger starts from the queue, so it has to
+        # finish after the run that asked for it is gone - the same claim #171 makes for the
+        # memory review, and the reason the proposal left the lead.
+        env:
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
+        run: |
+          docker compose up -d trigger
+          run_id=$(python3 -c "import glob,json,os;print(json.load(open(max(glob.glob('workspace/runs/*/supervisor.json'),key=os.path.getmtime)))['run_id'])")
+          echo "run: $run_id"
+          request=$(docker compose --profile demo run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_RUN_ID="$run_id" \
+            --entrypoint python orchestra-cli -c \
+            'from orchestra.config import Config; from orchestra.skill_job import enqueue; print(enqueue(Config.from_env(), {"run_id": "", "task": "audit the sample repo", "task_kind": "generic", "units": ["unit-1"], "deliverables": {"unit-1": "artifacts/unit-1.md"}, "kinds": ["generic"]}))' \
+            | tail -1)
+          echo "request: $request"
+          test -n "$request" || { echo "the proposal was never queued"; exit 1; }
+          # The requesting container is gone at this point: `compose run --rm` returned.
+          for _ in $(seq 1 60); do
+            docker compose --profile demo run --rm --no-TTY --no-deps \
+              --entrypoint sh orchestra-cli \
+              -c "test -f /workspace/runs/$run_id/skill.status.json" && break
+            sleep 2
+          done
+          docker compose logs --no-color trigger | tail -20
+          mkdir -p workspace
+          docker compose --profile demo run --rm --no-TTY --no-deps \
+            -v "$PWD/workspace":/out --entrypoint sh orchestra-cli \
+            -c 'mkdir -p /out/runs && cp -r --no-preserve=ownership /workspace/runs/. /out/runs/'
+          cat "workspace/runs/$run_id/skill.status.json" || {
+            echo "the proposal left no outcome"; exit 1; }
+          status=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['status'])" \
+            "workspace/runs/$run_id/skill.status.json")
+          test "$status" = done || { echo "the proposal ended $status"; exit 1; }
+
       - name: prove the isolation from inside
         env:
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data

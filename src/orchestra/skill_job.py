@@ -61,10 +61,9 @@ def enqueue(config: Config, evidence: dict[str, Any]) -> str:
     role = roles.get(ROLE)
     networks = [name for name in config.lead_networks if name in role.networks]
     if not networks:
-        raise SkillJobError(
-            "the skill writer has no network to join: set ORCH_LEAD_NETWORKS to at least one "
-            "of " + ", ".join(role.networks)
-        )
+        # The offline demo has no model network: the proposal is a mock call and needs no
+        # route. Joining nothing is the honest request, and the role allows it.
+        networks = ["none"]
     return submit(
         Path(config.queue_dir),
         ContainerRequest(
