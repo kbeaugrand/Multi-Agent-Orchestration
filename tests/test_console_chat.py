@@ -285,7 +285,7 @@ class SessionCommandTest(unittest.TestCase):
             compose.call_args_list,
             [
                 mock.call(["--profile", "demo", "build"]),
-                mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"]),
+                mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console", "webproxy"]),
             ],
         )
         # `orchestra` carries the demo profile, so `docker compose up` never runs a
@@ -305,7 +305,12 @@ class SessionCommandTest(unittest.TestCase):
             compose.call_args_list,
             [
                 mock.call(["--profile", "llm", "build"]),
-                mock.call(["--profile", "llm", "up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"]),
+                mock.call(
+                    [
+                        "--profile", "llm", "up", "-d", "neo4j", "openbao", "trigger",
+                        "scheduler", "console", "webproxy",
+                    ]
+                ),
             ],
         )
         self.assertIn("orchestra-llm", call.call_args.args[0])
@@ -323,7 +328,7 @@ class SessionCommandTest(unittest.TestCase):
             os.chdir(cwd)
         self.assertEqual(code, 0)
         self.assertEqual(compose.call_args_list[1], mock.call(
-            ["--profile", "llm", "up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"]
+            ["--profile", "llm", "up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console", "webproxy"]
         ))
         self.assertIn("orchestra-llm", call.call_args.args[0])
 
@@ -335,7 +340,7 @@ class SessionCommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             compose.call_args_list,
-            [mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"])],
+            [mock.call(["up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console", "webproxy"])],
         )
 
     def test_start_tells_the_trigger_where_the_inputs_are_on_the_host(self) -> None:

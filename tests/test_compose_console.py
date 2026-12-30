@@ -233,7 +233,7 @@ class MemoryWiringTest(unittest.TestCase):
         # One command, or a person has to know to start a database and a vault first -
         # and the README does not say so.
         cli = Path("src/orchestra/cli.py").read_text(encoding="utf-8")
-        self.assertIn('"up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console"', cli)
+        self.assertIn('"up", "-d", "neo4j", "openbao", "trigger", "scheduler", "console", "webproxy"', cli)
 
 
 class VaultProfileTests(unittest.TestCase):

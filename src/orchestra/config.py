@@ -456,6 +456,15 @@ class Config:
             value = str(env.get(name, "")).strip()
             if value:
                 plain[name] = value
+        # The web route, computed rather than forwarded: without it the lead never learned the
+        # proxy, which is why a configured stack still answered "no proxy is configured" (#210).
+        # Only the two names the lead's own tool reads: the generic HTTP(S)_PROXY variables are
+        # for containers whose libraries must be forced through the proxy (the browser), and in
+        # the lead they would send its Neo4j, vault and store calls to a proxy that refuses
+        # them - a run that dies before its first unit.
+        web = self.web_env()
+        for name in ("ORCH_WEB_PROXY", "ORCH_WEB_ALLOWED_HOSTS"):
+            plain[name] = web[name]
         secret = {}
         for name in LEAD_SECRET_ENV:
             value = str(env.get(name, "")).strip()

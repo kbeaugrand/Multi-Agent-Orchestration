@@ -82,6 +82,28 @@ class ConfigTests(unittest.TestCase):
         # A model call is not a web fetch: it must not depend on the allowlist.
         self.assertIn("host.docker.internal", child["NO_PROXY"])
 
+    def test_the_lead_container_is_told_the_proxy_too(self):
+        """The lead is where a worker's `web.fetch` runs, so it needs the route as well (#210).
+
+        `child_env` covered worker subprocesses; the lead container itself was built from
+        `lead_env`, which forwarded a fixed list and never carried the proxy. A stack with the
+        proxy set still answered "no proxy is configured".
+        """
+        with env(
+            ORCH_WEB_PROXY="webproxy:3128",
+            ORCH_WEB_ALLOWED_HOSTS="example.com",
+            ORCH_BASE_URL="http://host.docker.internal:1234/v1",
+            ORCH_MODEL_LEAD="m",
+        ):
+            plain, _secret = Config.from_env().lead_env()
+        self.assertEqual(plain["ORCH_WEB_PROXY"], "webproxy:3128")
+        self.assertEqual(plain["ORCH_WEB_ALLOWED_HOSTS"], "example.com")
+        # Not the generic proxy variables: in the lead they would route its Neo4j, vault and
+        # store calls through a proxy that refuses them, and the run would die before its
+        # first unit. The lead's own tool reads ORCH_WEB_PROXY and nothing else.
+        self.assertNotIn("HTTPS_PROXY", plain)
+        self.assertNotIn("NO_PROXY", plain)
+
     def test_no_proxy_configured_leaves_the_container_without_a_route(self):
         with env(ORCH_WEB_PROXY="", ORCH_BASE_URL="http://host.docker.internal:1234/v1", ORCH_MODEL_LEAD="m"):
             child = Config.from_env().child_env()

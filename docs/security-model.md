@@ -162,6 +162,26 @@ One capability is granted for a specific reason: `DAC_OVERRIDE`, because the cat
 is written `0600` by the orchestrator, which runs as root, and on a bind mount its
 owner is whatever the host says. The console needs to read it and never writes it.
 
+## The web, and why the proxy is not behind a profile
+
+The proxy is in the default stack. It used to carry `profiles: ["web"]`, which meant a
+plain `docker compose up` - and `orchestra chat --start`, the one command a person types -
+started everything except the one container that gives the web a route. `web.fetch` then
+refused with "no proxy is configured", which is a feature that does not work dressed as a
+security setting (#210).
+
+What the default now exposes, stated plainly:
+
+- `webproxy` runs, joins `weblan` (internal) and `webnet` (the only network with a route
+  out), and refuses every host outside `ORCH_WEB_ALLOWED_HOSTS` before it dials;
+- the lead container joins `weblan` and is told `ORCH_WEB_PROXY=webproxy:3128`, so the
+  web it reaches is the proxy and nothing else;
+- the model host is excluded from the proxy, so a model call never depends on the list;
+- with `ORCH_WEB_ALLOWED_HOSTS` empty, everything is refused: the door still fails closed.
+
+The egress claim does not change: the only container with a route to the internet is the
+proxy, and the only thing that decides what it may reach is the allowlist.
+
 ## Opening exactly one route
 
 The default service reaches the memory database and nothing else. Running against a
