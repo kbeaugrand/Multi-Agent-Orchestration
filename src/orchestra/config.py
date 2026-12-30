@@ -468,6 +468,10 @@ class Config:
             plain["ORCH_VAULT_FILE"] = self.vault_file
         if env.get("ORCH_QUEUE_DIR", "").strip():
             plain["ORCH_QUEUE_DIR"] = env["ORCH_QUEUE_DIR"].strip()
+            if store_on:
+                # The lead asks the supervisor for its units' credentials over the same queue
+                # it already uses for containers (#162): the admin key stays out of the lead.
+                plain["ORCH_BROKER_DIR"] = str(Path(env["ORCH_QUEUE_DIR"].strip()) / "broker")
         if env.get("PYTHONPATH", "").strip():
             plain["PYTHONPATH"] = env["PYTHONPATH"].strip()
         for name in LEAD_FORWARDED_ENV:

@@ -67,6 +67,12 @@ def enqueue(config: Config, entries: set[str], remaining_tokens: int) -> str:
     temp.replace(job)
 
     plain, secret = config.lead_env()
+    # A job container reads the run directory; it starts no unit and needs no credential of its
+    # own, so it is told the store is off. Inheriting `ORCH_SHARED_STORE=1` without a credential
+    # made the container fail on its first sandbox call (#162): the run's shared area is the
+    # units' business, and this container's business is the run directory.
+    plain["ORCH_SHARED_STORE"] = "0"
+    plain.pop("ORCH_BROKER_DIR", None)
     # The curator reads the graph and writes the run directory; it asks for no container of
     # its own, and the queue is not one of its mounts, so the variable would point nowhere.
     # It does not talk to a person either: the console socket belongs to the lead's run.

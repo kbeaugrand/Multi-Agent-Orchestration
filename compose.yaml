@@ -263,6 +263,10 @@ services:
       # to fall back to (#166), and a run that cannot start a unit fails instead.
       trigger:
         condition: service_started
+      # The shared area of a run lives in the store (#116): a supervisor that started before it
+      # was up would fail its first unit on a connection instead of on its work.
+      seaweedfs:
+        condition: service_started
       # The proxy carries the web for this run's lead, so it comes up with the run (#210).
       webproxy: {condition: service_started}
     environment: &demo-environment
@@ -292,13 +296,12 @@ services:
       # A plan may ask for a skill of its own and wait this long for it (#195). Zero, the
       # default, means it does not wait: a plan is never blocked on a proposal.
       ORCH_PLAN_SKILL_WAIT_S: ${ORCH_PLAN_SKILL_WAIT_S:-0}
-      # Minting works since #162 (the store disables IAM writes by default; the store service
-      # above turns them on) and a run now revokes what it minted (#159). Not enabled here yet
-      # because the lead is the process that mints a unit's credential, and the credential the
-      # supervisor hands the lead is scoped to the run and carries no IAM rights: the mint
-      # would be refused. Giving the lead a run-scoped minting policy, or minting in the
-      # supervisor, is the next step.
-      ORCH_SHARED_STORE: "0"
+      # The shared area of a run lives in the store (#116). On, because the two things that
+      # made it impossible are settled: the store's IAM writes are on (#162, the store service
+      # above), and the lead does not need them - it asks the supervisor, which holds the admin
+      # key, over the queue it already uses, and a run revokes what it minted when it ends
+      # (#159). Kevin's decision: the lead asks, the supervisor signs.
+      ORCH_SHARED_STORE: "1"
       ORCH_PROVIDER: mock
       ORCH_MAX_WORKERS: "4"
       ORCH_MAX_ATTEMPTS: "2"

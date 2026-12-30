@@ -129,5 +129,5 @@ retiring one: a duplicate specialist, or a version a newer one replaced.
 
 ## What is not here yet
 
-Deciding who may mint a unit's store credential, which is what keeps `ORCH_SHARED_STORE` off
-(see `docs/security-model.md`).
+Nothing that #198 asked for. The store's per-unit credentials are the supervisor's to mint
+(see `docs/security-model.md`), which is a decision about the store, not about agents.
