@@ -543,7 +543,8 @@ jobs:
           docker run -d --name seaweedfs -p 8333:8333 --entrypoint weed \
             -v /tmp/s3-identities.json:/etc/seaweedfs/s3.json:ro \
             chrislusf/seaweedfs:4.59 \
-            mini -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+            mini -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json \
+            -s3.iam.readOnly=false
           for attempt in $(seq 1 30); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
             if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi
@@ -577,7 +578,8 @@ jobs:
             test_a_unit_cannot_write_a_sibling_prefix \
             test_the_console_credential_reads_what_the_orchestrator_published \
             test_the_console_credential_cannot_replace_a_page \
-            test_the_shared_area_is_written_to_the_store; do
+            test_the_shared_area_is_written_to_the_store \
+            test_the_orchestrator_mints_a_unit_credential; do
             grep -q "$name) \.\.\. ok" /tmp/shared.log || { echo "$name did not pass against the store"; exit 1; }
           done
 

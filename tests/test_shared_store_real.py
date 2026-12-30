@@ -105,13 +105,42 @@ class PrefixPolicyTests(unittest.TestCase):
             area.write("more.txt", b"5")
 
 
+class MintedCredentialTests(unittest.TestCase):
+    """A credential minted by the orchestrator, against a real store (#162).
+
+    This is the half the issue is about: the orchestrator's key creates a user, gives it a
+    key and a policy scoped to one prefix, and the credential that comes back reaches that
+    prefix and nothing else. The store disables IAM write operations by default
+    (`-s3.iam.readOnly`), so the job that runs this starts it with write operations on.
+    """
+
+    def test_the_orchestrator_mints_a_unit_credential(self) -> None:
+        from orchestra.shared_store import IamAdmin, unit_grant
+
+        env = os.environ
+        admin = store_from(env, env.get("ORCH_S3_ADMIN_ACCESS_KEY", ""), env.get("ORCH_S3_ADMIN_SECRET_KEY", ""))
+        if admin is None:
+            self.skipTest("no store with an admin credential configured")
+        admin.ensure_bucket()
+        bucket = env.get("ORCH_S3_BUCKET", "pages").strip() or "pages"
+        credential = IamAdmin(admin.config).mint("ci-minted-unit", unit_grant(RUN, "minted", []), bucket)
+        minted = store_from(env, credential.access_key, credential.secret_key)
+        assert minted is not None
+        # Its own prefix: written and read back with the credential that was just minted.
+        minted.put(f"runs/{RUN}/units/minted/own.txt", b"minted")
+        self.assertEqual(minted.get(f"runs/{RUN}/units/minted/own.txt"), b"minted")
+        # A sibling prefix: refused, because the policy the orchestrator attached says so.
+        with self.assertRaises(PublishError) as caught:
+            minted.put(f"{B}from-minted.txt", b"should not land")
+        self.assertIn("403", str(caught.exception))
+
+
 class SandboxStoreTests(unittest.TestCase):
     """The sandbox writes the run's shared area to the store, with a real credential.
 
     This is the half that works today: the orchestrator's own credential, a real store, and a
     path under `runs/<run>/shared/` that lands in the bucket instead of the workspace mount.
-    The other half - a credential minted per unit - is #162: the store answers 403 on
-    CreateUser, so it cannot be proven here yet.
+    The other half - a credential minted per unit - is ``MintedCredentialTests`` above (#162).
     """
 
     def test_the_shared_area_is_written_to_the_store(self) -> None:
