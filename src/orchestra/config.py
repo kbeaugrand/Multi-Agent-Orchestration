@@ -97,6 +97,7 @@ LEAD_FORWARDED_ENV = (
     "ORCH_WEB_ALLOWED_HOSTS",
     # A screenshot reaches the model inside the lead container, where the worker runs (#200).
     "ORCH_VISION_IMAGES",
+    "ORCH_PLAN_SKILL_WAIT_S",
     "ORCH_VISION_MAX_IMAGES",
     # Semantic memory: the lead is the one that recalls and writes memory, so without these
     # it would quietly fall back to recall by name.
@@ -176,6 +177,9 @@ class Config:
     #: image either refuses the request or ignores it, and a run that quietly sent them would
     #: be lying about what the model saw.
     vision_images: bool
+    #: How long a plan may wait for a skill proposal of its own (#195). Zero means it does not
+    #: wait at all: the plan is never blocked on a proposal, and the units start without it.
+    plan_skill_wait_s: int
     #: How many screenshots one model call may carry. A browser action per turn, so a small
     #: number is enough and a local model has a context window.
     vision_max_images: int
@@ -301,6 +305,7 @@ class Config:
             web_proxy=_str("ORCH_WEB_PROXY", "").strip(),
             web_allowed_hosts=_str("ORCH_WEB_ALLOWED_HOSTS", "").strip(),
             vision_images=_str("ORCH_VISION_IMAGES", "0").strip() not in {"0", "false", "no", ""},
+            plan_skill_wait_s=_int("ORCH_PLAN_SKILL_WAIT_S", 0, minimum=0),
             vision_max_images=_int("ORCH_VISION_MAX_IMAGES", 2, minimum=0),
             console=_str("ORCH_CONSOLE", "0").strip() not in {"0", "false", "no", ""},
             console_socket=_str("ORCH_CONSOLE_SOCKET", "").strip(),

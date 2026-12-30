@@ -753,21 +753,45 @@ class Lead:
             "score": self._skill_score,
             "reason": why,
         }
+        fresh = False
         if not skill:
-            return plan
-        self.reused_skill = skill
-        self.catalog.append(
-            session_id=self.config.run_id,
-            actor="orchestrator",
-            kind="skill_reused",
-            data={
-                "name": skill["name"],
-                "version": skill["version"],
-                "path": skill["path"],
-                "digest": skill["digest"],
-            },
-        )
-        self.log.emit("session", f"reusing skill {skill['name']} v{skill['version']}")
+            # A plan may ask for a proposal of its own (#195): the units of this very run can be
+            # handed a skill written for it, and the plan waits only as long as the deployment
+            # allows. Zero, the default, means it does not wait: the plan is never blocked.
+            skill, why = self._proposal_at_plan_time(plan, kind, why)
+            if not skill:
+                self.skill_search = {**(self.skill_search or {}), "reason": why}
+                return plan
+            fresh = True
+        if fresh:
+            # Written for this run while it was planning: nothing was reused, and the log says
+            # so rather than calling a brand-new skill a reuse.
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="orchestrator",
+                kind="skill_proposed",
+                data={
+                    "name": skill["name"],
+                    "version": skill["version"],
+                    "path": skill["path"],
+                    "digest": skill["digest"],
+                },
+            )
+            self.log.emit("session", f"using skill {skill['name']} v{skill['version']}, proposed for this run")
+        else:
+            self.reused_skill = skill
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="orchestrator",
+                kind="skill_reused",
+                data={
+                    "name": skill["name"],
+                    "version": skill["version"],
+                    "path": skill["path"],
+                    "digest": skill["digest"],
+                },
+            )
+            self.log.emit("session", f"reusing skill {skill['name']} v{skill['version']}")
         procedure = "" if kind == "audit" else self._skill_procedure(skill.get("path", ""))
         carried = {"skill_path": skill["path"]}
         if procedure:
@@ -776,6 +800,66 @@ class Lead:
             replace(contract, payload={**contract.payload, **carried}) if contract.kind == kind else contract
             for contract in plan
         ]
+
+    def _proposal_at_plan_time(
+        self, plan: list[TaskContract], kind: str, why: str
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Ask for a skill for this very run, and wait no longer than the deployment allows.
+
+        The proposal is a container job, like the one at the end of a run (#195): it carries
+        what the plan knows - the task, the kinds, what each unit is for - because nothing has
+        been produced yet. If it lands inside the budget the units of this run carry it; if it
+        does not, they start without it and the run says so. A plan is never blocked on it.
+        """
+        budget = int(getattr(self.config, "plan_skill_wait_s", 0) or 0)
+        if budget <= 0:
+            return None, why
+        from .. import skill_job
+
+        evidence = {
+            "run_id": self.config.run_id,
+            "task": self.task,
+            "task_kind": kind,
+            "units": [],
+            "deliverables": {},
+            "kinds": sorted({contract.kind for contract in plan}),
+            "plan": [
+                {"id": contract.id, "kind": contract.kind, "objective": contract.objective}
+                for contract in plan
+            ],
+        }
+        try:
+            request_id = skill_job.enqueue(self.config, evidence)
+        except skill_job.SkillJobError as exc:
+            return None, f"the proposal could not be queued: {exc}"
+        self.skill_job = {"status": "queued", "request": request_id, "reason": "", "at": "plan"}
+        self.registry.log("skill_queued", None, {"request": request_id, "at": "plan"})
+        self.log.emit("skill", f"skill proposal queued at planning ({request_id})")
+        deadline = time.monotonic() + budget
+        while time.monotonic() < deadline:
+            state = skill_job.state(self.config.run_dir)
+            if state["status"] in {"done", "failed"}:
+                self.skill_job = {**state, "request": request_id, "at": "plan"}
+                if state["status"] == "done" and state.get("skill"):
+                    row = self._catalog_skill(str(state["skill"]))
+                    if row is not None:
+                        self.skill_search = {
+                            **(self.skill_search or {}),
+                            "plan_proposal": "ready",
+                            "reason": "",
+                        }
+                        return row, ""
+                return None, f"the proposal made no reusable skill ({state.get('reason', '')})"
+            time.sleep(0.25)
+        self.skill_search = {**(self.skill_search or {}), "plan_proposal": f"not ready after {budget}s"}
+        return None, f"no skill matched, and the proposal was not ready after {budget}s"
+
+    def _catalog_skill(self, name: str) -> dict[str, Any] | None:
+        """The newest validated version of a skill by name, as reuse expects it."""
+        rows = [row for row in self.catalog.skills() if row.get("name") == name and row.get("gate") == "passed"]
+        if not rows:
+            return None
+        return max(rows, key=lambda row: int(row.get("version", 0)))
 
     @staticmethod
     def _task_kind(plan: list[TaskContract]) -> str:
@@ -2493,15 +2577,21 @@ class Lead:
             # the skill and `skill.status.json` next to the run.
             from ..skill_job import SkillJobError, enqueue
 
-            try:
-                request_id = enqueue(self.config, evidence)
-                self.skill_job = {"status": "queued", "request": request_id, "reason": ""}
-                self.registry.log("skill_queued", None, {"request": request_id})
-                self.log.emit("skill", f"skill proposal queued ({request_id})")
-            except SkillJobError as exc:
-                self.skill_job = {"status": "not queued", "request": "", "reason": str(exc)}
-                self.registry.log("skill_rejected", None, {"reason": f"proposal not queued: {exc}"})
-                self.log.emit("warn", f"skill proposal not queued: {exc}")
+            if (self.skill_job or {}).get("at") == "plan":
+                # This run already asked for a proposal while planning (#195), with the same
+                # budget: asking again would overwrite the job file and lose the one the units
+                # were told about. The plan-time job carries this run's proposal.
+                self.log.emit("skill", "the proposal was already asked while planning; not asked again")
+            else:
+                try:
+                    request_id = enqueue(self.config, evidence)
+                    self.skill_job = {"status": "queued", "request": request_id, "reason": ""}
+                    self.registry.log("skill_queued", None, {"request": request_id})
+                    self.log.emit("skill", f"skill proposal queued ({request_id})")
+                except SkillJobError as exc:
+                    self.skill_job = {"status": "not queued", "request": "", "reason": str(exc)}
+                    self.registry.log("skill_rejected", None, {"reason": f"proposal not queued: {exc}"})
+                    self.log.emit("warn", f"skill proposal not queued: {exc}")
 
         metrics = {
             **metrics,

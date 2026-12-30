@@ -276,7 +276,10 @@ Re-consumption is real, not decorative: a session looks for a skill whose gate
 passed, records `skill_reused`, passes its path into every audit contract, and the
 worker loads that skill's `scripts/scan.py` instead of the built-in engine. A run
 that produces the same skill text again records `skill_confirmed` instead of minting
-a duplicate version. Agents are registered by role with a prompt digest, so a changed
+a duplicate version. When nothing matches, a plan can ask for a skill of its own
+(`ORCH_PLAN_SKILL_WAIT_S`): the proposal runs in its own container, and the units
+carry it if it is ready inside that budget. The plan never waits forever, and the
+report says whether they carried it or started without it. Agents are registered by role with a prompt digest, so a changed
 prompt is a new version rather than an invisible edit.
 
 On immutability, precisely: `UPDATE` and `DELETE` on the log are refused by SQLite
