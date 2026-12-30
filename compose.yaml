@@ -131,13 +131,13 @@ services:
   orchestra:
     <<: *orchestra
     profiles: ["demo"]
-    # The supervisor is what a person starts: it creates the run, starts the lead
-    # container through the trigger, waits for it and exits with the run's code (#166).
-    # So it mounts the run it creates and the queue it writes a request into, and nothing
-    # else - the workspace root would be every file in the checkout, and it needs none of
-    # them. The lead container gets its own list, in src/orchestra/roles.py.
+    # The supervisor is what a person starts: it creates the run, creates and hands over
+    # the directories the lead will mount, starts the lead through the trigger, waits for
+    # it and exits with the run's code (#166). The workspace is mounted for that ownership
+    # step, not for work: it plans nothing and runs no agent code. The lead and the units
+    # get their own lists, in src/orchestra/roles.py.
     volumes:
-      - ./workspace/runs:/workspace/runs
+      - ./workspace:/workspace
       - queue:/queue
     # Long-term memory lives in Neo4j, so this container is no longer on no network at
     # all: it joins `memory`, an internal network whose only other member is the
@@ -242,9 +242,10 @@ services:
     <<: *orchestra
     profiles: ["llm"]
     # The same supervisor as the demo profile, with the real model behind it: it creates the
-    # run, starts the lead container and exits with the run's code. Same two mounts.
+    # run, hands the lead its directories, starts it and exits with the run's code. Same two
+    # mounts, for the same reason.
     volumes:
-      - ./workspace/runs:/workspace/runs
+      - ./workspace:/workspace
       - queue:/queue
     # No extra_hosts here: host.docker.internal must resolve to the relay on the
     # internal network, not to a host address this container has no route to.

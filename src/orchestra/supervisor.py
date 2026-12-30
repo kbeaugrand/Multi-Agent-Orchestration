@@ -202,6 +202,23 @@ def supervise(config: Config, task: str) -> int:
         )
         return EXIT_REFUSED
     write_control(config, task)
+    # Every directory the lead will mount, created and handed to the uid that writes it. A
+    # bind source the daemon creates instead is a root-owned empty directory, and the lead
+    # would fail on its first write with a permission error nobody expects.
+    try:
+        roles.prepare(
+            "lead",
+            workspace=config.workspace,
+            run_id=config.run_id,
+            uid=config.agent_uid if os.geteuid() == 0 else None,
+            gid=config.agent_gid if os.geteuid() == 0 else None,
+        )
+    except OSError as exc:
+        print(
+            f"run: the lead's directories cannot be prepared under {config.workspace}: {exc}",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
     # The lead writes the run directory as its own uid, so the directory and everything the
     # supervisor created for it are handed over before it starts.
     if os.geteuid() == 0:

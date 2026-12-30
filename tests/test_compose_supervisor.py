@@ -46,12 +46,15 @@ class SupervisorServiceTest(unittest.TestCase):
     def setUp(self) -> None:
         self.text = Path("compose.yaml").read_text(encoding="utf-8")
 
-    def test_the_supervisor_mounts_the_run_it_creates_and_the_queue(self) -> None:
+    def test_the_supervisor_mounts_the_workspace_it_hands_over_and_the_queue(self) -> None:
+        # The workspace is there for ownership, not for work: the lead's directories are
+        # created and chowned by the supervisor, because a bind source Docker creates is a
+        # root-owned empty directory the lead cannot write.
         for name in ("orchestra", "orchestra-llm"):
             with self.subTest(service=name):
                 self.assertEqual(
                     volumes(block(self.text, name)),
-                    ["./workspace/runs:/workspace/runs", "queue:/queue"],
+                    ["./workspace:/workspace", "queue:/queue"],
                 )
 
     def test_the_operator_container_keeps_the_workspace_it_needs(self) -> None:

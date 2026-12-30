@@ -464,12 +464,15 @@ A run is three kinds of container, and each one gets only the files it needs:
 
 | Container | Started by | Mounts | Gone when |
 | --- | --- | --- | --- |
-| supervisor (`orchestra`) | you | the run directory it creates, the queue | the run ends |
+| supervisor (`orchestra`) | you | the workspace (to create and hand over the lead's directories), the queue | the run ends |
 | lead | the supervisor, through the trigger | its own run directory, chat history, skills, memory, `catalog.sqlite`, the queue, the read-only inputs | the run ends |
 | one per unit | the trigger, at the lead's request | its own unit directory | the unit ends |
 
 The list is in `src/orchestra/roles.py` and nowhere else; the launcher builds the container
-from it, and `python -m orchestra roles` prints it. `runs/<run-id>/supervisor.json` records
+from it, and `python -m orchestra roles` prints it. The supervisor is the one role that sees
+the whole workspace, and for ownership rather than work: it creates the directories the lead
+will mount and hands them to the uid that writes them, because a bind source Docker creates
+instead is a root-owned empty directory the lead cannot use. `runs/<run-id>/supervisor.json` records
 the containers a run actually used, and the report has the same table at the bottom.
 
 Commands that are not runs - `catalog`, `skills`, `vault`, `schedule`, `export`, `report`,

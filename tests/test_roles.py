@@ -18,12 +18,14 @@ class RoleTableTest(unittest.TestCase):
     def test_a_role_is_named_for_every_container_a_run_uses(self) -> None:
         self.assertEqual(sorted(roles.ROLES), ["lead", "supervisor", "unit"])
 
-    def test_no_role_mounts_the_workspace_root(self) -> None:
+    def test_no_agent_role_mounts_the_workspace_root(self) -> None:
         # The workspace root is what made "which files does this one need" unanswerable.
-        for name in roles.ROLES:
+        # The supervisor is the exception, and it is the only one: it creates and hands over
+        # the directories the lead mounts, which is a write to the workspace and no work in it.
+        for name in ("lead", "unit"):
             for mount in roles.mounts(name, run_id="run-0000000001", unit_id="unit-0001"):
                 self.assertNotEqual(mount.target, "/workspace", name)
-                if not (mount.queue or mount.inputs):  # neither has a path of its own
+                if not (mount.queue or mount.inputs):
                     self.assertNotIn(mount.source, {"", "."}, name)
 
     def test_the_lead_gets_its_run_and_nothing_of_the_rest_of_the_checkout(self) -> None:
@@ -38,11 +40,11 @@ class RoleTableTest(unittest.TestCase):
         self.assertNotIn("/workspace", targets)
         self.assertNotIn("/workspace/runs", targets)
 
-    def test_the_supervisor_mounts_the_run_it_creates_and_the_queue(self) -> None:
+    def test_the_supervisor_mounts_the_workspace_and_the_queue(self) -> None:
         prepared = roles.mounts("supervisor", run_id="run-0000000001")
         self.assertEqual(
-            [(mount.source, mount.target, mount.mode) for mount in prepared],
-            [("runs/run-0000000001", "/workspace/runs/run-0000000001", "rw"), ("", "/queue", "rw")],
+            [(mount.target, mount.mode) for mount in prepared],
+            [("/workspace", "rw"), ("/queue", "rw")],
         )
 
     def test_a_unit_mounts_exactly_its_own_directory(self) -> None:

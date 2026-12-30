@@ -256,11 +256,12 @@ How it is arranged:
   every field against the schema, builds the container itself, and writes the answer.
   A request is data that must match a schema, never a command.
 - **`orchestra`, the supervisor** - what a person starts. It creates the run, writes the
-  control file the lead reads, asks the trigger for the lead container, waits, records
-  the exit code and exits with it. It mounts the run directory it creates and the queue
-  volume, and nothing else: not the workspace root, not the inputs, not the store. It
-  cannot reach the trigger over any network because there is no network between them:
-  the only channel is the queue directory.
+  control file the lead reads, creates and hands over the directories the lead will mount,
+  asks the trigger for the lead container, waits, records the exit code and exits with it.
+  It mounts the workspace and the queue volume, and the workspace is there for ownership
+  rather than work: it plans nothing and runs no agent code. It cannot reach the trigger
+  over any network because there is no network between them: the only channel is the queue
+  directory.
 - **The lead container** - the orchestrator itself, started by the supervisor through the
   trigger, gone when the run ends. It mounts its own run directory, the chat history,
   the skills, the memory directory, the MCP manifests, `catalog.sqlite`, the queue and

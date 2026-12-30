@@ -76,10 +76,12 @@ class Role:
 SUPERVISOR = Role(
     name="supervisor",
     mounts=(
-        # The run it creates: the control file the lead reads, and the report it hands back.
-        # Not the workspace: the supervisor starts a lead and records an exit code, and
-        # nothing else in the checkout is any of its business.
-        Mount("runs/{run}", "/workspace/runs/{run}", "rw"),
+        # The workspace, and the reason is ownership rather than work: the lead's mounts are
+        # directories the supervisor creates and hands to the agent uid, because a bind
+        # source Docker creates instead is a root-owned empty directory the lead cannot
+        # write. It plans nothing, runs no agent code and has no network; the lead and the
+        # units are the roles that get only their own files.
+        Mount("", "/workspace", "rw"),
         # It asks for the lead the way the lead asks for a unit: one request file.
         Mount("", "/queue", "rw", queue=True),
     ),
@@ -232,7 +234,7 @@ def prepare(
     """
     prepared = mounts(role, run_id=run_id, unit_id=unit_id, unit_path=unit_path)
     for mount in prepared:
-        if mount.queue or mount.inputs:
+        if mount.queue or mount.inputs or not mount.source:
             continue
         path = workspace / mount.source
         if mount.file:
@@ -253,7 +255,7 @@ def require_sources(prepared: tuple[Mount, ...], workspace: Path) -> None:
     root-owned empty directory the container cannot use.
     """
     for mount in prepared:
-        if mount.queue or mount.inputs:
+        if mount.queue or mount.inputs or not mount.source:
             continue
         path = workspace / mount.source
         if not path.exists():
