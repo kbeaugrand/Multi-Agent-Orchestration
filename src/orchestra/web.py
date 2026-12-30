@@ -489,8 +489,38 @@ class Console:
             "<h2>Live</h2>"
             f"<p>{pill('live', 'live')} {len(sessions)} session(s) running. This page refreshes every 2 s.</p>"
             f"<ul>{links}</ul>"
+            + self._inflight_html(self._inflight())
         )
         return Page("Live", body, "live", 2)
+
+    def _inflight(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        """The model calls that are running right now (#157)."""
+        catalog = self._catalog()
+        try:
+            return catalog.inflight(session_id)
+        finally:
+            catalog.close()
+
+    def _inflight_html(self, rows: list[dict[str, Any]]) -> str:
+        """What is being asked, to whom, and for how long: the answer to "is it stuck?"."""
+        if not rows:
+            return ""
+        body = "".join(
+            f"""<tr><td class="mono">{esc(row["actor"])}</td>
+<td>{pill(esc(row["kind"]))}</td>
+<td class="mono">{esc(row["model"] or "-")}</td>
+<td class="mono">{esc(row["running_s"])} s</td>
+<td><details data-key="inflight-{row["id"]}"><summary>prompt</summary>
+<pre>{esc((row["prompt"] or "")[:8000])}</pre></details></td></tr>"""
+            for row in rows
+        )
+        return (
+            "<h2>In flight</h2>"
+            '<p class="muted">A call that has not answered yet. The prompt is recorded before it is '
+            "sent, so a slow model and a hung one no longer look the same.</p>"
+            "<table><thead><tr><th>role</th><th>kind</th><th>model</th><th>running</th><th>prompt</th>"
+            f"</tr></thead><tbody>{body}</tbody></table>"
+        )
 
     def _memory_review(self, session_id: str) -> tuple[str, str]:
         """What the run's memory review did, read here so the console needs no agent code.
@@ -577,6 +607,7 @@ class Console:
             )
 
         report = self._report_excerpt(session_id)
+        inflight = self._inflight_html(self._inflight(session_id))
         review_status, review_reason = self._memory_review(session_id)
         reason = f' <span class="muted">{esc(review_reason)}</span>' if review_reason else ""
         live_note = (
@@ -603,6 +634,7 @@ class Console:
 <tr><th>produced skill</th><td class="mono">{esc(session["produced_skill"] or "-")}</td></tr>
 <tr><th>memory review</th><td>{status_pill(review_status)}{reason}</td></tr>
 </tbody></table>
+{inflight}
 <h2>Exchange graph</h2>
 <p class="muted">Nodes are the agents that spoke; an edge means one spoke after the other, the number is how
 many exchanges travelled that way. Built from the log, so a session that is still running grows as it goes.</p>

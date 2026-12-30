@@ -126,6 +126,11 @@ Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
 - **sessions, agents, skills** - projections rebuilt from the log: what ran, which
   agent prompt version (by digest) and model it used, which skill version it reused
   or produced.
+- **inflight** - the call that has not answered yet: the role, the kind, the model, the
+  prompt and when it started. It is written before the request is sent and removed when
+  the answer arrives, so the console can say what the system is doing right now instead of
+  showing a run that looks stuck. It is not part of the chain: an exchange row is written
+  once, complete, and the table that holds it refuses UPDATE on purpose.
 
 ```sh
 make catalog    # sessions, agents, skills, chain status and head hash
