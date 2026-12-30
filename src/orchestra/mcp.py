@@ -30,10 +30,6 @@ from typing import Any
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 ALLOWED_TRANSPORTS = {"stdio"}
-#: A server's network: nothing, or the proxy's. `web` resolves to the role table's own name
-#: for that network, so the deployment keeps naming it (#200).
-NETWORKS = ("none", "web")
-NETWORK_ROLE_NAME = {"web": "weblan"}
 
 
 class McpError(RuntimeError):
@@ -49,12 +45,6 @@ class Manifest:
     command: str
     args: list[str] = field(default_factory=list)
     secrets: list[str] = field(default_factory=list)
-    #: The image the server runs in. A browser server needs its own; everything else runs
-    #: in the agent image, which is what v1 assumed.
-    image: str = ""
-    #: `none` (v1's only answer) or `web`, which means the proxy's network: the server can
-    #: reach the proxy and nothing else, and the proxy decides per host (#200).
-    network: str = "none"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -65,8 +55,6 @@ class Manifest:
             "command": self.command,
             "args": list(self.args),
             "secrets": list(self.secrets),
-            "image": self.image,
-            "network": self.network,
         }
 
     def digest(self) -> str:
@@ -87,11 +75,6 @@ class Manifest:
         for name in self.secrets:
             if not name.isupper():
                 raise McpError(f"a secret reference is a NAME, not a value: {name!r}")
-        if self.network not in NETWORKS:
-            raise McpError(
-                f"network {self.network!r} is not one a server may ask for: "
-                f"one of {', '.join(NETWORKS)}"
-            )
 
 
 def load_manifest(path: Path) -> Manifest:
@@ -108,8 +91,6 @@ def load_manifest(path: Path) -> Manifest:
             command=str(payload["command"]),
             args=[str(a) for a in payload.get("args", [])],
             secrets=[str(s) for s in payload.get("secrets", [])],
-            image=str(payload.get("image", "")),
-            network=str(payload.get("network", "none")),
         )
     except (KeyError, TypeError) as exc:
         raise McpError(f"incomplete manifest {path}: {exc}") from exc
@@ -316,7 +297,6 @@ def session(
     arguments: Mapping[str, Any] | None = None,
     timeout_s: int = 60,
     image: str = "orchestra-demo:local",
-    env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Hold a stdio session with a server in a sibling container.
 
@@ -339,8 +319,6 @@ def session(
         command=str(record["command"]),
         args=[str(a) for a in record.get("args", [])],
         secrets=[str(a) for a in record.get("secrets", [])],
-        image=str(record.get("image", "")),
-        network=str(record.get("network", "none")),
     )
     manifest.validate()
     if manifest.secrets:
@@ -351,11 +329,10 @@ def session(
         queue_dir,
         ContainerRequest(
             unit_id=unit_id,
+            image=image,
             argv=[manifest.command, *manifest.args],
             timeout_s=timeout_s,
-            network=NETWORK_ROLE_NAME.get(manifest.network, "none"),
-            image=manifest.image or image,
-            env=dict(env or {}),
+            network="none",
             unit_path=f"runs/{unit_id}/exec/{name}",
             stdin="".join(json.dumps(message) + "\n" for message in messages),
         ),
@@ -401,7 +378,6 @@ def spawn(
     agent: str = "",
     timeout_s: int = 60,
     image: str = "orchestra-demo:local",
-    env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run an installed server in a sibling container, through the same queue.
 
@@ -425,8 +401,6 @@ def spawn(
         command=str(record["command"]),
         args=[str(a) for a in record.get("args", [])],
         secrets=[str(a) for a in record.get("secrets", [])],
-        image=str(record.get("image", "")),
-        network=str(record.get("network", "none")),
     )
     manifest.validate()
     if manifest.secrets:
@@ -436,11 +410,10 @@ def spawn(
         queue_dir,
         ContainerRequest(
             unit_id=unit_id,
+            image=image,
             argv=[manifest.command, *manifest.args],
             timeout_s=timeout_s,
-            network=NETWORK_ROLE_NAME.get(manifest.network, "none"),
-            image=manifest.image or image,
-            env=dict(env or {}),
+            network="none",
             unit_path=f"runs/{unit_id}/exec/{name}",
         ),
     )

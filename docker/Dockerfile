@@ -128,25 +128,6 @@ FROM base AS pages
 ENTRYPOINT ["python", "-m", "http.server"]
 CMD ["8080", "--directory", "/pages"]
 
-# The Playwright MCP server (#200): a headless Chromium a worker can drive through MCP,
-# so the lead can ask for a browser action in a contract and a unit can carry it out.
-#
-# It is the second container that needs the web - the browser sidecar is the first - and it
-# reaches it the same way: the proxy's network, the proxy's allowlist, never the network
-# that has a route out. The server is installed here, at build time: a container that ran
-# `npx` on first use would need the internet to fetch the package before it could reach the
-# internet, which is a chicken and an egg and a supply-chain surprise.
-FROM mcr.microsoft.com/playwright:v1.49.0-noble AS mcp-playwright
-
-RUN npm install -g @playwright/mcp@latest && npm cache clean --force
-
-# The image's own user. A browser does not need root; `--no-sandbox` is what it needs
-# instead, and the manifest's argv carries it. No ENTRYPOINT on purpose: the launcher passes
-# the manifest's own command and arguments.
-USER pwuser
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-    NODE_OPTIONS=--no-deprecation
-
 # The agent runtime: the lead, the workers, the verifier, the memory review, the MCP
 # client, the vault and the store clients. This is the image the trigger starts a lead,
 # a unit and a curator from, so it is the last stage: a plain `docker build` gets it.
