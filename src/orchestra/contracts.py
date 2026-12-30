@@ -333,15 +333,48 @@ def parse_plan_or_reply(
         raise ContractError(f"plan is not valid JSON: {exc}") from exc
     if isinstance(data, dict) and "reply" in data:
         reply = data["reply"]
-        if set(data) - {"reply", "remember"} or not isinstance(reply, str) or not reply.strip():
+        if set(data) - {"reply", "remember", "profile"} or not isinstance(reply, str) or not reply.strip():
             raise ContractError(
-                "a direct reply must contain only a nonempty 'reply' string and, optionally, 'remember'"
+                "a direct reply must contain only a nonempty 'reply' string and, optionally, "
+                "'remember' and 'profile'"
             )
         return reply.strip()
     units = data.get("units") if isinstance(data, dict) else data
     if not isinstance(units, list):
         raise ContractError("plan must be a JSON object with a 'units' array")
     return [TaskContract.from_dict(unit, installed_mcp=installed_mcp, run_id=run_id) for unit in units]
+
+
+PROFILE_LIMIT = 4000
+
+
+def parse_profile(raw: str) -> dict[str, str]:
+    """What the lead proposes for the profile files (#179).
+
+    ``"profile": {"identity": "...", "soul": "...", "user": "..."}`` - each one optional, each
+    one a replacement for that whole file, written by the runtime under its budget. A proposal
+    is checked here so a malformed one gets the same repair round as a malformed plan.
+    """
+    try:
+        data = extract_json(raw)
+    except JSONExtractionError as exc:
+        raise ContractError(f"plan is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict) or "profile" not in data:
+        return {}
+    proposed = data["profile"]
+    if not isinstance(proposed, dict) or not proposed:
+        raise ContractError("'profile' must be an object with at least one of identity, soul, user")
+    unknown = set(proposed) - {"identity", "soul", "user"}
+    if unknown:
+        raise ContractError(f"'profile' may only name identity, soul or user, not {sorted(unknown)}")
+    out: dict[str, str] = {}
+    for kind, text in proposed.items():
+        if not isinstance(text, str) or not text.strip():
+            raise ContractError(f"'profile.{kind}' must be a nonempty string")
+        if len(text.strip()) > PROFILE_LIMIT:
+            raise ContractError(f"'profile.{kind}' is longer than {PROFILE_LIMIT} characters")
+        out[kind] = text.strip()
+    return out
 
 
 def parse_remember(raw: str) -> list[dict[str, Any]]:

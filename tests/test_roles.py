@@ -40,6 +40,15 @@ class RoleTableTest(unittest.TestCase):
         self.assertNotIn("/workspace", targets)
         self.assertNotIn("/workspace/runs", targets)
 
+    def test_only_the_lead_can_write_what_the_person_owns(self) -> None:
+        # The agent keeps these current (#179), so the lead writes them. A unit that could
+        # rewrite them could rewrite how the agent speaks to the person it works for.
+        lead = {mount.target: mount.mode for mount in roles.mounts("lead", run_id="run-0000000001")}
+        self.assertEqual(lead["/workspace/profile"], "rw")
+        unit = roles.mounts("unit", run_id="run-0000000001", unit_id="unit-0001")
+        self.assertEqual([mount.target for mount in unit], ["/unit"])
+        self.assertFalse(any("profile" in mount.source or "profile" in mount.target for mount in unit))
+
     def test_the_supervisor_mounts_the_workspace_and_the_queue(self) -> None:
         prepared = roles.mounts("supervisor", run_id="run-0000000001")
         self.assertEqual(
@@ -96,7 +105,7 @@ class PrepareTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
             roles.prepare("lead", workspace=workspace, run_id="run-0000000001")
-            for relative in ("runs/run-0000000001", "chats", "skills", "memory", "mcp"):
+            for relative in ("runs/run-0000000001", "chats", "skills", "memory", "mcp", "profile"):
                 self.assertTrue((workspace / relative).is_dir(), relative)
             # A file mount is a file: Docker would otherwise create a directory there.
             self.assertTrue((workspace / "state").is_dir())

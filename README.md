@@ -115,6 +115,25 @@ compose.yaml          the hardened runtime (offline service + optional llm profi
 .env.example          model connection and run limits, no secret
 ```
 
+## The person's files: profile, soul, identity
+
+Three small Markdown files in `workspace/profile/`, sent with the lead's prompt on every run
+(#179):
+
+| file | what it holds | budget |
+| --- | --- | --- |
+| `USER.md` | stable facts and preferences about the person, one directive per line, each starting `Always`, `Never` or `Prefer` | 4,000 characters |
+| `SOUL.md` | how the agent sounds and what it will not do in a conversation | 2,000 characters |
+| `IDENTITY.md` | the name the person gave it, and one line of self-description | 400 characters |
+
+The lead keeps them current itself: a direct reply may carry `"profile": {"identity": ...,
+"soul": ..., "user": ...}`, the runtime writes each file under its budget and records the
+change in the registry and the catalogue with its digest. A file over its budget is **refused
+with the reason**, never truncated, and the refusal is appended to the reply so a person is not
+told their preference was taken when it was not. The first run of a workspace with no profile
+gets a one-time ritual: the lead asks what to call it and how to sound, and writes what it was
+told. Only the lead mounts this directory; a unit sees nothing of it.
+
 ## Registry, sessions and the console
 
 Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
@@ -127,7 +146,8 @@ Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
   agent prompt version (by digest) and model it used, which skill version it reused
   or produced.
 - **inflight** - the call that has not answered yet: the role, the kind, the model, the
-  prompt and when it started. It is written before the request is sent and removed when
+  prompt and when it started. The lead writes it in the catalog; a unit cannot (it mounts only
+  its own directory), so it writes one `call.json` there and the console reads both. It is written before the request is sent and removed when
   the answer arrives, so the console can say what the system is doing right now instead of
   showing a run that looks stuck. It is not part of the chain: an exchange row is written
   once, complete, and the table that holds it refuses UPDATE on purpose.

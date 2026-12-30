@@ -103,6 +103,11 @@ LEAD = Role(
         Mount("memory", "/workspace/memory", "rw"),
         # MCP manifests: the lead installs one when a task asks for a tool.
         Mount("mcp", "/workspace/mcp", "rw"),
+        # The files the person owns: the agent keeps them current from its interactions
+        # (#179), so this is writable - and only for the lead, which is the only role that
+        # talks to a person. A unit that could rewrite them could rewrite how the agent
+        # speaks to the person it works for.
+        Mount("profile", "/workspace/profile", "rw"),
         # The catalog's directory: SQLite writes its journal next to the database, so the
         # directory has to be the mount, not the file. This is the agent and skill record,
         # and it is the only writable thing outside the run.

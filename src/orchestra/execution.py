@@ -118,6 +118,9 @@ def _env(exec_dir: Path) -> dict[str, str]:
         "LANG": "C.UTF-8",
         "HOME": str(exec_dir),
         "TMPDIR": str(exec_dir / ".tmp"),
+        # The unit records the call it is waiting on here (#177). The console reads the
+        # workspace, and this directory is inside it.
+        "ORCH_UNIT_DIR": str(exec_dir),
     }
 
 
@@ -282,6 +285,11 @@ def _through_queue(
     # The unit's credential, minted here and handed over: the container joins the store
     # network only when there is a store to reach, and reaches nothing else.
     store_env, store_secret = store_access(run, unit_id, [])
+    # The unit directory is the mount at /unit, so that is where its call file goes (#177).
+    # The network decision is the credential's, not the environment's: a unit with no store
+    # still gets this one variable and must still reach nothing.
+    network = "store" if store_env else "none"
+    store_env = {**store_env, "ORCH_UNIT_DIR": "/unit"}
     queue_dir = Path(config.queue_dir)
     request_id = submit(
         queue_dir,
@@ -291,7 +299,7 @@ def _through_queue(
             argv=["python", "-I", "-S", "main.py"],
             unit_path=rel_dir,
             timeout_s=config.exec_timeout_s,
-            network="store" if store_env else "none",
+            network=network,
             env=store_env,
             secret_env=store_secret,
         ),
@@ -338,6 +346,10 @@ def _through_launcher(
     from .launcher import ContainerRequest, call
 
     store_env, store_secret = store_access(run, unit_id, [])
+    # Same reasons as the queue path: the mount at /unit (#177), and the network decision
+    # stays the credential's.
+    network = "store" if store_env else "none"
+    store_env = {**store_env, "ORCH_UNIT_DIR": "/unit"}
     response = call(
         Path(config.launcher_socket),
         ContainerRequest(
@@ -346,7 +358,7 @@ def _through_launcher(
             argv=["python", "-I", "-S", "main.py"],
             unit_path=rel_dir,
             timeout_s=config.exec_timeout_s,
-            network="store" if store_env else "none",
+            network=network,
             env=store_env,
             secret_env=store_secret,
         ),
