@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -29,6 +30,11 @@ from .launcher import ContainerRequest, LaunchOutcome, LaunchRefused, execute
 
 POLL_INTERVAL_S = 0.1
 DEFAULT_TIMEOUT_S = 900.0
+#: How many requests the trigger runs at once. One is not enough now that the lead is a
+#: container: the lead's own request occupies the trigger for the whole run, and the units
+#: the lead asks for arrive while it is still running. Handled one at a time, the lead waits
+#: for a trigger that is waiting for the lead - a deadlock that looks like a slow demo.
+TRIGGER_WORKERS = 8
 
 
 class QueueError(RuntimeError):
@@ -85,14 +91,26 @@ def await_result(queue_dir: Path, request_id: str, timeout: float = DEFAULT_TIME
     raise QueueError(f"no answer from the trigger after {timeout}s for request {request_id}")
 
 
+def claim(requests: Path) -> Path | None:
+    """Take the oldest request, atomically, so two workers never run the same one."""
+    for path in sorted(requests.glob("*.json")):
+        claimed = path.with_suffix(".json.claimed")
+        try:
+            path.rename(claimed)
+        except OSError:  # another worker claimed it first
+            continue
+        return claimed
+    return None
+
+
 def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = None) -> str | None:
     """Process the oldest request. Returns the request id, or None when idle."""
     requests, results = _dirs(queue_dir)
-    pending = sorted(path for path in requests.glob("*.json"))
-    if not pending:
+    claimed = claim(requests)
+    if claimed is None:
         return None
-    path = pending[0]
-    request_id = path.stem
+    path = claimed
+    request_id = claimed.name[: -len(".json.claimed")]
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         request = ContainerRequest(
@@ -132,8 +150,35 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
     return request_id
 
 
-def serve(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = None) -> None:
-    """The trigger loop. The only process that holds the Docker socket."""
-    while True:
-        if handle_one(queue_dir, workspace=workspace, store=store, runner=runner) is None:
-            time.sleep(POLL_INTERVAL_S)
+def serve(
+    queue_dir: Path,
+    *,
+    workspace: Path,
+    store: Path,
+    runner: Any = None,
+    workers: int = TRIGGER_WORKERS,
+) -> None:
+    """The trigger loop. The only process that holds the Docker socket.
+
+    Several requests run at once, and the pool is bounded: a trigger that ran one request
+    at a time would be held by the lead's own container for the whole run, and the units
+    that lead asks for would never start.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run_one() -> str | None:
+        try:
+            return handle_one(queue_dir, workspace=workspace, store=store, runner=runner)
+        except Exception as exc:  # noqa: BLE001 - one request must not stop the trigger
+            print(f"trigger: a request failed: {exc}", file=sys.stderr, flush=True)
+            return ""
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        running: set[Any] = set()
+        while True:
+            finished = {future for future in running if future.done()}
+            running -= finished
+            if any(future.result() is None for future in finished):
+                time.sleep(POLL_INTERVAL_S)  # nothing to do right now
+            while len(running) < workers:
+                running.add(pool.submit(run_one))
