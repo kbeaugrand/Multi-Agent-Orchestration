@@ -281,6 +281,12 @@ jobs:
           docker run --rm --entrypoint sh orchestra-mcp-playwright:local -c '
             echo "pkg=$(ls "$(npm root -g)/@playwright/mcp" 2>&1 | tr "\n" ",")"
           ' 2>&1 | while IFS= read -r line; do echo "::error::$line"; done
+          # The same invocation the launcher builds: uid, workdir, HOME, entrypoint.
+          probe=$(docker run --rm --user 10001:10001 --workdir /unit --entrypoint sh \
+            -e HOME=/tmp orchestra-mcp-playwright:local \
+            -c 'echo "sh=ok pwd=$(pwd)"; node "$(npm root -g)/@playwright/mcp/cli.js" --version 2>&1 | head -5' 2>&1) || true
+          echo "$probe"
+          echo "$probe" | while IFS= read -r line; do echo "::error::probe: $line"; done
           docker compose --profile web up -d trigger
           printf 'y\n' | docker compose --profile web run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
