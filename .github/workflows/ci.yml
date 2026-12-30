@@ -626,6 +626,18 @@ jobs:
             echo "subpath mount, as declared"
           '
 
+      - name: what the volume looks like after a run
+        if: always()
+        # #186: the supervisor creates the run directory and hands it to the agent uid, the
+        # trigger creates the scaffolding. When a lead cannot open its registry, this is the
+        # evidence: who owns the directory the lead mounts, and what mode it has.
+        run: |
+          docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c '
+            ls -ld /workspace /workspace/runs /workspace/state 2>&1
+            ls -ld /workspace/runs/* 2>&1 | head -5
+            ls -l /workspace/runs/*/registry.sqlite 2>&1 | head -5
+          ' || true
+
       - name: read the run out of the volume
         # #184: the workspace is a named volume now. A step that asserts on a run's files
         # copies them out first, exactly as `make docker-fetch` does for a person.
