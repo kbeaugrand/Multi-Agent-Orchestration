@@ -173,12 +173,15 @@ def _check(name: str, ok: bool, detail: str) -> bool:
 
 def _cmd_isolation(args: argparse.Namespace) -> int:
     """Prove, from inside the process, that the sandbox holds."""
-    config = Config.from_env()
     # What this proves is the filesystem boundary - path escapes, the symlink, the quota, the
-    # read-only root - so it asks for the local sandbox on purpose. A deployment with the shared
-    # store on would otherwise make this check depend on a store being reachable, and the store
-    # path has its own proof against a real store (#116).
-    local = {**os.environ, "ORCH_SHARED_STORE": "0"}
+    # read-only root, the uid separation - and every sandbox it builds, including the one the
+    # child process builds for itself, must be the local one. A deployment with the shared store
+    # on would otherwise make this check depend on a store being reachable, and the store's own
+    # boundary has its proof against a real store (#116).
+    os.environ["ORCH_SHARED_STORE"] = "0"
+    os.environ.pop("ORCH_BROKER_DIR", None)
+    config = Config.from_env()
+    local = dict(os.environ)
     sandbox = open_sandbox(
         config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024, env=local
     )
