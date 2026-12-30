@@ -21,6 +21,7 @@ import os
 import re
 import secrets as _secrets
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -145,6 +146,10 @@ class ContainerRequest:
     #: made the server see end-of-input while the call was still running, and it exited
     #: cleanly with no answer - which looked like a broken server.
     stdin_linger_s: float = 0.0
+    #: How many answer lines to wait for before closing the stream (#200). A session knows
+    #: how many requests it sent; a server that has answered them all is done, and waiting
+    #: for the linger would only make the container sit idle until its timeout.
+    stdin_expect_lines: int = 0
 
 
 def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None:
@@ -320,18 +325,19 @@ def _run_lingering(
     *,
     stdin_text: str,
     linger_s: float,
+    expect_lines: int,
     timeout_s: int,
     env: dict[str, str],
     popen: Any = None,
 ) -> subprocess.CompletedProcess:
-    """Run a container, write its input, and keep the stream open while it works (#200).
+    """Run a container, write its input, and keep the stream open until it has answered (#200).
 
     `subprocess.run(input=...)` writes everything and closes the stream in the same breath.
     A server that answers instantly never notices; a browser that launches Chromium reads
     end-of-input first, treats it as a shutdown, and exits 0 with the call unanswered.
 
-    The stream is closed when the container exits or when the linger elapses, whichever comes
-    first, and the rest of the exchange is the same as any other run: the container is bounded
+    So the stream closes on the condition the caller knows: when `expect_lines` answers have
+    arrived, or after `linger_s` when the caller did not say. The container is still bounded
     by `timeout_s`, and a container that overruns is killed and reported as a timeout.
     """
     spawn = popen or subprocess.Popen
@@ -343,21 +349,42 @@ def _run_lingering(
         text=True,
         env=env,
     )
+    chunks: list[str] = []
     try:
-        assert process.stdin is not None
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+
+        def _read() -> None:
+            assert process.stdout is not None
+            for line in process.stdout:
+                chunks.append(line)
+
+        reader = threading.Thread(target=_read, daemon=True)
+        reader.start()
         process.stdin.write(stdin_text)
         process.stdin.flush()
-        deadline = time.monotonic() + max(0.0, linger_s)
-        while time.monotonic() < deadline and process.poll() is None:
-            time.sleep(0.1)
+        started = time.monotonic()
+        while True:
+            if process.poll() is not None:
+                break
+            answered = sum(1 for line in chunks if line.strip())
+            if expect_lines and answered >= expect_lines:
+                break
+            if not expect_lines and time.monotonic() - started >= linger_s:
+                break
+            if time.monotonic() - started >= timeout_s:
+                raise subprocess.TimeoutExpired(args, timeout_s)
+            time.sleep(0.05)
         with contextlib.suppress(OSError, ValueError):
             process.stdin.close()
-        out, err = process.communicate(timeout=timeout_s)
-        return subprocess.CompletedProcess(args, process.returncode, out, err)
+        process.wait(timeout=max(1.0, float(timeout_s)))
+        reader.join(timeout=2.0)
+        err = process.stderr.read()
+        return subprocess.CompletedProcess(args, process.returncode, "".join(chunks), err)
     except subprocess.TimeoutExpired:
         process.kill()
-        out, err = process.communicate()
-        raise subprocess.TimeoutExpired(args, timeout_s, output=out, stderr=err) from None
+        with contextlib.suppress(Exception):
+            process.wait(timeout=10)
+        raise subprocess.TimeoutExpired(args, timeout_s, output="".join(chunks), stderr="") from None
 
 
 def execute(
@@ -447,11 +474,12 @@ def execute(
                 request, workspace=workspace, name=name, mounts=prepared,
                 network=networks[0], workspace_volume=volume,
             )
-            if request.stdin and request.stdin_linger_s > 0:
+            if request.stdin and (request.stdin_linger_s > 0 or request.stdin_expect_lines > 0):
                 completed = _run_lingering(
                     args,
                     stdin_text=request.stdin,
                     linger_s=request.stdin_linger_s,
+                    expect_lines=request.stdin_expect_lines,
                     timeout_s=request.timeout_s,
                     env=docker_env,
                     popen=popen,
@@ -556,6 +584,7 @@ def handle(line: str, *, workspace: Path, store: Path, runner: Any = subprocess.
             timeout_s=int(payload.get("timeout_s", 30)),
             network=str(payload.get("network", "none")),
             stdin_linger_s=float(payload.get("stdin_linger_s", 0.0)),
+            stdin_expect_lines=int(payload.get("stdin_expect_lines", 0)),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),
             env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
         )

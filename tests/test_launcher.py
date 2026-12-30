@@ -561,49 +561,59 @@ class LingeringStdinTest(unittest.TestCase):
     the session saw exit 0 with no answer for its call - which looks like a broken server.
     """
 
-    def _fake_popen(self, *, exit_after: float = 0.0) -> tuple[mock.Mock, list[float]]:
+    def _fake_popen(self, answers: list[str], *, exit_early: bool = False) -> mock.Mock:
+        import io
 
-        closed_at: list[float] = []
         process = mock.Mock()
         process.stdin = mock.Mock()
-        process.stdin.write = mock.Mock()
-        process.stdin.flush = mock.Mock()
-
-        def _close() -> None:
-            import time as _time
-
-            closed_at.append(_time.monotonic())
-
-        process.stdin.close = mock.Mock(side_effect=_close)
-        process.poll = mock.Mock(return_value=None)
+        process.stdout = io.StringIO("".join(line + "\n" for line in answers))
+        process.stderr = io.StringIO("")
         process.returncode = 0
-        process.communicate = mock.Mock(return_value=("answered", ""))
+        # The reader thread drains stdout, so `communicate` has nothing left: the poll answers
+        # what the caller waits for.
+        process.poll = mock.Mock(return_value=0 if exit_early else None)
+        process.wait = mock.Mock(return_value=0)
         spawn = mock.Mock(return_value=process)
-        return spawn, closed_at
+        return spawn
 
-    def test_the_stream_stays_open_for_the_linger(self) -> None:
+    def test_the_stream_closes_once_the_answers_arrive(self) -> None:
+        from orchestra.launcher import _run_lingering
+
+        spawn = self._fake_popen(['{"id": 1}', '{"id": 2}', '{"id": 3}'])
+        completed = _run_lingering(
+            ["docker", "run"], stdin_text="{}\n", linger_s=30, expect_lines=3,
+            timeout_s=5, env={}, popen=spawn,
+        )
+        self.assertEqual(completed.returncode, 0)
+        self.assertIn('{"id": 3}', completed.stdout)
+        # Closed on the third answer, not on the linger: the container is not left idling.
+        spawn.return_value.stdin.close.assert_called_once()
+        self.assertLess(spawn.return_value.wait.call_args[1]["timeout"], 6)
+
+    def test_a_linger_bounds_the_wait_when_the_caller_does_not_say(self) -> None:
         import time
 
         from orchestra.launcher import _run_lingering
 
-        spawn, closed_at = self._fake_popen()
+        spawn = self._fake_popen([])
         started = time.monotonic()
-        completed = _run_lingering(
-            ["docker", "run"], stdin_text="{}\n", linger_s=0.3, timeout_s=5, env={}, popen=spawn
+        _run_lingering(
+            ["docker", "run"], stdin_text="{}\n", linger_s=0.3, expect_lines=0,
+            timeout_s=5, env={}, popen=spawn,
         )
-        self.assertGreaterEqual(closed_at[0] - started, 0.25)
-        self.assertEqual(completed.stdout, "answered")
-        spawn.return_value.stdin.write.assert_called_once_with("{}\n")
+        self.assertGreaterEqual(time.monotonic() - started, 0.25)
 
     def test_a_request_without_a_linger_closes_at_once(self) -> None:
         request = ContainerRequest(unit_id="u1", image="img", argv=["sh"], stdin="{}\n")
         self.assertEqual(request.stdin_linger_s, 0.0)
+        self.assertEqual(request.stdin_expect_lines, 0)
 
-    def test_the_session_asks_for_a_linger(self) -> None:
-        """The MCP session is the caller that needs it; the field is not set by accident."""
+    def test_the_session_asks_for_both(self) -> None:
+        """The MCP session is the caller that needs it; the fields are not set by accident."""
         import inspect
 
         from orchestra import mcp
 
         source = inspect.getsource(mcp.session)
         self.assertIn("stdin_linger_s=", source)
+        self.assertIn("stdin_expect_lines=", source)
