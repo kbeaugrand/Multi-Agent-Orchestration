@@ -44,6 +44,7 @@ def build_provider(config: Config) -> Provider:
             allowed_hosts=config.allowed_hosts,
             reasoning_by_tag={
                 "plan": config.reasoning_lead,
+                "curate": config.reasoning_lead,
                 "verify": config.reasoning_verifier,
                 "skill": config.reasoning_skill,
                 "classify": config.reasoning_worker,

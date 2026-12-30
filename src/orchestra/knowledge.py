@@ -36,6 +36,7 @@ PREDICATES = {
     "contradicts",
     "supersedes",
     "part_of",
+    "has_member",
     "uses",
     "blocks",
     "explains",
@@ -341,14 +342,20 @@ class KnowledgeGraph:
         later run may link an entry an earlier one wrote. Linking twice is one edge.
         Both ends were checked when they were written, so the link adds no text.
         """
+        linked, _ = self.link_status(memory_id, entity, source)
+        return linked
+
+    def link_status(self, memory_id: str, entity: Entity, source: str) -> tuple[bool, bool]:
+        """Return (linked, created). Only the first writer's ID survives the merge."""
         self._ensure()
         rows = self.client.run(
             "MATCH (m:Memory {id: $memory}), (e:Entity {id: $entity})"
-            " MERGE (m)-[r:MENTIONS]->(e) ON CREATE SET r.source = $source, r.ts = $ts"
-            " RETURN m.id AS id",
-            {"memory": memory_id, "entity": entity.id, "source": source.strip(), "ts": _now()},
+            " MERGE (m)-[r:MENTIONS]->(e) ON CREATE SET r.source = $source, r.ts = $ts, r.id = $id"
+            " RETURN m.id AS id, r.id = $id AS created",
+            {"memory": memory_id, "entity": entity.id, "source": source.strip(), "ts": _now(),
+             "id": _id("mention", memory_id, entity.id, unique=True)},
         )
-        return bool(rows)
+        return bool(rows), bool(rows and rows[0].get("created"))
 
     def file_under(self, entity: Entity, theme: Theme, source: str, *, supersedes: str = "") -> Filing:
         """Put an entity in a theme, as a node so a re-filing can supersede it."""

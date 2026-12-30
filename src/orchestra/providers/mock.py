@@ -56,6 +56,9 @@ class MockProvider(Provider):
         metadata = metadata or {}
         if tag == "plan":
             text = self._plan(metadata)
+        elif tag == "curate":
+            # A deterministic provider has no semantic evidence beyond the graph.
+            text = '{"links": []}'
         elif tag == "classify":
             text = self._classify(metadata)
         elif tag == "work":

@@ -1,5 +1,6 @@
 """What the lead does with the entities and relations a unit proposes."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,8 +8,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from orchestra.agents.lead import Lead
+from orchestra.budget import Budget
+from orchestra.contracts import parse_links
 from orchestra.knowledge import Entity, Relation, check_entity, check_relation
 from orchestra.memory import LongTerm
+from orchestra.providers import Completion, ProviderError
 from orchestra.vault import Vault
 
 
@@ -46,8 +50,16 @@ class FakeGraph:
         return [r for r in self.relations_written if entity_id in ("", r.subject, r.object)]
 
     def link(self, memory_id, entity, source=""):
+        return self.link_status(memory_id, entity, source)[0]
+
+    def link_status(self, memory_id, entity, source):
+        if any(m == memory_id and e == entity.id for m, e, _ in self.links):
+            return True, False
         self.links.append((memory_id, entity.id, source))
-        return True
+        return True, True
+
+    def entities_of(self, memory_id):
+        return [e.name for e in self.entities() if any(m == memory_id and key == e.id for m, key, _ in self.links)]
 
     def write_entity(self, name, kind, scope, source):
         # The real graph refuses an unknown kind before it writes anything; the fake
@@ -73,6 +85,7 @@ def make_lead(graph):
     lead.log = QuietLog()
     lead.config = SimpleNamespace(memory=True, vault_file=None)
     lead._knowledge = lambda: graph  # type: ignore[method-assign]
+    lead._changed_entries = set()
     return lead
 
 
@@ -165,6 +178,10 @@ class LinkTests(unittest.TestCase):
         self.graph = FakeGraph()
         self.lead = make_lead(self.graph)
         self.lead.config.run_id = "chat-1"
+        self.lead.config.model_lead = "test"
+        self.lead.provider = mock.Mock()
+        self.lead.catalog = mock.Mock()
+        self.lead.budget = Budget(10000, 60, 1)
         self.lead._long_term = lambda: self.store  # type: ignore[method-assign]
 
     def tearDown(self):
@@ -176,6 +193,109 @@ class LinkTests(unittest.TestCase):
 
     def _rows(self, kind):
         return [payload for logged, payload in self.lead.registry.rows if logged == kind]
+
+    def test_review_connects_only_the_group_named_by_the_evidence(self):
+        def fact(text, edges):
+            links = parse_links({"relations": [
+                {"subject": s, "predicate": p, "object": o} for s, p, o in edges
+            ]})
+            return {"scope": "person", "text": text, **links}
+
+        self._remember(fact("Alex a deux enfants et trois freres.", [
+            ("Alex", "owns", "enfants d'Alex"), ("Alex", "owns", "freres d'Alex"),
+        ]))
+        self.lead.provider.complete.assert_not_called()
+        self.lead._changed_entries.clear()
+        self.lead.config.run_id = "chat-2"
+        names = fact("Les enfants d'Alex s'appellent Lou et Sam.", [
+            ("Lou", "related_to", "Alex"), ("Sam", "related_to", "Alex"),
+        ])
+
+        def review(**kwargs):
+            self.assertEqual(kwargs["tag"], "curate")
+            candidates = json.loads(kwargs["user"])["candidates"]
+            self.assertEqual({c["subject"] for c in candidates}, {"enfants d'Alex", "freres d'Alex"})
+            self.assertTrue(all(c["fact"] == names["text"] for c in candidates))
+            return Completion(json.dumps({"links": [
+                {"candidate": i, "predicate": "has_member", "reverse": False, "why": "Named in the fact."}
+                for i, c in enumerate(candidates) if c["subject"] == "enfants d'Alex"
+            ]}), "test", 12, 5)
+
+        self.lead.provider.complete.side_effect = review
+        self._remember(names)
+        self.lead.provider.complete.assert_not_called()
+        self.lead.review_links(self.lead._changed_entries)
+        self.assertEqual(self.lead.budget.usage.tokens, 17)
+        self.lead._changed_entries.clear()
+        self._remember(names)
+        self.assertFalse(self.lead._changed_entries)
+        entities = {e.id: e.name for e in self.graph.entities()}
+        self.assertCountEqual(
+            [(entities[r.subject], r.predicate, entities[r.object]) for r in self.graph.current_relations()],
+            [("Alex", "owns", "enfants d'Alex"), ("Alex", "owns", "freres d'Alex"),
+             ("Lou", "related_to", "Alex"), ("Sam", "related_to", "Alex"),
+             ("enfants d'Alex", "has_member", "Lou"), ("enfants d'Alex", "has_member", "Sam")],
+        )
+        self.assertEqual(len(self.store.current()), 2)
+        entry = next(e for e in self.store.current() if e.text == names["text"])
+        self.assertEqual({entities[e] for m, e, _ in self.graph.links if m == entry.id},
+                         {"Lou", "Sam", "Alex", "enfants d'Alex"})
+        self.assertEqual(len(self._rows("knowledge_reorganised")), 2)
+
+    def test_review_of_existing_facts_is_bounded_to_known_ends_and_can_reverse_a_link(self):
+        team = self.graph.write_entity("Platform", "concept", "repository", "lead:old")
+        app = self.graph.write_entity("App", "service", "repository", "lead:old")
+        self.graph.write_relation(team, "owns", "Platform maintains App.", app, "lead:old")
+        text = "The cache is part of Platform and serves App."
+        self.store.write("repository", text, source="lead:old")
+        self.lead.provider.complete.return_value = Completion(json.dumps({"links": [
+            {"candidate": 999, "predicate": "uses", "reverse": False, "why": "Not offered."},
+            {"candidate": 0, "predicate": "part_of", "reverse": True, "why": "Explicit membership."},
+        ]}), "test")
+        self._remember({"scope": "repository", "text": text, "about": [
+            {"name": "App", "kind": "service"}, {"name": "cache", "kind": "service"},
+        ]})
+        self.lead.review_links(self.lead._changed_entries)
+        self.assertEqual(len(self.store.current()), 1)
+        self.assertEqual(len(self.graph.entities()), 3)
+        cache = self.graph.entities()[-1]
+        link = self.graph.current_relations()[-1]
+        self.assertEqual((link.subject, link.predicate, link.object, link.statement),
+                         (cache.id, "part_of", team.id, text))
+        self.assertEqual([r["accepted"] for r in self._rows("knowledge_reorganised")], [False, True])
+
+    def test_failed_review_does_not_lose_the_worker_fact_or_guess_a_link(self):
+        group = self.graph.write_entity("Tools", "concept", "repository", "lead:old")
+        app = self.graph.write_entity("App", "service", "repository", "lead:old")
+        self.graph.write_relation(app, "uses", "App uses Tools.", group, "lead:old")
+        self.lead.provider.complete.side_effect = ProviderError("unavailable")
+        self.lead._memory_proposals("worker", [
+            {"scope": "repository", "text": "App calls API.", "about": ["App", "API"]},
+        ])
+        self.lead.provider.complete.assert_not_called()
+        self.lead.review_links(self.lead._changed_entries)
+        self.assertEqual(len(self.store.current()), 1)
+        self.assertEqual(len(self.graph.current_relations()), 1)
+        self.assertIn("unavailable", self._rows("knowledge_rejected")[0]["reason"])
+
+    def test_a_correction_while_the_model_is_busy_invalidates_the_candidate(self):
+        group = self.graph.write_entity("Tools", "concept", "repository", "lead:old")
+        app = self.graph.write_entity("App", "service", "repository", "lead:old")
+        self.graph.write_relation(app, "uses", "App uses Tools.", group, "lead:old")
+        self._remember({"scope": "repository", "text": "App uses Tools including API.",
+                        "about": [{"name": "App"}, {"name": "API"}]})
+        (original,) = self.store.current()
+
+        def correct(**kwargs):
+            self.store.write("repository", "API is unrelated.", "lead:next", supersedes=original.id)
+            return Completion(json.dumps({"links": [
+                {"candidate": 0, "predicate": "has_member", "reverse": False, "why": "Previously included."},
+            ]}), "test")
+
+        self.lead.provider.complete.side_effect = correct
+        self.lead.review_links(self.lead._changed_entries)
+        self.assertEqual(len(self.graph.current_relations()), 1)
+        self.assertEqual(self._rows("knowledge_reorganised")[0]["detail"], "superseded evidence")
 
     def test_two_entries_about_one_person_meet_at_one_entity(self):
         notices = self._remember(

@@ -3,6 +3,7 @@ workspace/runs/
 workspace/skills/
 workspace/console/
 workspace/catalog*
+workspace/.curation/
 !workspace/.gitkeep
 
 # Python

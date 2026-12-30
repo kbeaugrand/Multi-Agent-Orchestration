@@ -13,8 +13,10 @@ from unittest import mock
 from orchestra.agents.lead import Lead
 from orchestra.config import Config
 from orchestra.contracts import ContractError, TaskContract, parse_plan_or_reply, parse_remember
+from orchestra.curation import process
 from orchestra.memory import LongTerm
 from orchestra.registry import Registry
+from tests.test_lead_knowledge import FakeGraph
 
 
 class LeadMemoryTest(unittest.TestCase):
@@ -204,6 +206,44 @@ class RememberAcrossRunsTest(unittest.TestCase):
                 if lead._run_lock is not None:  # noqa: SLF001 - Windows keeps a held file open
                     lead._run_lock.release()  # noqa: SLF001
         return result, provider
+
+    def test_only_changes_queue_a_review_and_the_reply_does_not_wait_for_it(self) -> None:
+        graph = FakeGraph()
+        graph.themes = mock.Mock(return_value=[])
+        graph.recall = mock.Mock(return_value=[])
+        project = graph.write_entity("Atlas", "concept", "repository", "lead:old")
+        team = graph.write_entity("Team", "concept", "repository", "lead:old")
+        graph.write_relation(project, "related_to", "Team maintains Atlas.", team, "lead:old")
+        queue = Path(self.root) / "queue"
+        env = {"ORCH_CURATION_DIR": str(queue)}
+        reply = json.dumps({"reply": "Done.", "remember": [
+            {"scope": "repository", "text": f"{name} works on Atlas as a member of Team.",
+             "about": ["Atlas", name]} for name in ("A", "B")
+        ]})
+        with mock.patch.object(Lead, "_knowledge", return_value=graph):
+            result, provider = self._chat("chat-01", "Record the team", reply, **env)
+            self.assertEqual(result["reply"], "Done.")
+            self.assertEqual(len(provider.prompts), 1)
+            self.assertEqual(len(graph.current_relations()), 1)
+            (job,) = queue.glob("*.pending")
+            self.assertEqual(len(json.loads(job.read_text())["entries"]), 2)
+            self.assertNotIn("Atlas", job.read_text())
+            self._chat("chat-02", "Nothing to add", '{"reply":"OK"}', **env)
+            self._chat("chat-03", "Same facts", reply, **env)
+            self.assertEqual(list(queue.glob("*.pending")), [job])
+
+            reviewer = _Recorder(json.dumps({"links": [
+                {"candidate": i, "predicate": "has_member", "reverse": False, "why": "Named member."}
+                for i in range(2)
+            ]}))
+            with (
+                mock.patch.dict(os.environ, {"ORCH_WORKSPACE": self.root, "ORCH_INPUTS": self.root}, clear=True),
+                mock.patch("orchestra.agents.lead.build_provider", return_value=reviewer),
+            ):
+                process(Config.from_env(), job)
+            self.assertEqual(list(queue.iterdir()), [])
+            self.assertEqual(len(reviewer.prompts), 1)
+            self.assertEqual([r.source for r in graph.current_relations()[1:]], ["curator:chat-01"] * 2)
 
     def test_a_fact_kept_in_one_chat_is_recalled_in_the_next(self) -> None:
         kept = "The person using the assistant is Kevin BEAUGRAND."

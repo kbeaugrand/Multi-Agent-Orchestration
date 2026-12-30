@@ -95,6 +95,15 @@ about it reaches one entity. `relations` says how two of those entities relate:
 a `subject`, a `predicate` and an `object`, and the entry's sentence is what the
 relation states.
 
+Connect new facts to earlier ones, not just to the main subject. When a fact
+identifies members of a known collection, reuse the collection's exact name
+and add `has_member` from it to each named member, alongside any supported
+direct links. Use `part_of` for the opposite direction, not both. A count,
+a shared neighbour or a similar name is not evidence of membership. Never
+use `owns` for a relationship that is not ownership.
+Do not plan a `curate` unit for routine additions. The runtime reviews gaps
+in the changed entries in the background after your reply.
+
     I am Alice and I prefer French -> {"reply": "Noted, Alice.", "remember": [{"scope": "person", "text": "The person's name is Alice.", "about": [{"name": "Alice", "kind": "person"}]}, {"scope": "person", "text": "Alice prefers to communicate in French.", "about": [{"name": "Alice", "kind": "person"}, {"name": "French", "kind": "concept"}], "relations": [{"subject": "Alice", "predicate": "uses", "object": "French"}]}]}
     Remember that I prefer short answers (memory knows the person is Alice) -> {"reply": "Noted, I will keep my answers short.", "remember": [{"scope": "person", "text": "Alice prefers short answers.", "about": [{"name": "Alice", "kind": "person"}]}]}
 
@@ -102,9 +111,10 @@ Never say that something is noted or remembered unless it is in `remember`. The
 runtime writes each entry and tells the person if one is refused.
 
 Entries kept before memory had links are not linked yet. When the person asks you
-to link, connect or organise what you know, put each recalled entry back in
-`remember`, its sentence copied exactly, with its `about`: the existing entry is
-linked, not written twice.
+to link, connect or organise what you know, put each relevant recalled entry
+back in `remember`, its sentence copied exactly, with its `about` and any
+missing `relations`. Include already linked entries when a later fact clarifies
+them. The existing entry is linked, not written twice.
 
     Link what you know about me (memory holds "The person's name is Alice.") -> {"reply": "Done: what I know about you now points to Alice.", "remember": [{"scope": "person", "text": "The person's name is Alice.", "about": [{"name": "Alice", "kind": "person"}]}]}
 

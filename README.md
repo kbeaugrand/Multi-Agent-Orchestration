@@ -293,6 +293,31 @@ value is the very thing refused. A proposal the lead cannot decide - a malformed
 graph that fails mid-decision - is recorded as rejected and the run goes on: the unit's
 work was already accepted.
 
+Facts and their direct links are saved before the reply. **Automatic curation runs
+asynchronously after each run** that added a graph-backed memory, a mention or a
+relation on an entry, not when the person leaves the chat. A read, an identical
+replay and a run's own bookkeeping summary do not trigger it. One job carries the
+changed entry IDs and remaining token budget, not the conversation. In the Compose
+`llm` profile, `memory-curator` drains `ORCH_CURATION_DIR` even after the chat
+container exits. Locally the lead starts a separate one-shot process with its own
+connections. Neither path waits for the model before accepting the next request.
+
+The review looks for gaps: if a fact names A and B and a different current statement
+connects A to C, a missing link between C and B is a **candidate**, not a conclusion.
+Only when there are candidates does the lead ask its model for a second reading
+(one budgeted call, at most 24 pairs per run).
+It can abstain or choose an offered pair, direction and allowed predicate, with a reason.
+For example, `collection -> has_member -> member` can connect a collection to each
+member named in a later fact. A shared
+neighbour alone is not evidence. The runtime uses the original sentence and existing
+entities, checks again for corrections before writing, records both evidence IDs in
+`knowledge_reorganised`, and never replaces a direct link. The offline mock abstains.
+
+To review existing facts, ask the lead to connect what it knows, naming the subject
+to focus the recall. Adding missing links to the original sentences runs the same
+review without duplicating the entries. A `curate` unit also receives bounded, sourced
+context and upstream deliverables and can propose missing links via `memory_proposals`.
+
 The graph is curated too. Duplicates merge into one entity that names the others as
 aliases, an entity is re-filed under the theme that describes it, and a relation whose
 end changed is re-pointed - each as a new sourced node that supersedes the previous one,

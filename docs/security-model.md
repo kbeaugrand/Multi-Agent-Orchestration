@@ -463,9 +463,17 @@ What the graph changes about authority, and what it does not:
 - an agent never writes the graph. A worker returns proposals in its final answer; the
   lead decides them only once the verifier has accepted the unit, and only an accepted
   proposal is written, with the proposing unit as its source. The
-  curator is no exception: a `curate` unit proposes merges, re-filings and re-pointed
-  relations, and the lead decides each one, recorded as `knowledge_reorganised` with
-  what changed, by whom and why;
+  curator is no exception: a `curate` unit receives bounded, sourced context and can
+  propose missing links as well as merges, re-filings and re-pointed relations;
+- the asynchronous reviewer is a separate lead process, not a worker with write
+  privileges. The `llm` profile gives it access to the same graph, model relay,
+  secrets and workspace as the lead, but no trigger queue or Docker socket. The job
+  contains only memory IDs and a token allowance. The reviewer re-reads current
+  evidence and can only choose among pairs of existing entities
+  identified by the lead, with an allowed predicate, direction and reason. It cannot
+  supply new statements, names or sources. The lead records its decisions as
+  `knowledge_reorganised`. This constrains the model's authority, not its accuracy:
+  it can still misinterpret the evidence;
 - the lead is the one writer. What its own reply or plan asks to keep (`remember`) is
   written with `lead:<run-id>` as its source, through the same checks; an entry that is
   refused is recorded and said in the answer by scope and reason, never echoed, and
