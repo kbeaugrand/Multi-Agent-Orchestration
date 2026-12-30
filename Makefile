@@ -44,8 +44,9 @@ help:
 	@echo "make docker-isolated-down stop the trigger and the scheduler"
 	@echo "make clean         remove run artifacts and caches"
 
-demo:
-	$(ENV) $(RUN_ENV) $(PYTHON) -m orchestra demo
+# A run needs a container runtime (#166): there is no in-process mode left to fall back to, so
+# `make demo` starts the demo in containers. One way to run, and it is the isolated one.
+demo: docker-demo
 
 test:
 	$(PYTHON) -m unittest discover -s tests -t . -v

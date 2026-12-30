@@ -178,3 +178,59 @@ class StoreNetworkTests(unittest.TestCase):
         self.assertEqual(request.network, "none")  # type: ignore[attr-defined]
         self.assertEqual(request.env, {})  # type: ignore[attr-defined]
         self.assertEqual(request.secret_env, {})  # type: ignore[attr-defined]
+
+
+class ContainerOnlyTests(unittest.TestCase):
+    """A unit runs in a container, or the run does not happen.
+
+    The suite stands in a local runtime (tests/support), which is why the rest of this file can
+    run scripts at all. These tests switch the stand-in off and assert what a deployment sees.
+    """
+
+    def setUp(self) -> None:
+        from orchestra import execution
+
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        (root / "workspace" / "runs").mkdir(parents=True)
+        (root / "data").mkdir()
+        self.env = {
+            "ORCH_WORKSPACE": str(root / "workspace"),
+            "ORCH_INPUTS": str(root / "data"),
+            "ORCH_RUN_ID": "run-test",
+            "ORCH_PROVIDER": "mock",
+        }
+        self.execution = execution
+        self._harness = execution._HARNESS
+        execution._HARNESS = False
+        patcher = mock.patch.dict(os.environ, self.env, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config = Config.from_env()
+        self.sandbox = Sandbox(self.config.workspace, self.config.inputs, 8 * 1024 * 1024)
+
+    def tearDown(self) -> None:
+        self.execution._HARNESS = self._harness
+        self._tmp.cleanup()
+
+    def test_without_a_container_runtime_the_run_fails_and_names_both_ways(self) -> None:
+        with self.assertRaises(ExecutionError) as caught:
+            run_python(self.config, self.sandbox, None, "unit-a", "print(1)")
+        message = str(caught.exception)
+        self.assertIn("ORCH_QUEUE_DIR", message)
+        self.assertIn("ORCH_LAUNCHER_SOCKET", message)
+        self.assertIn("never runs inside", message)
+
+    def test_no_environment_variable_brings_the_in_process_path_back(self) -> None:
+        # The path a person could select is what made the isolation invisible. Nothing in the
+        # environment may select it: it is the test harness's, and only the harness's.
+        plausible = {
+            "ORCH_IN_PROCESS": "1",
+            "ORCH_LOCAL": "1",
+            "ORCH_NO_CONTAINER": "1",
+            "ORCH_RUNNER": "local",
+            "ORCH_LAUNCHER": "local",
+            "ORCH_HARNESS": "1",
+        }
+        with mock.patch.dict(os.environ, plausible, clear=False), self.assertRaises(ExecutionError):
+            run_python(self.config, self.sandbox, None, "unit-b", "print(1)")

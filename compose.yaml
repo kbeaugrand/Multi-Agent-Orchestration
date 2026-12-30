@@ -132,6 +132,11 @@ services:
     # is what a machine without a vault falls back to, and with a vault configured the
     # client reads the value by name at the moment it needs it.
     networks: [memory, secrets, storage]
+    depends_on:
+      # A run starts containers, so the trigger has to be there: there is no in-process mode
+      # to fall back to (#166), and a run that cannot start a unit fails instead.
+      trigger:
+        condition: service_started
     environment:
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
@@ -141,6 +146,8 @@ services:
       ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
       ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
       ORCH_S3_BUCKET: pages
+      # The queue the trigger drains: this is what makes a run start one container per unit.
+      ORCH_QUEUE_DIR: /queue
       # Not enabled yet: the store still refuses to mint a unit's credential (#162), and a
       # demo that cannot start a unit is worse than a demo that keeps the directory. Set it to
       # "1" to exercise the store once that issue is closed.

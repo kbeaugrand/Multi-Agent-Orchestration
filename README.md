@@ -426,19 +426,26 @@ make docker-check         # build + prove the isolation from inside
 make docker-llm           # the demo against the model in .env (LM Studio)
 
 # the make targets export ORCH_UID/ORCH_GID so the container can write to the
-# bind-mounted ./workspace; with plain docker compose, do the same:
-ORCH_UID=$(id -u) ORCH_GID=$(id -g) docker compose --profile demo run --rm orchestra demo
+# bind-mounted ./workspace, and ORCH_HOST_WORKSPACE so the trigger can mount a unit
+# directory into the container it starts; with plain docker compose, do the same:
+ORCH_UID=$(id -u) ORCH_GID=$(id -g) ORCH_HOST_WORKSPACE=$PWD/workspace \
+  docker compose --profile demo run --rm orchestra demo
 # (on Windows they are skipped: Docker Desktop mounts ignore Unix ownership)
 ```
 
-Local, no Docker:
+Local checks, no Docker:
 
 ```sh
 python3 --version                            # 3.10+
-make demo                                    # PYTHONPATH=src, mock provider
 make test                                    # the full suite, offline
-make isolation                               # sandbox assertions
+make lint                                    # ruff
+make typecheck                               # mypy
 ```
+
+A **run** needs containers. There is no in-process mode: a unit runs in its own container or the
+run fails and says which variable is missing (`ORCH_QUEUE_DIR` with the trigger, or
+`ORCH_LAUNCHER_SOCKET`). That is the point of the stack - the isolation a person sees in
+`docker ps` is the isolation the run has - so `make demo` starts the demo in containers.
 
 Then read `workspace/runs/<run-id>/report.md`.
 
