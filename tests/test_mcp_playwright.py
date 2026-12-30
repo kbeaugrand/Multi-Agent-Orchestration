@@ -147,3 +147,19 @@ class BrowserImageTest(unittest.TestCase):
 
         dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
         self.assertIn("install-browser chromium", dockerfile)
+
+    def test_the_server_and_its_base_image_are_pinned(self) -> None:
+        """A rebuild must produce the same image, and a version that moved broke this once.
+
+        `@latest` resolved to a version whose playwright wanted chromium-1259 while the base
+        image carried chromium-1148, and the first call answered "Browser chrome-for-testing is
+        not installed" - a version change nobody made, read as a broken server (#200).
+        """
+        from pathlib import Path
+
+        dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
+        self.assertNotIn("@playwright/mcp@latest", dockerfile)
+        self.assertIn('@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}', dockerfile)
+        self.assertIn("ARG PLAYWRIGHT_MCP_VERSION=0.0.88", dockerfile)
+        # The base image is named by digest as well as tag.
+        self.assertIn("mcr.microsoft.com/playwright:v1.49.0-noble@sha256:", dockerfile)

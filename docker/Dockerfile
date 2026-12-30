@@ -136,9 +136,16 @@ CMD ["8080", "--directory", "/pages"]
 # that has a route out. The server is installed here, at build time: a container that ran
 # `npx` on first use would need the internet to fetch the package before it could reach the
 # internet, which is a chicken and an egg and a supply-chain surprise.
-FROM mcr.microsoft.com/playwright:v1.49.0-noble AS mcp-playwright
+# Pinned by digest: a rebuild must produce the same image, and a moving base tag is a change
+# nobody made (#200).
+FROM mcr.microsoft.com/playwright:v1.49.0-noble@sha256:0fc07c73230cb7c376a528d7ffc83c4bdcdcd3fc7efbe54a2eed72b1ec118377 AS mcp-playwright
 
-RUN npm install -g @playwright/mcp@latest \
+# The server's version is pinned too: `@latest` moved under us once already, and the browser it
+# then asked for was not the one the image had - which reads like a broken server rather than a
+# version that changed overnight. 0.0.88 is the version this proof runs against.
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
+
+RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
  && node "$(npm root -g)/@playwright/mcp/cli.js" install-browser chromium \
  && npm cache clean --force
 # The browser build the server expects is its own, not the one the base image ships: the
