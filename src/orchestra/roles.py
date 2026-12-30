@@ -103,9 +103,10 @@ LEAD = Role(
         Mount("memory", "/workspace/memory", "rw"),
         # MCP manifests: the lead installs one when a task asks for a tool.
         Mount("mcp", "/workspace/mcp", "rw"),
-        # The catalog is one file, not the directory holding it: the agent and skill
-        # records live there, and the workspace root would be everything else too.
-        Mount("catalog.sqlite", "/workspace/catalog.sqlite", "rw", file=True),
+        # The catalog's directory: SQLite writes its journal next to the database, so the
+        # directory has to be the mount, not the file. This is the agent and skill record,
+        # and it is the only writable thing outside the run.
+        Mount("state", "/workspace/state", "rw"),
         # It asks for units the way the supervisor asks for it.
         Mount("", "/queue", "rw", queue=True),
         # The read-only inputs a run is allowed to read. They live beside the workspace,

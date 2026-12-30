@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .catalog import Catalog, open_catalog
+from .catalog import Catalog, catalog_path, open_catalog
 
 #: A live page reloads itself every couple of seconds. A reload throws away which
 #: sections the person had opened, which made reading a running session impossible:
@@ -181,7 +181,7 @@ class Console:
         mcp_dir: Path | None = None,
     ) -> None:
         self.workspace = Path(workspace)
-        self.catalog_path = self.workspace / "catalog.sqlite"
+        self.catalog_path = catalog_path(self.workspace)
         # The console reads the schedule directories; it never writes them.
         self.schedule_dir = schedule_dir
         self.fired_dir = fired_dir
@@ -1264,7 +1264,7 @@ def serve(workspace: Path, host: str = "127.0.0.1", port: int = 8080) -> Threadi
 
 def catalog_stats(workspace: Path) -> dict[str, Any]:
     """Used by the CLI to print a summary without rendering HTML."""
-    path = Path(workspace) / "catalog.sqlite"
+    path = catalog_path(Path(workspace))
     if not path.is_file():
         return {"error": "no catalog yet"}
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)

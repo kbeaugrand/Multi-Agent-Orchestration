@@ -4,7 +4,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from orchestra.catalog import Catalog
+from orchestra.catalog import Catalog, catalog_path
 from orchestra.web import Console, serve
 
 
@@ -12,7 +12,7 @@ def build_workspace(root: Path) -> Path:
     """A catalog with one finished session plus the run files the console reads."""
     workspace = root / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    catalog = Catalog(workspace / "catalog.sqlite")
+    catalog = Catalog(catalog_path(workspace))
     try:
         catalog.append(
             session_id="run-web-01",
@@ -141,7 +141,7 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.console.render("/nothing-here")[0], 404)
 
     def test_html_is_escaped(self):
-        catalog = Catalog(self.workspace / "catalog.sqlite")
+        catalog = Catalog(catalog_path(self.workspace))
         try:
             catalog.append(
                 session_id="run-web-02",

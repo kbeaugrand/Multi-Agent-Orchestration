@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from orchestra.catalog import catalog_path
 from orchestra.cli import main
 from orchestra.contracts import ContractError, TaskContract, parse_plan, validate_plan
 from orchestra.mcp import installed_names, tool_names
@@ -241,7 +242,7 @@ class StoppedRunTest(unittest.TestCase):
             registry.close()
         self.assertFalse(statuses & {"running", "pending"}, statuses)
 
-        catalog = __import__("sqlite3").connect(run_dir.parent.parent / "catalog.sqlite")
+        catalog = __import__("sqlite3").connect(catalog_path(run_dir.parent.parent))
         try:
             row = catalog.execute(
                 "select data from exchanges where session_id=? and kind='session_finished'", ("run-stop-0001",)

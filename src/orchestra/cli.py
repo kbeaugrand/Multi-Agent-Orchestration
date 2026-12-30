@@ -19,6 +19,7 @@ from typing import Any
 
 from . import __version__
 from .agents.lead import RunStopped
+from .catalog import catalog_path
 from .config import Config, ConfigError
 from .contracts import ContractError
 from .demo import audit
@@ -238,7 +239,7 @@ def _cmd_exec(args: argparse.Namespace) -> int:
 ATTACK = """
 import os, sqlite3, pathlib
 ws = pathlib.Path(__WS__)
-cat = ws / "catalog.sqlite"
+cat = catalog_path(ws)
 reg = ws / "runs" / "run-isolation" / "registry.sqlite"
 out = {"uid": os.getuid()}
 try:
@@ -437,7 +438,7 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
     config = Config.from_env()
     schedule_dir = Path(args.dir)
     fired_dir = Path(args.fired)
-    store = config.workspace / "catalog.sqlite"
+    store = catalog_path(config.workspace)
 
     if args.action == "add":
         schedule = sched.Schedule(
@@ -499,7 +500,7 @@ def _cmd_scheduler(args: argparse.Namespace) -> int:
         Path(args.fired),
         Path(args.queue),
         workspace=config.workspace,
-        store=config.workspace / "catalog.sqlite",
+        store=catalog_path(config.workspace),
     )
     return 0
 
@@ -1097,7 +1098,7 @@ def _cmd_trigger(args: argparse.Namespace) -> int:
     # The store is the two files, not the whole workspace: the unit directory lives
     # inside the workspace, and refusing every request would be a quiet way of
     # doing nothing.
-    serve(queue_dir, workspace=config.workspace, store=config.workspace / "catalog.sqlite")
+    serve(queue_dir, workspace=config.workspace, store=catalog_path(config.workspace))
     return 0
 
 
@@ -1108,7 +1109,7 @@ def _cmd_launcher(args: argparse.Namespace) -> int:
     config = Config.from_env()
     socket_path = Path(args.socket)
     print(f"launcher listening on {socket_path}; workspace={config.workspace}")
-    serve(socket_path, workspace=config.workspace, store=config.workspace / "catalog.sqlite")
+    serve(socket_path, workspace=config.workspace, store=catalog_path(config.workspace))
     return 0
 
 
@@ -1396,7 +1397,7 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
     from .catalog import export_json, open_catalog
 
     config = Config.from_env()
-    path = config.workspace / "catalog.sqlite"
+    path = catalog_path(config.workspace)
     if not path.is_file():
         print("no catalog yet: run the demo first")
         return 0

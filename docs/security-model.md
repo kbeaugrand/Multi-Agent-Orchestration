@@ -224,7 +224,7 @@ Out of scope, and stated plainly:
   requires it, and because root without `DAC_OVERRIDE` cannot write into a workspace
   owned by another user. The
   guarantee that buys is the one that matters: a script an agent wrote cannot write,
-  replace or delete `catalog.sqlite` or `registry.sqlite`. The guarantee it costs is
+  replace or delete `state/catalog.sqlite` or `registry.sqlite`. The guarantee it costs is
   "nothing runs as root": that is no longer true, and the isolation gate asserts the
   capability set instead of the uid. A root process inside the container can still
   destroy everything.
@@ -264,13 +264,13 @@ How it is arranged:
   directory.
 - **The lead container** - the orchestrator itself, started by the supervisor through the
   trigger, gone when the run ends. It mounts its own run directory, the chat history,
-  the skills, the memory directory, the MCP manifests, `catalog.sqlite`, the queue and
+  the skills, the memory directory, the MCP manifests, `state/catalog.sqlite`, the queue and
   the read-only inputs, and joins the three internal networks above. It holds no socket.
 - **Unit containers** - created by the trigger on the lead's request, with one bind
   mount (their unit directory), no socket, no queue, no store, no network unless the
   request declares the store network. Nothing in them points at the lead, so "the
   orchestrator is not reachable from an agent" is a topology fact, not a policy.
-- **The store and the history** - `catalog.sqlite` and `registry.sqlite` live in the
+- **The store and the history** - `state/catalog.sqlite` and `registry.sqlite` live in the
   workspace: the catalog is one file mounted into the lead, the registry is inside the
   run directory. No unit container ever sees either.
 - **One place decides all of it** - the mounts and networks of every role are in

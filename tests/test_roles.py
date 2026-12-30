@@ -99,7 +99,7 @@ class PrepareTest(unittest.TestCase):
             for relative in ("runs/run-0000000001", "chats", "skills", "memory", "mcp"):
                 self.assertTrue((workspace / relative).is_dir(), relative)
             # A file mount is a file: Docker would otherwise create a directory there.
-            self.assertTrue((workspace / "catalog.sqlite").is_file())
+            self.assertTrue((workspace / "state").is_dir())
 
     def test_a_writable_mount_lets_the_container_s_uid_write(self) -> None:
         # The preparer is root without CAP_CHOWN, so a chown would fail silently and the
@@ -112,7 +112,7 @@ class PrepareTest(unittest.TestCase):
             for relative in ("runs/run-0000000001", "chats", "skills", "memory", "mcp"):
                 mode = (workspace / relative).stat().st_mode & 0o777
                 self.assertEqual(mode, 0o777, relative)
-            self.assertEqual((workspace / "catalog.sqlite").stat().st_mode & 0o777, 0o666)
+            self.assertEqual((workspace / "state").stat().st_mode & 0o777, 0o777)
 
 
 if __name__ == "__main__":

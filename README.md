@@ -117,7 +117,7 @@ compose.yaml          the hardened runtime (offline service + optional llm profi
 
 ## Registry, sessions and the console
 
-Every run writes to one append-only catalog, `workspace/catalog.sqlite`:
+Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
 
 - **exchanges** - the authoritative log. Every prompt and every response, from the
   lead's plan to each worker's classification, each verifier's verdict and the skill
@@ -465,7 +465,7 @@ A run is three kinds of container, and each one gets only the files it needs:
 | Container | Started by | Mounts | Gone when |
 | --- | --- | --- | --- |
 | supervisor (`orchestra`) | you | the workspace (to create and hand over the lead's directories), the queue | the run ends |
-| lead | the supervisor, through the trigger | its own run directory, chat history, skills, memory, `catalog.sqlite`, the queue, the read-only inputs | the run ends |
+| lead | the supervisor, through the trigger | its own run directory, chat history, skills, memory, `state/catalog.sqlite`, the queue, the read-only inputs | the run ends |
 | one per unit | the trigger, at the lead's request | its own unit directory | the unit ends |
 
 The list is in `src/orchestra/roles.py` and nowhere else; the launcher builds the container

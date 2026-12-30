@@ -527,8 +527,19 @@ class Catalog:
         }
 
 
+def catalog_path(workspace: Path) -> Path:
+    """Where the catalog lives: a directory of its own, not the workspace root.
+
+    SQLite writes a journal next to its database, so the directory has to be writable by
+    the process that opens it. The lead container runs as the agent uid and mounts only
+    the directories it owns, so the catalog needs a directory of its own rather than a
+    single file at the workspace root.
+    """
+    return Path(workspace) / "state" / "catalog.sqlite"
+
+
 def open_catalog(workspace: Path) -> Catalog:
-    return Catalog(Path(workspace) / "catalog.sqlite")
+    return Catalog(catalog_path(workspace))
 
 
 def export_json(catalog: Catalog, destination: Path) -> None:
