@@ -30,6 +30,10 @@ from .config import Config
 from .registry import Registry
 from .sandbox import Sandbox
 
+#: Set only by the test harness (tests/support/local_runtime.py). Not reachable from
+#: configuration: no environment variable, no compose setting, no CLI flag.
+_HARNESS = False
+
 MAX_STDOUT = 64_000
 MAX_STDERR = 16_000
 MAX_SCRIPT_BYTES = 200_000
@@ -152,7 +156,20 @@ def run_python(
         return _through_queue(config, unit_id, rel_dir, registry, run)
     if config.launcher_socket:
         return _through_launcher(config, unit_id, rel_dir, registry, run)
+    if not _HARNESS:
+        # A unit never runs inside the orchestrator's own process. There used to be a third
+        # path that did exactly that, and it was the reason a person watching Docker Desktop
+        # saw no worker and no verifier: the run worked, in one container. A deployment either
+        # starts containers or it does not run.
+        raise ExecutionError(
+            "no container runtime is configured: set ORCH_QUEUE_DIR (the trigger starts the "
+            "containers) or ORCH_LAUNCHER_SOCKET (the launcher does). A unit never runs inside "
+            "the orchestrator's own process."
+        )
 
+    # The test harness's stand-in for a container runtime (tests/support/local_runtime.py).
+    # Nothing in the configuration reaches this line: no environment variable sets it, and a
+    # test asserts that a run with neither a queue nor a launcher socket fails instead.
     command = [sys.executable, "-I", "-S", "main.py"]
     budget = timeout_s or config.exec_timeout_s
     started = time.monotonic()
