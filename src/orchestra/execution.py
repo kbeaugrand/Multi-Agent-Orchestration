@@ -258,15 +258,37 @@ def store_access(run_id: str, unit_id: str, inputs: list[str],
     if config is None:
         return {}, {}
     name = f"unit-{run_id}-{unit_id}"
-    try:
-        credential = IamAdmin(config).mint(name, unit_grant(run_id, unit_id, inputs), config.bucket)
-    except CredentialError as exc:
-        raise ExecutionError(
-            f"{unit_id}: the store refused to mint a credential for this unit: {exc}"
-        ) from None
+    broker_dir = str(environment.get("ORCH_BROKER_DIR", "")).strip()
+    if broker_dir:
+        # The lead does not hold the admin key (Kevin's decision, #159): it asks the supervisor,
+        # which mints, records the credential in the run's ledger and answers (#162).
+        from .broker import BrokerError, Request, ask
+        from .shared_store import Credential
+
+        try:
+            answer = ask(
+                Path(broker_dir), Request("mint", run_id, unit_id, tuple(str(item) for item in inputs))
+            )
+        except BrokerError as exc:
+            raise ExecutionError(f"{unit_id}: no credential from the supervisor: {exc}") from None
+        if not answer.get("ok"):
+            raise ExecutionError(
+                f"{unit_id}: the store refused to mint a credential for this unit: "
+                f"{answer.get('refused', 'no reason given')}"
+            )
+        credential = Credential(name, str(answer["access_key"]), str(answer["secret_key"]))
+    else:
+        try:
+            credential = IamAdmin(config).mint(name, unit_grant(run_id, unit_id, inputs), config.bucket)
+        except CredentialError as exc:
+            raise ExecutionError(
+                f"{unit_id}: the store refused to mint a credential for this unit: {exc}"
+            ) from None
     # Written down before it is handed over (#159): a credential nobody recorded is one
     # nothing can revoke, and the ledger is what the run-end sweep reads.
-    if workspace is not None:
+    if workspace is not None and not broker_dir:
+        # A credential the supervisor minted is already in the run's ledger: it wrote it before
+        # it answered, which is the point of minting there.
         record_credential(workspace, run_id, name=name, unit_id=unit_id, access_key=credential.access_key)
     plain, secret = unit_env(run_id, unit_id, credential, config)
     plain["ORCH_SHARED_STORE"] = "1"
@@ -285,6 +307,21 @@ def _revoke_unit_credential(config: Config, run_id: str, unit_id: str) -> None:
     from .shared_store import CredentialError, IamAdmin, forget_credential
 
     name = f"unit-{run_id}-{unit_id}"
+    broker_dir = str(os.environ.get("ORCH_BROKER_DIR", "")).strip()
+    if broker_dir:
+        from .broker import BrokerError, Request, ask
+
+        try:
+            answer = ask(Path(broker_dir), Request("revoke", run_id, unit_id), timeout_s=30.0)
+        except BrokerError as exc:
+            print(f"store: the credential of {unit_id} was not revoked: {exc}", file=sys.stderr)
+            return
+        if not answer.get("ok"):
+            print(
+                f"store: the credential of {unit_id} was not revoked: {answer.get('refused', '')}",
+                file=sys.stderr,
+            )
+        return
     store = config_from_env(dict(os.environ))
     if store is None:
         return

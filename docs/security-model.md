@@ -502,12 +502,18 @@ rather than typed by hand:
   refused afterwards; plus the console's read-only key, the sandbox writing the shared area
   with the orchestrator's own credential, and a minted credential reaching its own prefix and
   being refused a sibling's;
-- `ORCH_SHARED_STORE` stays off in compose for one remaining reason: the lead is the process
-  that mints a unit's credential, and the credential the supervisor gives the lead is scoped to
-  the run's prefixes and carries no IAM rights, so the mint would be refused. Deciding whether
-  the lead gets a run-scoped minting policy (users named `unit-<run>-*`) or whether the
-  supervisor mints on the lead's behalf is the next step; until then the demo keeps the shared
-  directory;
+- the lead does not hold the admin key, and does not need it: it asks, the supervisor signs
+  (#162, the owner's decision). The lead writes a request naming the unit and its grant into the
+  queue it already uses for containers, the supervisor - which holds the deployment's admin key
+  and is already waiting on that queue for the lead's result - mints, records the credential in
+  the run's ledger and answers. A revocation goes the same way, so a unit's key is taken back
+  when the unit ends rather than at the end of the run, and the supervisor's sweep still covers
+  a lead that was killed. The grant is built by the supervisor from the run and unit it is
+  given, never taken from the request, and a request for another run is refused: a lead cannot
+  ask for a prefix of its choosing, which is the whole reason the broker exists;
+- `ORCH_SHARED_STORE` is on in compose, and the demo service waits for the store: the two
+  things that made it impossible - the store refusing to mint, and the lead needing the admin
+  key to mint - are both settled;
 - the unit's container joins the `store` network, `internal: true`, whose only other member
   is the store. It reaches the store and nothing else: no gateway, no route out, no host port
   on the store itself.

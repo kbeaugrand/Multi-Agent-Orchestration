@@ -168,7 +168,7 @@ def _store_env(config: Config) -> dict[str, str]:
 
 def supervise(config: Config, task: str) -> int:
     """Create the run, start its lead, wait, record, and exit with the run's code."""
-    from .queue import await_result, submit
+    from .queue import submit
 
     if _HARNESS:
         # The suite cannot start containers: the same argv, environment and exit code, run
@@ -257,7 +257,9 @@ def supervise(config: Config, task: str) -> int:
         return EXIT_FAILED
     networks = len(request.extra_networks) + 1
     print(f"run: the lead container is running ({networks} networks)", flush=True)
-    answer = await_result(queue_dir, request_id, timeout=request.timeout_s + 120)
+    # The lead asks here for its units' store credentials (#162): the admin key is the
+    # supervisor's, and the two waits are the same wait, so answering costs the run nothing.
+    answer = _await_lead(queue_dir, request_id, timeout=request.timeout_s + 120, config=config)
     if not answer.get("ok"):
         print(
             f"run: the trigger refused the lead container: "
@@ -305,6 +307,85 @@ def sweep_run_credentials(config: Config) -> dict[str, Any]:
     if outcome.get("refused"):
         print(f"run: credentials still live: {', '.join(sorted(outcome['refused']))}", file=sys.stderr)
     return outcome
+
+
+def _await_lead(queue_dir: Path, request_id: str, *, timeout: float, config: Config) -> dict[str, Any]:
+    """Wait for the lead's result, answering credential requests in between (#162).
+
+    The supervisor is the only process with the deployment's admin key, and the lead is the
+    only one that knows when a unit starts and ends. Waiting for one while serving the other is
+    what keeps the key out of the container that runs model-driven agents.
+    """
+    from . import broker as broker_mod
+    from .queue import QueueError
+
+    target = queue_dir / "results" / f"{request_id}.json"
+    deadline = time.monotonic() + timeout
+    served = 0
+    while time.monotonic() < deadline:
+        if target.is_file():
+            try:
+                answer = json.loads(target.read_text(encoding="utf-8"))
+            except ValueError as exc:  # pragma: no cover - the trigger writes atomically
+                raise QueueError(f"unreadable result for {request_id}: {exc}") from exc
+            if served:
+                print(f"run: the supervisor answered {served} credential request(s)", flush=True)
+            return answer
+        if broker_mod.serve_one(queue_dir, lambda request: _mint_for_unit(config, request)):
+            served += 1
+            continue
+        time.sleep(broker_mod.POLL_INTERVAL_S)
+    raise QueueError(f"no answer from the lead after {timeout}s for request {request_id}")
+
+
+def _mint_for_unit(config: Config, request: Any) -> dict[str, Any]:
+    """One credential request, decided here: mint for this run's units, revoke, or refuse.
+
+    The grant is built from the run and unit the request names, never taken from the request:
+    a lead that asked for a prefix of its choosing would be a lead that widens its own grant.
+    A request for another run is refused outright - the broker serves one run at a time, and
+    that is the whole reason it exists.
+    """
+    from .broker import BrokerError
+    from .publish import config_from_env
+    from .shared_store import (
+        CredentialError,
+        IamAdmin,
+        forget_credential,
+        record_credential,
+        unit_grant,
+    )
+
+    if str(request.run_id) != config.run_id:
+        raise BrokerError(f"this supervisor serves run {config.run_id}, not {request.run_id}")
+    if not str(request.unit_id).strip():
+        raise BrokerError("a credential request must name its unit")
+    store = config_from_env(dict(os.environ))
+    if store is None:
+        raise BrokerError("no store is configured for this deployment")
+    name = f"unit-{config.run_id}-{request.unit_id}"
+    try:
+        if request.action == "revoke":
+            IamAdmin(store).revoke(name)
+            forget_credential(config.workspace, config.run_id, name)
+            return {}
+        if request.action != "mint":
+            raise BrokerError(f"unknown credential action {request.action!r}")
+        credential = IamAdmin(store).mint(
+            name, unit_grant(config.run_id, request.unit_id, list(request.inputs)), store.bucket
+        )
+    except CredentialError as exc:
+        raise BrokerError(str(exc)) from None
+    # Written down before it is handed over: the sweep at the end of the run reads this ledger
+    # and nothing else (#159).
+    record_credential(
+        config.workspace,
+        config.run_id,
+        name=name,
+        unit_id=request.unit_id,
+        access_key=credential.access_key,
+    )
+    return {"access_key": credential.access_key, "secret_key": credential.secret_key}
 
 
 def _taken(queue_dir: Path, request_id: str) -> bool:
