@@ -355,7 +355,7 @@ def session(
             timeout_s=timeout_s,
             network=NETWORK_ROLE_NAME.get(manifest.network, "none"),
             image=manifest.image or image,
-            env=dict(env or {}),
+            env=_runtime_env(manifest, env),
             unit_path=f"runs/{unit_id}/exec/{name}",
             stdin="".join(json.dumps(message) + "\n" for message in messages),
         ),
@@ -390,6 +390,21 @@ def session(
         "exit_code": int(outcome.get("exit_code", 0)),
         "duration_s": float(outcome.get("duration_s", 0.0)),
     }
+
+
+def _runtime_env(manifest: Manifest, env: Mapping[str, str] | None) -> dict[str, str]:
+    """What the server's container needs beyond the caller's environment.
+
+    A browser server runs as an unprivileged uid with no home of its own, and Chromium
+    writes a profile before it opens anything: without a writable HOME it fails with a
+    message about a singleton lock rather than about permissions.
+    """
+    found = dict(env or {})
+    if manifest.network != "none":
+        # S108 asks about temporary directories; this is the container's own tmpfs, which is
+        # the only writable place a browser server has.
+        found.setdefault("HOME", "/tmp")  # noqa: S108
+    return found
 
 
 def spawn(
@@ -440,7 +455,7 @@ def spawn(
             timeout_s=timeout_s,
             network=NETWORK_ROLE_NAME.get(manifest.network, "none"),
             image=manifest.image or image,
-            env=dict(env or {}),
+            env=_runtime_env(manifest, env),
             unit_path=f"runs/{unit_id}/exec/{name}",
         ),
     )
