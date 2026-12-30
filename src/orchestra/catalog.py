@@ -440,6 +440,13 @@ class Catalog:
                     row["ts"],
                 ),
             )
+        elif kind == "skill_retired":
+            # A retired version keeps its row and its words; it stops being reusable. The
+            # log carries the decision, so `rebuild` reaches the same view (#194).
+            self._conn.execute(
+                "UPDATE skills SET gate='retired' WHERE name=? AND version=?",
+                (str(data.get("name", "")), int(data.get("version", 0))),
+            )
         elif kind == "skill_registered":
             self._conn.execute(
                 "INSERT OR IGNORE INTO skills (name, version, task_kind, description, path, digest, gate,"

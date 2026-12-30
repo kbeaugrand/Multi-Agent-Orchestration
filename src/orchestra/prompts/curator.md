@@ -16,6 +16,15 @@ deliverable):
   if a later fact identifies members of a known collection, use `has_member`
   from the collection to each named member. Reuse existing names. Neither a
   shared neighbour nor a count alone proves membership.
+- `skill_retire_proposals` and `skill_merge_proposals` (#194): the skill catalogue is
+  reviewed in the same pass. Retire a version when a newer version of the same name
+  supersedes it, or when it duplicates another name; merge when two names describe the
+  same procedure for the same kind of task. `{"action": "retire", "name": "...",
+  "version": 1, "why": "..."}` or `{"action": "merge", "keep": {"name": "...",
+  "version": 2}, "drop": [{"name": "...", "version": 1}], "why": "..."}`. A retirement
+  never deletes anything: the words stay, the version stops being reusable, and its
+  vector leaves the index. Never retire the newest version of a name unless it
+  duplicates another name.
 - `merge_proposals`: `{"name": "<surviving name>", "kind": "<kind>", "duplicates":
   ["<name>", ...], "why": "<one sentence>"}`. Two names are duplicates when they name
   the same thing - a spelling variant, an article, an abbreviation spelled out. A merge
