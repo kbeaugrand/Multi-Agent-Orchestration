@@ -43,7 +43,17 @@ jobs:
       - name: tests
         run: |
           export PYTHONPATH=src
-          python -m unittest discover -s tests -t . -v
+          # The job log needs admin rights to read back, so a failing test is also an
+          # annotation: its name is what a person needs, not the whole trace.
+          set +e
+          python -m unittest discover -s tests -t . -v 2>&1 | tee /tmp/tests.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E '^(FAIL|ERROR): ' /tmp/tests.log | while IFS= read -r line; do
+              echo "::error::${line//\%/%25}"
+            done
+          fi
+          exit $status
       - name: coverage
         if: matrix.python == '3.11'
         run: |
