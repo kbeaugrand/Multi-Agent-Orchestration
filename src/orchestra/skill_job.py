@@ -56,6 +56,12 @@ def enqueue(config: Config, evidence: dict[str, Any]) -> str:
     temp.replace(job)
 
     plain, secret = config.lead_env()
+    # A job container reads the run directory; it starts no unit and needs no credential of its
+    # own, so it is told the store is off. Inheriting `ORCH_SHARED_STORE=1` without a credential
+    # made the container fail on its first sandbox call (#162): the run's shared area is the
+    # units' business, and this container's business is the run directory.
+    plain["ORCH_SHARED_STORE"] = "0"
+    plain.pop("ORCH_BROKER_DIR", None)
     plain.pop("ORCH_QUEUE_DIR", None)
     plain["ORCH_CONSOLE"] = "0"
     role = roles.get(ROLE)

@@ -115,6 +115,41 @@ class SweepTest(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in credentials_for(self.workspace, "run-1")], ["unit-run-1-a"])
 
 
+class JobEnvironmentTest(unittest.TestCase):
+    """A job container reads the run directory; it is not a run and must not reach the store."""
+
+    def test_a_queued_job_is_told_the_store_is_off(self) -> None:
+        import os
+        from unittest import mock
+
+        from orchestra import curation
+        from orchestra.config import Config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "runs" / "run-job-0001").mkdir(parents=True)
+            variables = {
+                "ORCH_PROVIDER": "mock",
+                "ORCH_WORKSPACE": str(root),
+                "ORCH_INPUTS": str(root / "data"),
+                "ORCH_RUN_ID": "run-job-0001",
+                "ORCH_QUEUE_DIR": str(root / "queue"),
+                "ORCH_SHARED_STORE": "1",
+            }
+            with mock.patch.dict(os.environ, variables, clear=True):
+                config = Config.from_env()
+                captured: dict = {}
+
+                def fake_submit(queue_dir, request):
+                    captured["env"] = dict(request.env)
+                    return "req-1"
+
+                with mock.patch("orchestra.queue.submit", fake_submit):
+                    curation.enqueue(config, {"mem-1"}, 500)
+        self.assertEqual(captured["env"].get("ORCH_SHARED_STORE"), "0")
+        self.assertNotIn("ORCH_BROKER_DIR", captured["env"])
+
+
 class RevokeCallTest(unittest.TestCase):
     """The IAM calls one revocation makes, against a fake store."""
 
