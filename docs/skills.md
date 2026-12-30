@@ -25,6 +25,15 @@ description that reads like a summary is a skill that never fires.
    as `scripts/scan.py`, so the skill is executable and not just prose.
 4. It writes the skill to `workspace/skills/<name>/` and runs the gate.
 
+The proposal is a container job of its own: a model call that writes a procedure is
+slow, and the run that just answered a person must not wait for it. A plan with no
+matching skill can ask for one of its own instead of waiting for the next run
+(`ORCH_PLAN_SKILL_WAIT_S`, `0` by default): it queues the proposal with what the plan
+knows - the task, the kinds, what each unit is for - and waits at most that budget.
+If the skill is ready in time the units of that same run carry it and the log records
+`skill_proposed`; if not, they start without it and the report says so. A plan is
+never blocked on a proposal.
+
 ## The gate
 
 `skills/validation.py` replays held-out cases from `data/evals/cases/` against the

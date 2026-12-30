@@ -58,10 +58,19 @@ def _curation_line(curation: Mapping[str, Any]) -> str:
 def _skill_search_line(search: Mapping[str, Any]) -> str:
     """What the skill index was asked, and what it answered (#194)."""
     if not search.get("queried"):
-        return f"- **Skill index**: not consulted - {search.get('reason') or 'no vector API'}; the exact lookup ran"
-    if search.get("matched"):
-        return f"- **Skill index**: `{search['matched']}` at {float(search.get('score', 0.0)):.2f} for this task"
-    return f"- **Skill index**: nothing offered - {search.get('reason') or 'no match'}"
+        line = f"- **Skill index**: not consulted - {search.get('reason') or 'no vector API'}; the exact lookup ran"
+    elif search.get("matched"):
+        line = f"- **Skill index**: `{search['matched']}` at {float(search.get('score', 0.0)):.2f} for this task"
+    else:
+        line = f"- **Skill index**: nothing offered - {search.get('reason') or 'no match'}"
+    # A plan may ask for a skill of its own and wait a bounded time for it (#195). The run
+    # says which of the two happened, because the units were handed one or not.
+    proposal = str(search.get("plan_proposal", ""))
+    if proposal == "ready":
+        line += "; its own proposal was ready in time, so the units carried it"
+    elif proposal:
+        line += f"; its own proposal was {proposal}, so the units started without it"
+    return line
 
 
 def _skill_job_line(job: Mapping[str, Any]) -> str:
@@ -72,6 +81,8 @@ def _skill_job_line(job: Mapping[str, Any]) -> str:
         line += f" (container request `{job['request']}`)"
     if job.get("skill"):
         line += f" - `{job['skill']}`"
+    if job.get("at") == "plan":
+        line += " - asked while planning"
     if job.get("reason"):
         line += f" - {job['reason']}"
     return line

@@ -289,6 +289,9 @@ services:
       # Screenshots to the model: off unless the deployment says the model reads images.
       ORCH_VISION_IMAGES: ${ORCH_VISION_IMAGES:-0}
       ORCH_VISION_MAX_IMAGES: ${ORCH_VISION_MAX_IMAGES:-2}
+      # A plan may ask for a skill of its own and wait this long for it (#195). Zero, the
+      # default, means it does not wait: a plan is never blocked on a proposal.
+      ORCH_PLAN_SKILL_WAIT_S: ${ORCH_PLAN_SKILL_WAIT_S:-0}
       # Not enabled yet: the store still refuses to mint a unit's credential (#162), and a
       # demo that cannot start a unit is worse than a demo that keeps the directory. Set it to
       # "1" to exercise the store once that issue is closed.
@@ -463,6 +466,9 @@ services:
       # Screenshots to the model: off unless the deployment says the model reads images.
       ORCH_VISION_IMAGES: ${ORCH_VISION_IMAGES:-0}
       ORCH_VISION_MAX_IMAGES: ${ORCH_VISION_MAX_IMAGES:-2}
+      # A plan may ask for a skill of its own and wait this long for it (#195). Zero, the
+      # default, means it does not wait: a plan is never blocked on a proposal.
+      ORCH_PLAN_SKILL_WAIT_S: ${ORCH_PLAN_SKILL_WAIT_S:-0}
       ORCH_MAX_WORKERS: ${ORCH_MAX_WORKERS:-2}
       ORCH_MAX_ATTEMPTS: ${ORCH_MAX_ATTEMPTS:-2}
       ORCH_TOKEN_BUDGET: ${ORCH_TOKEN_BUDGET:-1000000}
