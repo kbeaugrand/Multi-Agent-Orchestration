@@ -366,7 +366,13 @@ def session(
     outcome = answer["outcome"]
     replies = _answers(str(outcome.get("stdout", "")))
     if 1 not in replies:
-        raise McpSessionError(f"{name} did not answer initialize (exit {outcome.get('exit_code')})")
+        # The container's own words, not just its code: a server that exits 127 has told the
+        # truth about why on stderr, and dropping it left a code nobody could act on (#200).
+        said = " ".join(str(outcome.get("stderr", "")).split())[-600:]
+        raise McpSessionError(
+            f"{name} did not answer initialize (exit {outcome.get('exit_code')})"
+            + (f": {said}" if said else "")
+        )
     tools: list[str] = []
     listed = replies.get(2, {}).get("result", {}).get("tools")
     if isinstance(listed, list):
@@ -389,6 +395,9 @@ def session(
         "result": result,
         "exit_code": int(outcome.get("exit_code", 0)),
         "duration_s": float(outcome.get("duration_s", 0.0)),
+        # Kept in the result so a person debugging a server that will not start sees what it
+        # said, without needing the job log (#200).
+        "stderr": " ".join(str(outcome.get("stderr", "")).split())[-600:],
     }
 
 

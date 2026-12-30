@@ -897,6 +897,41 @@ jobs:
           echo "== registry row =="
           docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c 'ls /workspace/runs/*/registry.sqlite >/dev/null && echo registry present'
 
+      - name: a worker drives the browser through the MCP
+        # #200: the browser server is the one MCP allowed a network, and the proof is a real
+        # page opened through it. The step is deliberately loud on failure: the job log needs
+        # admin rights to read back, so what the container said is emitted as an annotation.
+        env:
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
+          ORCH_WEB_ALLOWED_HOSTS: pages
+        run: |
+          set +e
+          docker build -f docker/Dockerfile --target mcp-playwright -t orchestra-mcp-playwright:local . >/tmp/mcp-build.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            tail -20 /tmp/mcp-build.log | while IFS= read -r line; do echo "::error::build: ${line//\%/%25}"; done
+            exit $status
+          fi
+          docker compose --profile web up -d trigger webproxy pages
+          printf 'y\n' | docker compose run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
+            orchestra-cli mcp install --name playwright --dir /workspace/mcp --index /data/mcp/index.json
+          out=$(docker compose run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
+            orchestra-cli mcp call --name playwright --dir /workspace/mcp --unit ci-browser --agent lead \
+              --tool browser_navigate --arguments '{"url":"http://pages/"}' 2>&1)
+          status=$?
+          echo "$out" | tail -40
+          if [ "$status" -ne 0 ]; then
+            echo "$out" | tail -12 | while IFS= read -r line; do echo "::error::mcp: ${line//\%/%25}"; done
+            docker compose logs --no-color trigger | tail -10 | while IFS= read -r line; do
+              echo "::error::trigger: ${line//\%/%25}"
+            done
+            exit $status
+          fi
+          echo "$out" | grep -q '"server": "playwright"' || { echo "::error::the answer came from another server"; exit 1; }
+          echo "$out" | grep -q 'pages' || { echo "::error::the browser did not load the page"; exit 1; }
+
       - name: the scheduler cannot plan, and has no way out
         run: |
           docker compose run --rm --no-TTY --entrypoint sh scheduler -c '

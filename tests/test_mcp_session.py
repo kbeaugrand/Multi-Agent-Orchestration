@@ -104,6 +104,26 @@ class SessionTest(unittest.TestCase):
                     "echo-local", install_dir=install_dir, queue_dir=Path(tmp), unit_id="u1"
                 )
 
+    def test_a_server_that_cannot_start_says_why(self) -> None:
+        """Exit 127 alone is a code nobody can act on: the container's stderr comes with it (#200).
+
+        The Playwright server exited 127 through the trigger while the same command worked by
+        hand, and the error carried only the number. Whatever the container printed is the
+        evidence, so it belongs in the message.
+        """
+        refusal = _outcome("")
+        refusal["outcome"]["exit_code"] = 127
+        refusal["outcome"]["stderr"] = "sh: 1: exec: node: not found\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            install_dir = _install(Path(tmp))
+            with mock.patch("orchestra.queue.submit", return_value="r1"), mock.patch(
+                "orchestra.queue.await_result", return_value=refusal
+            ), self.assertRaises(mcpmod.McpSessionError) as caught:
+                mcpmod.session("echo-local", install_dir=install_dir, queue_dir=Path(tmp), unit_id="u1")
+        message = str(caught.exception)
+        self.assertIn("127", message)
+        self.assertIn("node: not found", message)
+
     def test_a_refused_tool_call_is_an_error(self) -> None:
         refusal = json.dumps({"jsonrpc": "2.0", "id": 3, "error": {"code": -32601, "message": "no"}})
         with tempfile.TemporaryDirectory() as tmp:
