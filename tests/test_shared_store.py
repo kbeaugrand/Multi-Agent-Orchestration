@@ -1,7 +1,15 @@
 """The shared area of a run, and the grants that bound each agent's reach into it."""
 
+import contextlib
+import io
+import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
+from orchestra import cli
 from orchestra.publish import S3Client, S3Config
 from orchestra.sandbox import PathEscape, QuotaExceeded
 from orchestra.shared_store import (
@@ -10,6 +18,7 @@ from orchestra.shared_store import (
     SharedArea,
     SharedStoreUnavailable,
     area_from_env,
+    bucket_grants,
     console_grant,
     identities_document,
     key,
@@ -109,6 +118,85 @@ class GrantTests(unittest.TestCase):
         self.assertEqual(console.write, ())
         self.assertEqual(console.read, ("runs/run-1/",))
         self.assertFalse([action for action in console.actions(BUCKET) if action.startswith("Write")])
+
+
+class StackCredentialTests(unittest.TestCase):
+    """The two credentials the stack itself holds: the orchestrator writes, the console reads.
+
+    The point of the pair is that the process serving pages to a browser cannot replace one,
+    so the console grant is asserted to carry no write and no admin, and the file the store
+    starts from is asserted to say so.
+    """
+
+    ENV = {
+        "ORCH_S3_BUCKET": "pages",
+        "ORCH_S3_ACCESS_KEY": "orchestra-key",
+        "ORCH_S3_SECRET_KEY": "orchestra-secret",
+        "ORCH_S3_CONSOLE_ACCESS_KEY": "console-key",
+        "ORCH_S3_CONSOLE_SECRET_KEY": "console-secret",
+    }
+
+    def test_the_orchestrator_administers_and_the_console_only_reads(self):
+        orchestrator, console = bucket_grants()
+        self.assertTrue(orchestrator.admin)
+        self.assertIn("Admin", orchestrator.actions(BUCKET))
+        self.assertIn(f"Write:{BUCKET}/*", orchestrator.actions(BUCKET))
+        console_actions = console.actions(BUCKET)
+        self.assertIn(f"Read:{BUCKET}/*", console_actions)
+        self.assertIn(f"List:{BUCKET}", console_actions)
+        self.assertEqual(
+            [action for action in console_actions if action.startswith(("Write", "Admin"))], [],
+            "the console credential can write: the read-only promise is empty",
+        )
+
+    def test_no_grant_built_from_a_contract_carries_admin(self):
+        # A unit that could administer the bucket could mint itself a wider credential, which
+        # is the one thing the per-unit grant exists to prevent.
+        for grant in (unit_grant("run-1", "a", []), lead_grant("run-1"), console_grant("run-1")):
+            self.assertFalse(grant.admin)
+
+    def _run(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_command_writes_two_identities_and_prints_no_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "keys" / "s3-identities.json"
+            with mock.patch.dict(os.environ, self.ENV, clear=False):
+                code, printed, _ = self._run(["store-identities", "--out", str(target)])
+            self.assertEqual(code, 0, printed)
+            document = json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual([item["name"] for item in document["identities"]], ["orchestra", "console"])
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            # The file holds the secrets; the terminal never does.
+            self.assertNotIn("orchestra-secret", printed)
+            self.assertNotIn("console-secret", printed)
+            console_actions = document["identities"][1]["actions"]
+            self.assertEqual(
+                [action for action in console_actions if action.startswith(("Write", "Admin"))], []
+            )
+
+    def test_one_key_in_both_slots_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "s3-identities.json"
+            env = dict(self.ENV, ORCH_S3_CONSOLE_ACCESS_KEY="orchestra-key")
+            with mock.patch.dict(os.environ, env, clear=False):
+                code, _, err = self._run(["store-identities", "--out", str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn("the console would be able to write", err)
+            self.assertFalse(target.exists(), "a refused document was written anyway")
+
+    def test_a_missing_key_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "s3-identities.json"
+            env = dict(self.ENV, ORCH_S3_CONSOLE_SECRET_KEY="")
+            with mock.patch.dict(os.environ, env, clear=False):
+                code, _, err = self._run(["store-identities", "--out", str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn("ORCH_S3_CONSOLE_SECRET_KEY", err)
+            self.assertNotIn("orchestra-secret", err)
 
 
 class PolicyDocumentTests(unittest.TestCase):
@@ -422,3 +510,76 @@ class ListingTests(unittest.TestCase):
             key = hmac.new(key, part.encode(), hashlib.sha256).digest()
         expected = hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest()
         self.assertIn(f"Signature={expected}", captured["authorization"])
+
+
+class StoreAccessTests(unittest.TestCase):
+    """The orchestrator mints the unit's credential; a store that refuses fails the unit."""
+
+    def test_no_store_means_no_store_environment(self):
+        from orchestra.execution import store_access
+
+        plain, secret = store_access("run-1", "u1", [], {})
+        self.assertEqual((plain, secret), ({}, {}))
+
+    def test_a_configured_store_hands_the_unit_its_prefixes_and_its_key(self):
+        from unittest import mock
+
+        from orchestra import execution
+
+        class Admin:
+            def __init__(self, config):
+                pass
+
+            def mint(self, name, grant, bucket):
+                from orchestra.shared_store import Credential
+
+                self.name = name
+                return Credential(name, "MINTEDKEY", "MINTEDSECRET")
+
+        with mock.patch("orchestra.shared_store.IamAdmin", Admin):
+            plain, secret = execution.store_access(
+                "run-1", "u1", [],
+                {"ORCH_SHARED_STORE": "1", "ORCH_S3_URL": "http://seaweedfs:8333",
+                 "ORCH_S3_ACCESS_KEY": "a", "ORCH_S3_SECRET_KEY": "s", "ORCH_S3_BUCKET": "pages"},
+            )
+        self.assertEqual(plain["ORCH_SHARED_STORE"], "1")
+        self.assertEqual(plain["ORCH_RUN_ID"], "run-1")
+        self.assertEqual(plain["ORCH_SHARED_WRITE_PREFIX"], "runs/run-1/units/u1/")
+        self.assertEqual(secret["ORCH_S3_SECRET_KEY"], "MINTEDSECRET")
+
+    def test_a_store_configured_for_pages_but_not_asked_for_mints_nothing(self):
+        # The isolation check runs inside a container that has the store configured for pages:
+        # minting a credential there would fail on a store that cannot mint, for a shared area
+        # the run never asked for.
+        from orchestra.execution import store_access
+
+        plain, secret = store_access(
+            "run-1", "u1", [],
+            {"ORCH_S3_URL": "http://seaweedfs:8333", "ORCH_S3_ACCESS_KEY": "a",
+             "ORCH_S3_SECRET_KEY": "s", "ORCH_S3_BUCKET": "pages"},
+        )
+        self.assertEqual((plain, secret), ({}, {}))
+
+    def test_a_store_that_refuses_to_mint_fails_the_unit_by_name(self):
+        from unittest import mock
+
+        from orchestra import execution
+        from orchestra.execution import ExecutionError
+
+        class Admin:
+            def __init__(self, config):
+                pass
+
+            def mint(self, name, grant, bucket):
+                from orchestra.shared_store import CredentialError
+
+                raise CredentialError("the store refused CreateUser: HTTP 403")
+
+        with mock.patch("orchestra.shared_store.IamAdmin", Admin), self.assertRaises(ExecutionError) as caught:
+            execution.store_access(
+                "run-1", "u1", [],
+                {"ORCH_SHARED_STORE": "1", "ORCH_S3_URL": "http://seaweedfs:8333",
+                 "ORCH_S3_ACCESS_KEY": "a", "ORCH_S3_SECRET_KEY": "s"},
+            )
+        self.assertIn("u1", str(caught.exception))
+        self.assertIn("HTTP 403", str(caught.exception))

@@ -188,3 +188,40 @@ class Sandbox:
 
     def writable_bytes_left(self) -> int:
         return max(0, self.write_quota_bytes - self.bytes_written)
+
+
+def _truthy(value: object) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def open_sandbox(workspace_root: Path, inputs_root: Path, write_quota_bytes: int,
+                 env: dict[str, str] | None = None) -> Sandbox:
+    """The sandbox for one process: local, or with the run's shared area in the store.
+
+    One place decides, so no caller carries a branch and no caller can forget. With
+    ``ORCH_SHARED_STORE`` set, the run's shared area is read and written through the store
+    instead of the workspace mount. A store that is configured but incomplete raises a named
+    failure rather than falling back to the local directory: a fallback would put artefacts
+    where no other container looks, which is the quiet wrong answer this exists to prevent.
+    """
+    environment = dict(os.environ if env is None else env)
+    if not _truthy(environment.get("ORCH_SHARED_STORE")):
+        return Sandbox(workspace_root, inputs_root, write_quota_bytes)
+    # Imported here: shared_store imports this module for its path cleaning.
+    from .publish import S3Client, config_from_env
+    from .shared_store import SharedStoreUnavailable, area_from_env
+
+    run_id = str(environment.get("ORCH_RUN_ID", "")).strip()
+    if not run_id:
+        raise SharedStoreUnavailable("ORCH_SHARED_STORE is set but ORCH_RUN_ID is empty")
+    config = config_from_env(environment)
+    if config is None:
+        raise SharedStoreUnavailable(
+            "ORCH_SHARED_STORE is set but no store is configured: set ORCH_S3_URL, "
+            "ORCH_S3_ACCESS_KEY and ORCH_S3_SECRET_KEY"
+        )
+    quota = str(environment.get("ORCH_SHARED_QUOTA_BYTES", "")).strip()
+    area = area_from_env(
+        S3Client(config), run_id, quota_bytes=int(quota) if quota else write_quota_bytes
+    )
+    return Sandbox(workspace_root, inputs_root, write_quota_bytes, store=area)

@@ -24,7 +24,7 @@ from ..jsonio import JSONExtractionError, extract_json
 from ..knowledge import KINDS, PREDICATES
 from ..memory import SCOPES
 from ..providers import build_provider
-from ..sandbox import Sandbox
+from ..sandbox import Sandbox, open_sandbox
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "worker.md"
 
@@ -640,7 +640,7 @@ def main(argv: list[str] | None = None) -> int:
     contract = TaskContract.from_dict(
         json.loads(contract_path.read_text(encoding="utf-8")), installed_mcp=installed, run_id=run_id
     )
-    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
     provider = build_provider(config)
     skill_scan = None
     skill_path = str(contract.payload.get("skill_path") or "")

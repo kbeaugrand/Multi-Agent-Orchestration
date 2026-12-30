@@ -2,7 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from orchestra.sandbox import PathEscape, QuotaExceeded, Sandbox
+from orchestra.sandbox import PathEscape, QuotaExceeded, Sandbox, open_sandbox
+from orchestra.shared_store import SharedStoreUnavailable
 
 
 class SandboxTests(unittest.TestCase):
@@ -137,3 +138,50 @@ class SharedAreaTests(unittest.TestCase):
         sandbox = self.sandbox(store)
         sandbox.write_text("runs/run-2/shared/x.md", "not mine")
         self.assertEqual(store.objects, {})
+class OpenSandboxTests(unittest.TestCase):
+    """One factory decides where the shared area lives, so no caller carries a branch."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.workspace = root / "workspace"
+        self.inputs = root / "inputs"
+        self.workspace.mkdir()
+        self.inputs.mkdir()
+        self.store_env = {
+            "ORCH_SHARED_STORE": "1",
+            "ORCH_RUN_ID": "run-1",
+            "ORCH_S3_URL": "http://store:8333",
+            "ORCH_S3_ACCESS_KEY": "access",
+            "ORCH_S3_SECRET_KEY": "secret",
+            "ORCH_S3_BUCKET": "pages",
+        }
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_without_the_switch_the_sandbox_is_the_local_one(self) -> None:
+        sandbox = open_sandbox(self.workspace, self.inputs, 1024, env={})
+        self.assertIsNone(sandbox.store)
+
+    def test_the_switch_without_a_run_id_is_a_named_failure(self) -> None:
+        # A store that is asked for but incomplete must not fall back to the local directory:
+        # the artefacts would land where no other container looks.
+        with self.assertRaises(SharedStoreUnavailable) as caught:
+            open_sandbox(self.workspace, self.inputs, 1024, env={"ORCH_SHARED_STORE": "1"})
+        self.assertIn("ORCH_RUN_ID", str(caught.exception))
+
+    def test_the_switch_without_a_store_is_a_named_failure(self) -> None:
+        with self.assertRaises(SharedStoreUnavailable) as caught:
+            open_sandbox(self.workspace, self.inputs, 1024,
+                         env={"ORCH_SHARED_STORE": "1", "ORCH_RUN_ID": "run-1"})
+        self.assertIn("ORCH_S3_URL", str(caught.exception))
+
+    def test_with_a_store_the_shared_area_is_the_store(self) -> None:
+        sandbox = open_sandbox(self.workspace, self.inputs, 1024, env=self.store_env)
+        self.assertIsNotNone(sandbox.store)
+        assert sandbox.store is not None
+        self.assertEqual(sandbox.store.run_id, "run-1")
+        # Paths outside the shared area keep their local meaning.
+        self.assertEqual(sandbox._shared("runs/run-1/report.md"), None)
+        self.assertEqual(sandbox._shared("runs/run-1/shared/notes.md"), "notes.md")

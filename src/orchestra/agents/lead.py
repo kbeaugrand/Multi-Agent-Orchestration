@@ -44,7 +44,7 @@ from ..observability import EventLog, render_report
 from ..providers import build_provider
 from ..reconcile import LOCK_NAME, RunLock, reconcile_runs
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
-from ..sandbox import Sandbox
+from ..sandbox import open_sandbox
 from ..session_history import SessionHistory
 from ..skills.store import SkillStore
 from . import definitions, skill_writer
@@ -181,7 +181,7 @@ class Lead:
     def __init__(self, config: Config, task: str) -> None:
         self.config = config
         self.task = task
-        self.sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+        self.sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
         self.artifacts = ArtifactStore(self.sandbox)
         self.provider = build_provider(config)
         self.budget = Budget(

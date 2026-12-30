@@ -396,7 +396,7 @@ change `ORCH_VAULT_TOKEN`, the new value is registered on the next start of the 
 
 ## Quickstart
 
-Docker (the intended way). **Four** values are required in `.env`, and compose refuses to
+Docker (the intended way). **Six** values are required in `.env`, and compose refuses to
 start without any of them - it names the missing one instead of starting something half
 configured:
 
@@ -407,7 +407,14 @@ cp .env.example .env
 #                       the application policy on start; it is not a root token
 # ORCH_S3_ACCESS_KEY:   the store's access key (the page store, SeaweedFS)
 # ORCH_S3_SECRET_KEY:   the store's secret key
+# ORCH_S3_CONSOLE_ACCESS_KEY:  the console's own store key, read-only, and a different value
+# ORCH_S3_CONSOLE_SECRET_KEY:  the console's own store secret
 ```
+
+The two pairs are not decoration: the store starts from an identities file that
+`store-identities` writes from these values before the store itself starts, so the
+orchestrator can publish and the console can only read. With one pair for both, a page served
+to a browser would be served by the process that could also replace it.
 
 Nothing else changes on Windows: every value is read from `.env`, not exported by a shell.
 

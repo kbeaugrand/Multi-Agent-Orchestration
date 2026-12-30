@@ -9,7 +9,9 @@ granted the same for its own - and then tries, with ``a``'s credential, to touch
 """
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 from orchestra.publish import PublishError, S3Client, S3Config
 from orchestra.shared_store import SharedArea
@@ -73,6 +75,26 @@ class PrefixPolicyTests(unittest.TestCase):
             self.unit_a.put("runs/someone-else/shared/x.txt", b"nope")
         self.assertIn("403", str(caught.exception))
 
+    def test_the_console_credential_reads_what_the_orchestrator_published(self) -> None:
+        console = store_from(os.environ, os.environ.get("ORCH_S3_CONSOLE_ACCESS_KEY", ""),
+                             os.environ.get("ORCH_S3_CONSOLE_SECRET_KEY", ""))
+        if console is None:
+            self.skipTest("no console credential configured")
+        assert self.admin is not None
+        self.admin.put(f"runs/{RUN}/index.html", b"<html>published</html>")
+        self.assertEqual(console.get(f"runs/{RUN}/index.html"), b"<html>published</html>")
+
+    def test_the_console_credential_cannot_replace_a_page(self) -> None:
+        # The console serves pages to a browser; a console that could write would be able to
+        # serve something the run never published.
+        console = store_from(os.environ, os.environ.get("ORCH_S3_CONSOLE_ACCESS_KEY", ""),
+                             os.environ.get("ORCH_S3_CONSOLE_SECRET_KEY", ""))
+        if console is None:
+            self.skipTest("no console credential configured")
+        with self.assertRaises(PublishError) as caught:
+            console.put(f"runs/{RUN}/index.html", b"<html>replaced</html>")
+        self.assertIn("403", str(caught.exception))
+
     def test_the_shared_area_still_obeys_the_write_quota(self) -> None:
         assert self.unit_a is not None
         area = SharedArea(self.unit_a, RUN, quota_bytes=4)
@@ -81,6 +103,40 @@ class PrefixPolicyTests(unittest.TestCase):
 
         with self.assertRaises(QuotaExceeded):
             area.write("more.txt", b"5")
+
+
+class SandboxStoreTests(unittest.TestCase):
+    """The sandbox writes the run's shared area to the store, with a real credential.
+
+    This is the half that works today: the orchestrator's own credential, a real store, and a
+    path under `runs/<run>/shared/` that lands in the bucket instead of the workspace mount.
+    The other half - a credential minted per unit - is #162: the store answers 403 on
+    CreateUser, so it cannot be proven here yet.
+    """
+
+    def test_the_shared_area_is_written_to_the_store(self) -> None:
+        from orchestra.sandbox import open_sandbox
+
+        env = dict(os.environ)
+        url = env.get("ORCH_S3_URL", "").strip()
+        if not url or not env.get("ORCH_S3_ACCESS_KEY"):
+            self.skipTest("no store configured")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "workspace").mkdir()
+            (root / "inputs").mkdir()
+            sandbox = open_sandbox(
+                root / "workspace", root / "inputs", 8 * 1024 * 1024,
+                env=dict(env, ORCH_SHARED_STORE="1", ORCH_RUN_ID="ci-sandbox"),
+            )
+            sandbox.write_text("runs/ci-sandbox/shared/from-sandbox.txt", "through the store")
+            self.assertEqual(
+                sandbox.read_text("runs/ci-sandbox/shared/from-sandbox.txt"), "through the store"
+            )
+            # And it is really in the store, not in the directory the sandbox was given.
+            self.assertFalse(
+                (root / "workspace" / "runs" / "ci-sandbox" / "shared" / "from-sandbox.txt").exists()
+            )
 
 
 if __name__ == "__main__":

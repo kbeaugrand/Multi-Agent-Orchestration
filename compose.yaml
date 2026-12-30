@@ -141,6 +141,10 @@ services:
       ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
       ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
       ORCH_S3_BUCKET: pages
+      # Not enabled yet: the store still refuses to mint a unit's credential (#162), and a
+      # demo that cannot start a unit is worse than a demo that keeps the directory. Set it to
+      # "1" to exercise the store once that issue is closed.
+      ORCH_SHARED_STORE: "0"
       ORCH_PROVIDER: mock
       ORCH_MAX_WORKERS: "4"
       ORCH_MAX_ATTEMPTS: "2"
@@ -387,6 +391,42 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # The two credentials the page store recognises, written as the store's own `-s3.config`.
+  # The store authorises from that file or from one pair in the environment, never both, so
+  # the file is the only way to hand the console a key that cannot write. It is written by
+  # the application's own module (`orchestra store-identities`), not by hand: a document
+  # typed separately would drift from the code that reasons about grants.
+  store-identities:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: orchestra-demo:local
+    command: ["store-identities", "--out", "/keys/s3-identities.json"]
+    # One shot: write the file, exit 0, and the store starts on that success.
+    restart: "no"
+    # Root because the named volume is created root-owned and the image runs as nobody
+    # otherwise; nothing else is writable, and there is no network to use.
+    user: "0:0"
+    read_only: true
+    # HOME is /tmp in this image, and the root filesystem is read-only: without a tmpfs here
+    # anything that touches $HOME fails with EROFS.
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,mode=1777
+    network_mode: none
+    environment:
+      ORCH_S3_BUCKET: pages
+      ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
+      ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+      ORCH_S3_CONSOLE_ACCESS_KEY: "${ORCH_S3_CONSOLE_ACCESS_KEY:?set ORCH_S3_CONSOLE_ACCESS_KEY in .env}"
+      ORCH_S3_CONSOLE_SECRET_KEY: "${ORCH_S3_CONSOLE_SECRET_KEY:?set ORCH_S3_CONSOLE_SECRET_KEY in .env}"
+    volumes:
+      - storekeys:/keys
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+
   # The page store. SeaweedFS speaks the S3 API through its gateway, so a run publishes a
   # page with a signed HTTP request and the project installs no client library. No host
   # port: it is reachable from the compose network and from nothing else, and its network
@@ -394,16 +434,21 @@ services:
   seaweedfs:
     image: chrislusf/seaweedfs:4.59
     restart: "no"
-    # The image's own entrypoint runs `weed mini`, which is the supported single-node
-    # shape: master, volume server, filer and the S3 gateway in one process, with the
-    # credentials and the bucket taken from the environment. Naming the subcommand
-    # ourselves lost the credentials and the gateway answered 403.
+    # `weed mini` is the supported single-node shape: master, volume server, filer and the
+    # S3 gateway in one process. It runs from `-s3.config`, the identities file, so each
+    # credential is authorised against its own actions instead of every caller sharing the
+    # one pair in the environment. Naming the subcommand is what the entrypoint does
+    # anyway; the flags are explicit here because `-s3.config` has no environment form.
+    entrypoint: ["weed"]
+    command: ["mini", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json"]
+    depends_on:
+      store-identities:
+        condition: service_completed_successfully
     environment:
-      AWS_ACCESS_KEY_ID: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
-      AWS_SECRET_ACCESS_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
       S3_BUCKET: pages
     volumes:
       - seaweedfs:/data
+      - storekeys:/etc/seaweedfs:ro
     networks: [storage]
     cap_drop:
       - ALL
@@ -491,9 +536,13 @@ services:
       # application token can now write - handing it to a read-only viewer buys nothing.
       # The page it serves was already rendered and checked against the vault by the
       # orchestrator, which is the only thing that may read one.
+      #
+      # Its own store credential, and a read-only one: this process serves pages to a
+      # browser, so the one thing it must not be able to do is replace one. The pair is
+      # authorised by the identities file the store starts from.
       ORCH_S3_URL: "http://seaweedfs:8333"
-      ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
-      ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+      ORCH_S3_ACCESS_KEY: "${ORCH_S3_CONSOLE_ACCESS_KEY:?set ORCH_S3_CONSOLE_ACCESS_KEY in .env}"
+      ORCH_S3_SECRET_KEY: "${ORCH_S3_CONSOLE_SECRET_KEY:?set ORCH_S3_CONSOLE_SECRET_KEY in .env}"
       ORCH_S3_BUCKET: pages
     ports:
       - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
@@ -509,6 +558,8 @@ volumes:
   queue:
   schedule:
   fired:
+  # The identities file, written once by store-identities and read by the store.
+  storekeys:
   neo4j:
   openbao:
   openbao-keys:
