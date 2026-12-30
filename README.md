@@ -90,15 +90,10 @@ it, and the trigger names it instead of a host path. Three ways to read what a r
 ```sh
 docker compose --profile demo up -d console   # http://127.0.0.1:8080, every run
 make docker-fetch RUN=<run-id> DEST=./out     # one run, copied to ./out/<run-id>
-make docker-workspace-backup                  # the whole workspace, as a .tgz
 ```
 
-A `workspace/` directory from before this change is no longer read. Seed the volume from it
-once, then delete it if you like:
-
-```sh
-make docker-workspace-seed SEED=./workspace   # refuses a non-empty volume unless FORCE=1
-```
+A `workspace/` directory from before this change is no longer read: the volume starts empty,
+and that is deliberate. Nothing is migrated for you.
 
 ## Layout
 
@@ -169,10 +164,10 @@ Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
   once, complete, and the table that holds it refuses UPDATE on purpose.
 
 ```sh
-make catalog    # sessions, agents, skills, chain status and head hash
-make serve      # read-only console on http://127.0.0.1:8080, from the host
+docker compose --profile demo run --rm orchestra-cli catalog    # sessions, agents, skills, chain status and head hash
+docker compose --profile demo up -d console      # read-only console on http://127.0.0.1:8080, from the host
 make docker-up  # the whole stack, console included, on http://127.0.0.1:8080 (no run)
-make export     # the same pages as static HTML, for a machine with no port
+docker compose --profile demo run --rm orchestra-cli export --out /workspace/console     # the same pages as static HTML, for a machine with no port
 ```
 
 `make docker-up` starts the scheduler, the trigger and a `console`
@@ -649,7 +644,7 @@ model served by LM Studio on your machine:
 ```sh
 cp .env.example .env     # set ORCH_MODEL_LEAD to the model id LM Studio shows
 make docker-llm          # docker compose --profile llm run --rm orchestra-llm run
-make docker-netcheck     # what the container can actually reach
+docker compose --profile llm run --rm orchestra-llm-cli netcheck     # what the container can actually reach
 ```
 
 The model connection is entirely environment variables - endpoint, model id,
@@ -777,9 +772,9 @@ nothing drains them, because neither the `trigger` nor the `scheduler` is starte
 The sibling-container mode is three commands, and the Makefile wraps them:
 
 ```sh
-make docker-isolated        # demo, agent code in throwaway sibling containers
-make docker-llm-isolated    # same, with the llm profile and a real model
-make docker-isolated-down   # stop the trigger and the scheduler
+make docker-demo        # demo, agent code in throwaway sibling containers
+make docker-llm    # same, with the llm profile and a real model
+docker compose --profile llm down   # stop the trigger and the scheduler
 ```
 
 What the mode buys: each unit runs in its own container with one mount, no

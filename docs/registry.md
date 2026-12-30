@@ -85,8 +85,8 @@ run confirms v2 and reuses it.
 ## The console
 
 ```sh
-make serve            # http://127.0.0.1:8080, live, read-only
-make export           # static HTML in workspace/console/
+make docker-up        # http://127.0.0.1:8080, live, read-only
+docker compose --profile demo run --rm orchestra-cli export --out /workspace/console
 ```
 
 Pages: sessions, one session (units, verdicts, every exchange with its hash), agents,
