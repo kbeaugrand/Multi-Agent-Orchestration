@@ -486,11 +486,16 @@ rather than typed by hand:
 - the orchestrator mints a unit's credential through the store's IAM API at the moment the
   unit starts, hands it over as environment variables, and the container dies with it. If the
   store refuses to mint, the unit fails and the error names the unit: running it without the
-  shared area would write artefacts nobody else can read. **This half is not enabled yet**:
-  the store answers 403 on `CreateUser` from an identities-file credential (#162), so
-  `ORCH_SHARED_STORE` is off in compose and a run keeps the local directory until that is
-  solved. What is proven against a real store today is the console's read-only key, and the
-  sandbox writing the shared area with the orchestrator's own credential;
+  shared area would write artefacts nobody else can read. This needs the store's IAM write
+  operations, which are **off by default** (`-s3.iam.readOnly=true`; the refusal reads
+  "IAM write operations are disabled on this server", which is what #162 spent three attempts
+  guessing at): the store service starts with `-s3.iam.readOnly=false`, and the orchestrator's
+  identity is the only one that may use them - a unit's credential carries no `iam:` action
+  and no `Admin`. `ORCH_SHARED_STORE` stays off in compose until a run can revoke what it
+  minted (#159): a key that outlives its run is worse than a shared directory. Proven against
+  a real store in the `shared (seaweedfs)` CI job: the console's read-only key, the sandbox
+  writing the shared area with the orchestrator's own credential, and a minted credential
+  reaching its own prefix and being refused a sibling's;
 - the unit's container joins the `store` network, `internal: true`, whose only other member
   is the store. It reaches the store and nothing else: no gateway, no route out, no host port
   on the store itself.

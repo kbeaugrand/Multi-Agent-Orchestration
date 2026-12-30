@@ -292,9 +292,11 @@ services:
       # A plan may ask for a skill of its own and wait this long for it (#195). Zero, the
       # default, means it does not wait: a plan is never blocked on a proposal.
       ORCH_PLAN_SKILL_WAIT_S: ${ORCH_PLAN_SKILL_WAIT_S:-0}
-      # Not enabled yet: the store still refuses to mint a unit's credential (#162), and a
-      # demo that cannot start a unit is worse than a demo that keeps the directory. Set it to
-      # "1" to exercise the store once that issue is closed.
+      # Minting works since #162 (the store disables IAM writes by default; the store service
+      # above turns them on). Not enabled here yet: nothing revokes a unit's credential when
+      # the run ends (#159), and a demo that leaves a working key behind for every run is
+      # worse than a demo that keeps the directory. Set it to "1" to exercise the store once
+      # that issue is closed.
       ORCH_SHARED_STORE: "0"
       ORCH_PROVIDER: mock
       ORCH_MAX_WORKERS: "4"
@@ -700,7 +702,20 @@ services:
     # one pair in the environment. Naming the subcommand is what the entrypoint does
     # anyway; the flags are explicit here because `-s3.config` has no environment form.
     entrypoint: ["weed"]
-    command: ["mini", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3-identities.json"]
+    # IAM write operations are off by default (`-s3.iam.readOnly=true`), which is why the
+    # orchestrator could not mint a unit credential for so long (#162): the store answered
+    # "AccessDenied: IAM write operations are disabled on this server". Minting is the whole
+    # point of one admin identity, so they are on here, and only the orchestrator's key can
+    # use them - a unit's credential has no iam: action and no Admin.
+    command:
+      [
+        "mini",
+        "-dir=/data",
+        "-s3",
+        "-s3.port=8333",
+        "-s3.config=/etc/seaweedfs/s3-identities.json",
+        "-s3.iam.readOnly=false",
+      ]
     depends_on:
       store-identities:
         condition: service_completed_successfully

@@ -543,7 +543,8 @@ jobs:
           docker run -d --name seaweedfs -p 8333:8333 --entrypoint weed \
             -v /tmp/s3-identities.json:/etc/seaweedfs/s3.json:ro \
             chrislusf/seaweedfs:4.59 \
-            mini -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+            mini -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json \
+            -s3.iam.readOnly=false
           for attempt in $(seq 1 30); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
             if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi
@@ -577,9 +578,41 @@ jobs:
             test_a_unit_cannot_write_a_sibling_prefix \
             test_the_console_credential_reads_what_the_orchestrator_published \
             test_the_console_credential_cannot_replace_a_page \
-            test_the_shared_area_is_written_to_the_store; do
+            test_the_shared_area_is_written_to_the_store \
+            test_the_orchestrator_mints_a_unit_credential; do
             grep -q "$name) \.\.\. ok" /tmp/shared.log || { echo "$name did not pass against the store"; exit 1; }
           done
+
+      - name: what the store says about minting a credential
+        # #162: every attempt so far saw only "HTTP 403", which names neither the action the
+        # store wanted nor the code it answered with. This step asks the real store and puts
+        # its own words in the run's annotations, so the next change is decided on evidence
+        # instead of on a guess. It never fails the job: the diagnostic is the point.
+        env:
+          PYTHONPATH: src
+          ORCH_S3_URL: http://localhost:8333
+          ORCH_S3_BUCKET: pages
+          ORCH_S3_ACCESS_KEY: ci-shared-admin
+          ORCH_S3_SECRET_KEY: ci-shared-admin-secret
+        run: |
+          python - <<'PY'
+          import os
+          from orchestra.shared_store import CredentialError, IamAdmin, S3Config, unit_grant
+
+          config = S3Config(
+              endpoint=os.environ["ORCH_S3_URL"],
+              access_key=os.environ["ORCH_S3_ACCESS_KEY"],
+              secret_key=os.environ["ORCH_S3_SECRET_KEY"],
+              bucket=os.environ["ORCH_S3_BUCKET"],
+          )
+          try:
+              credential = IamAdmin(config).mint("ci-probe", unit_grant("ci-shared", "probe", []), "pages")
+              print(f"::warning::mint succeeded: access key {credential.access_key}")
+          except CredentialError as exc:
+              print(f"::warning::mint refused: {exc}")
+          except Exception as exc:  # noqa: BLE001 - the point is to see it, not to classify it
+              print(f"::warning::mint failed unexpectedly: {type(exc).__name__}: {exc}")
+          PY
 
   container:
     name: container isolation
