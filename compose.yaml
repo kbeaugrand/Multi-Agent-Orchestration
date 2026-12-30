@@ -567,6 +567,69 @@ services:
     mem_limit: 128m
     restart: "no"
 
+  vault-request:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: vault-request
+    image: orchestra-vault-request:local
+    profiles: ["web"]
+    # The one page a person fills in when a run needs a credential (#229). It serves a fixed
+    # template read from the store, and it writes what the person typed straight into the
+    # vault: the value never enters the run, and no model ever sees it.
+    command:
+      - "--listen"
+      - "0.0.0.0:8099"
+      - "--requests"
+      - "/queue/vault-requests"
+      - "--base-url"
+      - "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
+      - "--template"
+      - "/vault-request/request.html"
+    depends_on:
+      openbao: {condition: service_started}
+      seaweedfs: {condition: service_started}
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,mode=1777
+    volumes:
+      # The requests a run writes and the answer this service records: the same queue volume
+      # the containers use, in its own subdirectory.
+      - queue:/queue
+    networks:
+      # The published port needs a bridge with a gateway, which every internal network here
+      # deliberately lacks. Nothing else joins it, so this service reaches nothing in the
+      # stack except through the two networks below.
+      - credential
+      - storage
+      - secrets
+    environment:
+      # The template comes from the store, which is where the pages this stack serves live.
+      # A read-only credential on the pages bucket is all this needs to fetch it.
+      ORCH_S3_URL: "http://seaweedfs:8333"
+      ORCH_S3_ACCESS_KEY: "${ORCH_S3_CONSOLE_ACCESS_KEY:?set ORCH_S3_CONSOLE_ACCESS_KEY in .env}"
+      ORCH_S3_SECRET_KEY: "${ORCH_S3_CONSOLE_SECRET_KEY:?set ORCH_S3_CONSOLE_SECRET_KEY in .env}"
+      ORCH_S3_BUCKET: pages
+      ORCH_VAULT_URL: "http://openbao:8200"
+      # Its own token, and a write-only one: `create`/`update` on `ORCH_CREDENTIAL_*` and no
+      # read anywhere. The token that reads secrets stays with the orchestrator; handing it
+      # to the one container a person's browser reaches would make a filled form a way to
+      # read the whole vault.
+      # Not `:?`: a deployment that has not set this simply does not want the page, and
+      # compose refusing to parse the file would take the whole stack down for an optional
+      # service. The service itself refuses to start without it, with a named reason.
+      ORCH_VAULT_TOKEN: "${ORCH_VAULT_REQUEST_TOKEN:-}"
+      ORCH_VAULT_REQUEST_URL: "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
+    ports:
+      - "127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}:8099"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 128m
+    restart: "no"
+
   browser:
     # Built here rather than pulled: the sidecar needs the python package on the
     # interpreter it runs, and that is one line in a Dockerfile instead of a guess
@@ -762,6 +825,9 @@ services:
     environment:
       BAO_ADDR: "http://127.0.0.1:8200"
       ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
+      # The write-only token the credential page uses (#229). Empty means that service is not
+      # started, which is a valid deployment: nothing then asks a person for a password.
+      ORCH_VAULT_REQUEST_TOKEN: "${ORCH_VAULT_REQUEST_TOKEN:-}"
     volumes:
       # Fresh paths, not /openbao/file: a named volume seeded from the image inherits that
       # directory's owner, and this container has no capability to write as someone else.
@@ -769,6 +835,7 @@ services:
       - openbao-keys:/openbao/keyring
       - ./docker/openbao.hcl:/openbao/config/openbao.hcl:ro
       - ./docker/openbao-policy.hcl:/openbao/config/openbao-policy.hcl:ro
+      - ./docker/openbao-request-policy.hcl:/openbao/config/openbao-request-policy.hcl:ro
       - ./docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro
     networks: [secrets]
     cap_add:
@@ -820,6 +887,12 @@ services:
         volume:
           subpath: state
       - ./data:/data:ro
+      # The credential requests a run writes (#229). Read-only: the console shows the link,
+      # and the page service is the only thing that answers.
+      - type: volume
+        source: queue
+        target: /queue
+        read_only: true
     networks:
       - console
       # Read-only use of the graph, for the memory page. The console already reads the
@@ -843,6 +916,10 @@ services:
       ORCH_S3_ACCESS_KEY: "${ORCH_S3_CONSOLE_ACCESS_KEY:?set ORCH_S3_CONSOLE_ACCESS_KEY in .env}"
       ORCH_S3_SECRET_KEY: "${ORCH_S3_CONSOLE_SECRET_KEY:?set ORCH_S3_CONSOLE_SECRET_KEY in .env}"
       ORCH_S3_BUCKET: pages
+      # Where the requests are, and where the page that answers them is published: the
+      # console only builds the link a person clicks.
+      ORCH_QUEUE_DIR: /queue
+      ORCH_VAULT_REQUEST_URL: "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
     ports:
       - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
     cap_drop:
@@ -892,6 +969,10 @@ networks:
   # container joins it, so the console reaches nothing in the stack and nothing
   # reaches the console except through the loopback binding.
   console:
+    driver: bridge
+  # The credential page's bridge, for the same reason and with the same shape: a published
+  # port needs a network with a gateway, and this one carries that port and nothing else.
+  credential:
     driver: bridge
   # internal: no route off the Docker host network. The only other member is the
   # model relay; `orchestra netcheck` proves what is actually reachable on your

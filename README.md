@@ -542,7 +542,15 @@ cp .env.example .env
 # ORCH_S3_SECRET_KEY:   the store's secret key
 # ORCH_S3_CONSOLE_ACCESS_KEY:  the console's own store key, read-only, and a different value
 # ORCH_S3_CONSOLE_SECRET_KEY:  the console's own store secret
+# ORCH_VAULT_REQUEST_TOKEN:    a second random value, for the page that writes the vault. It
+#                              can create `ORCH_CREDENTIAL_*` and read nothing at all; leave
+#                              it empty and that page is simply not started (#229)
 ```
+
+The page that writes the vault is published on `127.0.0.1:8099` (`ORCH_VAULT_REQUEST_PORT`).
+When a run needs a password it cannot get any other way, it writes a request, shows you a link
+on the console, and waits; you fill the form, the value goes into the vault and never through
+the assistant, and the run carries on.
 
 The two pairs are not decoration: the store starts from an identities file that
 `store-identities` writes from these values before the store itself starts, so the

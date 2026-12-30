@@ -38,10 +38,12 @@ class Sidecar:
 
     def handle(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         """The protocol, without a browser in the way: testable on its own."""
-        if path not in {"/navigate", "/screenshot", "/fill"}:
+        if path not in {"/navigate", "/screenshot", "/fill", "/act"}:
             raise ValueError(f"unknown endpoint {path}")
         if path == "/fill":
             return self._fill(payload)
+        if path == "/act":
+            return self._act(payload)
         url = str(payload.get("url", ""))
         if not url.startswith(("http://", "https://")):
             raise ValueError("only http and https are accepted")
@@ -56,6 +58,11 @@ class Sidecar:
                 "title": page.title(),
                 "status": status,
                 "proxy": self.proxy,
+                # What the page says, and whether a form is standing in front of it (#229):
+                # a run that fell back to the browser needs both to decide whether it got
+                # its answer or has to ask the person for a credential.
+                "text": page.inner_text("body")[:4000],
+                "login": bool(page.query_selector("input[type=password]")),
             }
             if path == "/screenshot":
                 answer["png"] = base64.b64encode(page.screenshot(full_page=True)).decode("ascii")
@@ -78,6 +85,53 @@ class Sidecar:
         try:
             page.fill(selector, value)
             return {"filled": True, "selector": selector, "proxy": self.proxy}
+        finally:
+            page.close()
+
+
+    def _act(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Fill a form and submit it, in one session (#229).
+
+        `/fill` types one value into one selector and closes the page, which is enough to
+        prove a field is reachable and not enough to sign in: a login is a sequence, and the
+        page has to stay open from the first keystroke to the click. This does the sequence,
+        and it answers with where it landed and what the page says - never with the values.
+
+        The values arrive already resolved: the client reads them from the vault by name and
+        hands them over here, on the internal network. Nothing about them is logged, and the
+        answer carries the page's own words, not the form's contents.
+        """
+        url = str(payload.get("url", ""))
+        fields = payload.get("fields")
+        submit = str(payload.get("submit", ""))
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("only http and https are accepted")
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("act needs fields")
+        if not all(isinstance(name, str) and name for name in fields):
+            raise ValueError("act needs a selector per field")
+        if not self.proxy:
+            raise ValueError("the sidecar was started without a proxy")
+        page = self._ensure().new_page()
+        try:
+            response = page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            status = response.status if response is not None else 0
+            for selector, value in fields.items():
+                page.fill(selector, str(value))
+            if submit:
+                page.click(submit, timeout=30_000)
+                page.wait_for_load_state("domcontentloaded", timeout=60_000)
+            return {
+                "url": page.url,
+                "title": page.title(),
+                "status": status,
+                "text": page.inner_text("body")[:4000],
+                # The form that is still in front of us is the answer that matters: a site
+                # that rejected the password shows it again, and the caller must ask the
+                # person rather than retry the same value.
+                "login": bool(page.query_selector("input[type=password]")),
+                "proxy": self.proxy,
+            }
         finally:
             page.close()
 

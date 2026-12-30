@@ -76,8 +76,15 @@ class WebBrowser:
         host, port = self._decide(url, "GET")
         answer = self._post("/navigate", {"url": url})
         self._require_proxy(answer)
-        return {"url": str(answer.get("url", url)), "title": str(answer.get("title", "")), "host": host,
-                "port": port}
+        return {
+            "url": str(answer.get("url", url)),
+            "title": str(answer.get("title", "")),
+            "host": host,
+            "port": port,
+            "status": int(answer.get("status", 0) or 0),
+            "text": str(answer.get("text", "")),
+            "login": bool(answer.get("login")),
+        }
 
     def fill(self, selector: str, reference: str, *, vault: Vault, host: str = "") -> dict[str, Any]:
         """Type a vault secret into a field, and record its name, never its value.
@@ -104,6 +111,53 @@ class WebBrowser:
              "reason": f"filled secret://{name} into {selector}"}
         )
         return {"selector": selector, "secret": name}
+
+    def act(self, url: str, fields: dict[str, str], *, submit: str = "",
+            vault: Vault | None = None, resolve: Callable[[str], str] | None = None,
+            host: str = "") -> dict[str, Any]:
+        """Fill a form from the vault and submit it, in one session (#229).
+
+        A login is a sequence, and `/fill` closes the page after one selector. This keeps the
+        page open from the first field to the click, and answers with where it landed: the
+        caller needs `login` to decide whether the credential worked or has to be asked for
+        again.
+
+        The references are `secret://NAME`, as everywhere else: the value exists in this
+        process for the length of the call, is typed, and is dropped. What is recorded is the
+        name of each secret and the selector it went into, never a value.
+        """
+        self._decide(url, "POST")
+        resolved: dict[str, str] = {}
+        recorded: list[str] = []
+        lookup: Callable[[str], str]
+        if resolve is not None:
+            lookup = resolve
+        elif vault is not None:
+            lookup = vault.resolve
+        else:
+            raise WebRefused("act needs a vault or a resolver to read the references")
+        for selector, reference in fields.items():
+            if not reference.startswith("secret://"):
+                raise WebRefused(f"act takes secret:// references, not values: {reference!r}")
+            name = reference[len("secret://"):]
+            try:
+                resolved[selector] = lookup(reference)
+            except VaultError as exc:
+                raise WebRefused(str(exc)) from exc
+            recorded.append(f"secret://{name} into {selector}")
+        answer = self._post("/act", {"url": url, "fields": resolved, "submit": submit})
+        self._require_proxy(answer)
+        self.record(
+            {"host": host, "port": 0, "method": "ACT", "allowed": True,
+             "reason": "filled " + ", ".join(recorded) + (f" then clicked {submit}" if submit else "")}
+        )
+        return {
+            "url": str(answer.get("url", url)),
+            "title": str(answer.get("title", "")),
+            "status": int(answer.get("status", 0) or 0),
+            "text": str(answer.get("text", "")),
+            "login": bool(answer.get("login")),
+        }
 
     def screenshot(self, url: str, name: str = "page") -> Path:
         self._decide(url, "GET")

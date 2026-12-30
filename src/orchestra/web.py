@@ -203,6 +203,7 @@ class Console:
         schedule_dir: Path | None = None,
         fired_dir: Path | None = None,
         mcp_dir: Path | None = None,
+        queue_dir: Path | None = None,
     ) -> None:
         self.workspace = Path(workspace)
         self.catalog_path = catalog_path(self.workspace)
@@ -210,6 +211,9 @@ class Console:
         self.schedule_dir = schedule_dir
         self.fired_dir = fired_dir
         self.mcp_dir = mcp_dir
+        #: Where a run writes a credential request (#229). The console only reads it, and it
+        #: is where the person finds the link to the one page that writes the vault.
+        self.queue_dir = queue_dir
 
     # -- data ---------------------------------------------------------------
     def _catalog(self) -> Catalog:
@@ -252,6 +256,7 @@ class Console:
             ("/agents", "Agents", "agents"),
             ("/skills", "Skills", "skills"),
             ("/schedules", "Schedules", "schedules"),
+            ("/credentials", "Credentials", "credentials"),
             ("/mcp", "MCP", "mcp"),
             ("/memory", "Memory", "memory"),
             ("/web", "Web", "web"),
@@ -851,6 +856,39 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
 <tbody>{rows or '<tr><td colspan="6" class="muted">no schedules</td></tr>'}</tbody></table>"""
         return Page("Schedules", body, "schedules")
 
+    def page_credentials(self) -> Page:
+        """The credential requests still waiting for a person (#229).
+
+        Read-only: the request directory has two writers already - the run that asks and the
+        page service that answers - and a console form would be a third. What this page adds
+        is the link, where the person already is, instead of a line in a log.
+        """
+        from .credential_request import RequestError, RequestStore
+
+        requests = []
+        if self.queue_dir:
+            try:
+                requests = RequestStore(Path(self.queue_dir) / "vault-requests").pending()
+            except (RequestError, OSError):
+                requests = []
+        base = os.environ.get("ORCH_VAULT_REQUEST_URL", "").strip() or "http://127.0.0.1:8099"
+        rows = ""
+        for request in requests:
+            rows += (
+                f"<tr><td>{esc(request.site)}</td><td>{esc(request.run_id)}</td>"
+                f"<td>{esc(request.unit)}</td><td>{esc(request.reason)}</td>"
+                f'<td><a href="{esc(request.link(base))}">fill it in</a></td>'
+                f"<td>{esc(request.expires_at)}</td></tr>"
+            )
+        body = f"""<h1>Credentials</h1>
+<p class="muted">A run that needs a password it cannot get any other way asks here. The form
+writes straight into the vault: what you type is never shown to the assistant and never stored
+in the run. {len(requests)} request(s) waiting.</p>
+<table><thead><tr><th>site</th><th>run</th><th>unit</th><th>why</th><th>link</th>
+<th>expires</th></tr></thead>
+<tbody>{rows or '<tr><td colspan="6" class="muted">nothing is waiting</td></tr>'}</tbody></table>"""
+        return Page("Credentials", body, "credentials")
+
     def _mcp_calls(self, limit: int = 50) -> list[dict[str, Any]]:
         """MCP calls are registry events, one per run directory."""
         rows: list[dict[str, Any]] = []
@@ -1256,6 +1294,8 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             return 200, self._shell(self.page_mcp())
         if route == "/schedules":
             return 200, self._shell(self.page_schedules())
+        if route == "/credentials":
+            return 200, self._shell(self.page_credentials())
         if route == "/chain":
             return 200, self._shell(self.page_chain())
         if route.startswith("/session/"):
@@ -1394,11 +1434,13 @@ def serve(workspace: Path, host: str = "127.0.0.1", port: int = 8080) -> Threadi
     schedule_dir = _os.environ.get("ORCH_SCHEDULE_DIR", "").strip()
     fired_dir = _os.environ.get("ORCH_SCHEDULE_FIRED_DIR", "").strip()
     mcp_dir = _os.environ.get("ORCH_MCP_DIR", "").strip()
+    queue_dir = _os.environ.get("ORCH_QUEUE_DIR", "").strip()
     console = Console(
         workspace,
         schedule_dir=Path(schedule_dir) if schedule_dir else None,
         fired_dir=Path(fired_dir) if fired_dir else None,
         mcp_dir=Path(mcp_dir) if mcp_dir else None,
+        queue_dir=Path(queue_dir) if queue_dir else None,
     )
     if not console.catalog_path.is_file():
         raise FileNotFoundError(f"no catalog at {console.catalog_path}: run the demo first, then open the console")

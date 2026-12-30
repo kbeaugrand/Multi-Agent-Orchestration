@@ -10,6 +10,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from orchestra.vault import Vault
 from orchestra.webbrowser import WebBrowser, WebRefused
 from orchestra.webproxy import parse_allowlist
 
@@ -64,6 +65,35 @@ class WebBrowserTest(unittest.TestCase):
             run_dir=self.run_dir,
             record=self.steps.append,
         )
+
+    def test_act_fills_from_the_vault_and_records_names_not_values(self) -> None:
+        vault_file = Path(self.tmp.name) / "vault.env"
+        vault_file.write_text("SHOP_USER=kevin\nSHOP_PASS=hunter2\n", encoding="utf-8")
+        answer = self._browser().act(
+            "https://example.com/login",
+            {"#user": "secret://SHOP_USER", "#pass": "secret://SHOP_PASS"},
+            submit="#go",
+            vault=Vault(vault_file),
+            host="example.com",
+        )
+        self.assertEqual(answer["title"], "a page")
+        recorded = json.dumps(self.steps)
+        self.assertIn("secret://SHOP_PASS into #pass", recorded)
+        self.assertIn("then clicked #go", recorded)
+        self.assertNotIn("hunter2", recorded)
+
+    def test_act_refuses_a_literal_value_instead_of_a_reference(self) -> None:
+        with self.assertRaises(WebRefused):
+            self._browser().act("https://example.com/login", {"#pass": "hunter2"},
+                                vault=Vault(None))
+
+    def test_act_reports_whether_the_form_is_still_in_front_of_us(self) -> None:
+        vault_file = Path(self.tmp.name) / "vault2.env"
+        vault_file.write_text("SHOP_PASS=hunter2\n", encoding="utf-8")
+        answer = self._browser().act("https://example.com/login",
+                                     {"#pass": "secret://SHOP_PASS"},
+                                     vault=Vault(vault_file), submit="#go")
+        self.assertFalse(answer["login"])
 
     def test_navigate_returns_the_page_and_records_the_decision(self) -> None:
         page = self._browser().navigate("https://example.com/docs")
