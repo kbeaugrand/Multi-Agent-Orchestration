@@ -140,27 +140,112 @@ class Toolbox:
         body: str = "",
         content_type: str = "application/json",
     ) -> dict[str, Any]:
-        """Read one page through the proxy, and report a refusal instead of failing the unit.
+        """Read one page through the proxy, then through the browser if the API is refused.
 
         The allowlist is the proxy's own matcher, so a unit that asks for a host the deployment
         did not allow gets the reason as an observation and can carry on with what it has (#200).
+
+        A site that answers its API with a wall - a 403, a login page, HTML where JSON was
+        promised - is the case the fallback exists for (#229): the same intent is tried once
+        through the browser sidecar. When that lands on a sign-in, the unit does not guess: it
+        writes a credential request, hands the model the link, and the person fills it. The
+        value goes from the vault to the page, never through this process or the model.
         """
         if self.config is None:  # pragma: no cover - every real worker has a config
             raise ToolDenied("web.fetch needs a configured runtime")
-        from ..webfetch import FetchRefused, fetch
+        from ..webactions import Action, ActionRefused, NeedsCredentials, perform
+        from ..webfetch import fetch
 
-        try:
+        config = self.config
+
+        def api(_action: Action) -> dict[str, Any]:
             return fetch(
                 url,
-                allowlist=self.config.web_allowed_hosts,
-                proxy=self.config.web_proxy,
+                allowlist=config.web_allowed_hosts,
+                proxy=config.web_proxy,
                 hosts=self.web_hosts,
                 method=method,
                 body=body,
                 content_type=content_type,
             )
-        except FetchRefused as exc:
+
+        action = Action(
+            method=(method or "GET").upper(),
+            url=url,
+            expect="json" if "json" in (content_type or "") else "text",
+        )
+        started = time.monotonic()
+        try:
+            outcome = perform(
+                action,
+                fetch=api,
+                browser=self._browser_route(),
+                allow_browser=os.environ.get("ORCH_WEB_FALLBACK", "browser").strip().lower() != "off",
+            )
+        except NeedsCredentials as exc:
+            return self._ask_the_person(exc, url, started)
+        except ActionRefused as exc:
+            self._record_web_action("refused", url, started, str(exc))
             return {"url": url, "refused": str(exc), "text": ""}
+        self._record_web_action(outcome.route, url, started, outcome.api_reason)
+        return {
+            "url": outcome.url,
+            "status": outcome.status,
+            "text": outcome.text,
+            "route": outcome.route,
+            "api_reason": outcome.api_reason,
+        }
+
+    def _browser_route(self) -> Callable[[Any], dict[str, Any]] | None:
+        """The browser fallback, or None when this deployment runs no sidecar."""
+        # `getattr`: a unit built without a full Config (a test double, an older profile) has
+        # no endpoint, and no endpoint means no browser, not an exception on the way to one.
+        if self.config is None or not getattr(self.config, "web_endpoint", ""):
+            return None
+        from ..credential_flow import browser_callable
+        from ..webbrowser import WebBrowser
+
+        browser = WebBrowser.from_env(
+            endpoint=self.config.web_endpoint,
+            proxy=self.config.web_proxy,
+            allowed_hosts=self.config.web_allowed_hosts,
+            run_dir=Path(self.config.workspace) / "runs" / self.config.run_id,
+        )
+        return browser_callable(browser)
+
+    def _ask_the_person(self, exc: Any, url: str, started: float) -> dict[str, Any]:
+        """Write the credential request and hand the model the link, never a value."""
+        from .. import credential_flow
+
+        if self.config is None:  # pragma: no cover - guarded by the caller
+            raise ToolDenied("web.fetch needs a configured runtime")
+        try:
+            request = credential_flow.ask(
+                queue_dir=self.config.queue_dir,
+                site=exc.site,
+                fields=exc.fields,
+                run_id=self.config.run_id,
+                unit=self.unit_id,
+                reason=exc.reason,
+            )
+        except Exception as error:  # noqa: BLE001 - no page means a named refusal
+            self._record_web_action("needs-credentials", url, started, str(error))
+            return {"url": url, "refused": f"this site needs a credential, and no page can ask for one: {error}",
+                    "text": ""}
+        self.calls.append(f"web.credentials:{request.id}")
+        self._record_web_action("needs-credentials", url, started, f"request {request.id}")
+        return {"url": url, **credential_flow.note_for_the_model(request)}
+
+    def _record_web_action(self, route: str, url: str, started: float, reason: str = "") -> None:
+        """One trace line per action, whichever route answered (#229). No body, no value."""
+        elapsed = max(time.monotonic() - started, 0.0)
+        with contextlib.suppress(Exception):
+            self._record_browser_step(
+                "webactions",
+                route,
+                {"url": url, "reason": reason},
+                {"exit_code": 0, "duration_s": elapsed},
+            )
 
     def _mcp_call(self, server: str) -> Callable[..., Any]:
         """A granted MCP server runs in a sibling container, never in this process."""

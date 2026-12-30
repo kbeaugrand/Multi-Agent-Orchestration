@@ -76,8 +76,15 @@ class WebBrowser:
         host, port = self._decide(url, "GET")
         answer = self._post("/navigate", {"url": url})
         self._require_proxy(answer)
-        return {"url": str(answer.get("url", url)), "title": str(answer.get("title", "")), "host": host,
-                "port": port}
+        return {
+            "url": str(answer.get("url", url)),
+            "title": str(answer.get("title", "")),
+            "host": host,
+            "port": port,
+            "status": int(answer.get("status", 0) or 0),
+            "text": str(answer.get("text", "")),
+            "login": bool(answer.get("login")),
+        }
 
     def fill(self, selector: str, reference: str, *, vault: Vault, host: str = "") -> dict[str, Any]:
         """Type a vault secret into a field, and record its name, never its value.
@@ -106,7 +113,8 @@ class WebBrowser:
         return {"selector": selector, "secret": name}
 
     def act(self, url: str, fields: dict[str, str], *, submit: str = "",
-            vault: Vault, host: str = "") -> dict[str, Any]:
+            vault: Vault | None = None, resolve: Callable[[str], str] | None = None,
+            host: str = "") -> dict[str, Any]:
         """Fill a form from the vault and submit it, in one session (#229).
 
         A login is a sequence, and `/fill` closes the page after one selector. This keeps the
@@ -121,12 +129,19 @@ class WebBrowser:
         self._decide(url, "POST")
         resolved: dict[str, str] = {}
         recorded: list[str] = []
+        lookup: Callable[[str], str]
+        if resolve is not None:
+            lookup = resolve
+        elif vault is not None:
+            lookup = vault.resolve
+        else:
+            raise WebRefused("act needs a vault or a resolver to read the references")
         for selector, reference in fields.items():
             if not reference.startswith("secret://"):
                 raise WebRefused(f"act takes secret:// references, not values: {reference!r}")
             name = reference[len("secret://"):]
             try:
-                resolved[selector] = vault.resolve(reference)
+                resolved[selector] = lookup(reference)
             except VaultError as exc:
                 raise WebRefused(str(exc)) from exc
             recorded.append(f"secret://{name} into {selector}")

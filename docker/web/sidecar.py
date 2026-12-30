@@ -58,6 +58,11 @@ class Sidecar:
                 "title": page.title(),
                 "status": status,
                 "proxy": self.proxy,
+                # What the page says, and whether a form is standing in front of it (#229):
+                # a run that fell back to the browser needs both to decide whether it got
+                # its answer or has to ask the person for a credential.
+                "text": page.inner_text("body")[:4000],
+                "login": bool(page.query_selector("input[type=password]")),
             }
             if path == "/screenshot":
                 answer["png"] = base64.b64encode(page.screenshot(full_page=True)).decode("ascii")

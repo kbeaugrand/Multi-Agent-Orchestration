@@ -66,6 +66,9 @@ class Action:
     #: What an answer looks like. `json` is the default because an API that answers with a
     #: login page is the case this module exists for.
     expect: str = "json"
+    #: The credential request a form route fills from (#229). The id, never a value: the
+    #: browser resolves `secret://` references from the vault at the moment it types them.
+    credential: str = ""
 
     def __post_init__(self) -> None:
         if self.expect not in EXPECTATIONS:
@@ -102,14 +105,21 @@ class Outcome:
         }
 
 
+def _field(page: Any, name: str) -> Any:
+    """A page's field, whether it came back as a dataclass or as a dict (`webfetch.fetch`)."""
+    if isinstance(page, Mapping):
+        return page.get(name)
+    return getattr(page, name, None)
+
+
 def _answers(page: Any, action: Action) -> bool:
     """Whether what came back is what the action asked for, not a wall in front of it."""
-    status = int(getattr(page, "status", 0) or 0)
+    status = int(_field(page, "status") or 0)
     if not 200 <= status < 300:
         return False
     if action.expect == "any":
         return True
-    text = str(getattr(page, "text", "") or "")
+    text = str(_field(page, "text") or "")
     if action.expect == "json":
         import json
 
@@ -122,7 +132,7 @@ def _answers(page: Any, action: Action) -> bool:
 
 
 def _api_reason(page: Any, action: Action) -> str:
-    status = int(getattr(page, "status", 0) or 0)
+    status = int(_field(page, "status") or 0)
     if status in BROWSER_CODES:
         return f"the API answered {status}"
     if 300 <= status < 400:
@@ -160,8 +170,8 @@ def perform(
         api_error = f"the API route failed: {exc}"
         page = None
     if page is not None and _answers(page, action):
-        return Outcome("api", int(getattr(page, "status", 0) or 0),
-                       str(getattr(page, "text", "") or ""), action.url)
+        return Outcome("api", int(_field(page, "status") or 0),
+                       str(_field(page, "text") or ""), action.url)
     reason = api_error or _api_reason(page, action)
 
     if not allow_browser:
