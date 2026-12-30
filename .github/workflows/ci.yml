@@ -629,6 +629,14 @@ jobs:
             docker compose logs --no-color trigger | tail -60
             echo "== containers =="
             docker ps -a --format '{{.Names}} {{.Status}}' | head -20
+            # The job log needs admin rights to read back, so the reason is emitted as an
+            # annotation instead: the last lines of the trigger and of the run container.
+            docker compose logs --no-color trigger 2>&1 | tail -8 | while IFS= read -r line; do
+              echo "::error::trigger: ${line//\%/%25}"
+            done
+            docker compose logs --no-color orchestra 2>&1 | tail -8 | while IFS= read -r line; do
+              echo "::error::orchestra: ${line//\%/%25}"
+            done
           fi
           exit $status
       - name: a service mounts its subdirectory, not the workspace root
