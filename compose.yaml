@@ -205,6 +205,12 @@ services:
         /workspace/memory /workspace/mcp /workspace/profile /workspace/state /workspace/console
     cap_drop:
       - ALL
+    cap_add:
+      # Root alone is not enough on every daemon: a volume directory can belong to another
+      # uid (Docker Desktop's VM, a root-squashing driver), and the mode alone then refuses
+      # the write. This is the same lever the supervisor and the console hold for the same
+      # reason, and it grants nothing outside this one-shot's own volume.
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     pids_limit: 32
