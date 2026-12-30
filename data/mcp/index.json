@@ -53,12 +53,12 @@
   {
     "name": "playwright",
     "version": "0.1.0",
-    "description": "Drive a headless Chromium: open a page, click, fill a field, read what is on screen. The only server that needs the web, so it runs on the proxy's network and every page it opens goes through the same allowlist as web.fetch.",
+    "description": "Drive a headless Chromium: open a page, click, fill a field, read what is on screen. The only server that needs the web, so it runs on the proxy's network and every page it opens goes through the same allowlist as web.fetch. The image ships Chromium under /ms-playwright and no Chrome channel, so the server is told which browser to launch.",
     "transport": "stdio",
     "command": "sh",
     "args": [
       "-c",
-      "exec node \"$(npm root -g)/@playwright/mcp/cli.js\" --headless --no-sandbox --user-data-dir=/tmp/pw-profile \"$@\"",
+      "exec node \"$(npm root -g)/@playwright/mcp/cli.js\" --headless --no-sandbox --browser chromium --user-data-dir=/tmp/pw-profile \"$@\"",
       "playwright-mcp"
     ],
     "secrets": [],
