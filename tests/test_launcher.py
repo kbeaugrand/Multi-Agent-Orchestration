@@ -551,3 +551,59 @@ class ForbiddenFlagTest(unittest.TestCase):
         # server impossible to start for a reason that had nothing to do with security.
         self.assertFalse(_carries_container_flag("--user-data-dir=/tmp/pw-profile"))
         self.assertFalse(_carries_container_flag("--version"))
+
+
+class LingeringStdinTest(unittest.TestCase):
+    """A server that launches a browser needs its stream open while it works (#200).
+
+    `subprocess.run(input=...)` writes everything and closes in the same breath. The
+    Playwright server read end-of-input while Chromium was starting, shut down cleanly, and
+    the session saw exit 0 with no answer for its call - which looks like a broken server.
+    """
+
+    def _fake_popen(self, *, exit_after: float = 0.0) -> tuple[mock.Mock, list[float]]:
+
+        closed_at: list[float] = []
+        process = mock.Mock()
+        process.stdin = mock.Mock()
+        process.stdin.write = mock.Mock()
+        process.stdin.flush = mock.Mock()
+
+        def _close() -> None:
+            import time as _time
+
+            closed_at.append(_time.monotonic())
+
+        process.stdin.close = mock.Mock(side_effect=_close)
+        process.poll = mock.Mock(return_value=None)
+        process.returncode = 0
+        process.communicate = mock.Mock(return_value=("answered", ""))
+        spawn = mock.Mock(return_value=process)
+        return spawn, closed_at
+
+    def test_the_stream_stays_open_for_the_linger(self) -> None:
+        import time
+
+        from orchestra.launcher import _run_lingering
+
+        spawn, closed_at = self._fake_popen()
+        started = time.monotonic()
+        completed = _run_lingering(
+            ["docker", "run"], stdin_text="{}\n", linger_s=0.3, timeout_s=5, env={}, popen=spawn
+        )
+        self.assertGreaterEqual(closed_at[0] - started, 0.25)
+        self.assertEqual(completed.stdout, "answered")
+        spawn.return_value.stdin.write.assert_called_once_with("{}\n")
+
+    def test_a_request_without_a_linger_closes_at_once(self) -> None:
+        request = ContainerRequest(unit_id="u1", image="img", argv=["sh"], stdin="{}\n")
+        self.assertEqual(request.stdin_linger_s, 0.0)
+
+    def test_the_session_asks_for_a_linger(self) -> None:
+        """The MCP session is the caller that needs it; the field is not set by accident."""
+        import inspect
+
+        from orchestra import mcp
+
+        source = inspect.getsource(mcp.session)
+        self.assertIn("stdin_linger_s=", source)

@@ -361,6 +361,9 @@ def session(
             env=_runtime_env(manifest, env),
             unit_path=f"runs/{unit_id}/exec/{name}",
             stdin="".join(json.dumps(message) + "\n" for message in messages),
+            # A browser launches Chromium before it answers a call, so the stream stays open
+            # for a while after the last message instead of closing at once (#200).
+            stdin_linger_s=min(float(timeout_s), 30.0),
         ),
     )
     answer = await_result(queue_dir, request_id, timeout=timeout_s + 60)

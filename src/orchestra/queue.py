@@ -161,6 +161,7 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
             run_id=str(payload.get("run_id", "")),
             inputs=str(payload.get("inputs", "")),
             extra_networks=tuple(str(name) for name in payload.get("extra_networks", ())),
+            stdin_linger_s=float(payload.get("stdin_linger_s", 0.0)),
             timeout_s=int(payload.get("timeout_s", 30)),
             network=str(payload.get("network", "none")),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),
