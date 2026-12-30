@@ -223,6 +223,13 @@ def supervise(config: Config, task: str) -> int:
     # supervisor created for it are handed over before it starts.
     if os.geteuid() == 0:
         roles.hand_over(config.run_dir, config.agent_uid, config.agent_gid)
+        # The catalog is one SQLite file at the workspace root, and WAL creates its sidecar
+        # files next to it: the directory itself has to be writable by the uid that opens it,
+        # or the lead dies on "unable to open database file". Only the directory changes
+        # owner here - the sandbox, not this permission, is what keeps agent code inside its
+        # own unit directory.
+        with contextlib.suppress(OSError):
+            os.chown(config.workspace, config.agent_uid, config.agent_gid)
 
     try:
         request = lead_request(config)
@@ -443,6 +450,8 @@ def hand_back_artifacts(config: Config) -> None:
         return
     uid = int(owner)
     gid = int(os.environ.get("ORCH_GID", owner) or uid)
+    with contextlib.suppress(OSError):
+        os.chown(config.workspace, uid, gid)
     root = config.run_dir
     for path in [root, *root.rglob("*")]:
         try:
