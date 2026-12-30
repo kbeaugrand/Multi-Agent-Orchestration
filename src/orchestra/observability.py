@@ -73,6 +73,17 @@ def _skill_search_line(search: Mapping[str, Any]) -> str:
     return line
 
 
+def _agent_search_line(search: Mapping[str, Any]) -> str:
+    """What the agent index offered for the plan (#198), in one line."""
+    chosen = search.get("chosen") or {}
+    if not search.get("queried"):
+        return f"- **Agent index**: not consulted - {search.get('reason') or 'no vector API'}"
+    if chosen:
+        names = ", ".join(f"`{item['name']}`" for item in chosen.values())
+        return f"- **Agent index**: picked {names} for {len(chosen)} unit(s) by intent"
+    return f"- **Agent index**: nothing offered - {search.get('reason') or 'no agent near this work'}"
+
+
 def _agent_job_line(job: Mapping[str, Any]) -> str:
     """The agent proposal, in one line: queued, disabled, or what it kept (#198)."""
     status = str(job.get("status", "unknown"))
@@ -170,6 +181,7 @@ def render_report(
     skill_job: Mapping[str, Any] | None = None,
     skill_search: Mapping[str, Any] | None = None,
     agent_job: Mapping[str, Any] | None = None,
+    agent_search: Mapping[str, Any] | None = None,
     failure: Mapping[str, Any] | None = None,
     web: Mapping[str, Any] | None = None,
 ) -> str:
@@ -193,6 +205,7 @@ def render_report(
         *([_skill_job_line(skill_job)] if skill_job else []),
         *([_skill_search_line(skill_search)] if skill_search else []),
         *([_agent_job_line(agent_job)] if agent_job else []),
+        *([_agent_search_line(agent_search)] if agent_search else []),
         "",
     ]
     if failure:

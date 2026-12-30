@@ -285,8 +285,10 @@ prompt is a new version rather than an invisible edit.
 Agents are capital too (#198). A unit may name a stored agent - a folder under
 `workspace/agents/<name>/` with a description that acts as a trigger, a charter and an
 optional method - and the lead hands that unit the charter of the registered version. The
-plan shows which agent runs each unit before the units start, the catalogue records one
-version per charter, and `report.md` names the agent behind every deliverable. A charter is
+plan shows which agent runs each unit before the units start, the lead finds a specialist by
+intent through the agents' own index, the catalogue records one version per charter, a
+finished run proposes the specialist it proved, and `report.md` names the agent behind every
+deliverable. A charter is
 text, not permission: tools, scope, budget and the verifier still come from the contract, and
 `SOUL.md`/`IDENTITY.md` stay with the person's own assistant. See
 [docs/agents.md](docs/agents.md).
