@@ -944,10 +944,11 @@ jobs:
           printf 'y\n' | docker compose run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
             orchestra-cli mcp install --name playwright --dir /workspace/mcp --index /data/mcp/index.json
+          # stdout carries the answer, stderr carries compose's container chatter.
           out=$(docker compose run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
             orchestra-cli mcp call --name playwright --dir /workspace/mcp --unit ci-browser --agent lead \
-              --tool browser_navigate --arguments '{"url":"http://pages/"}' 2>&1)
+              --tool browser_navigate --arguments '{"url":"http://pages/"}' 2>/tmp/mcp-err.log)
           status=$?
           echo "$out" | tail -40
           # The whole answer, kept as an artifact: a job log needs admin rights to read back,
@@ -969,6 +970,11 @@ jobs:
           while IFS= read -r line; do
             echo "::error::mcp-out: ${line//\%/%25}"
           done < /tmp/mcp-one-line
+          tail -c 600 /tmp/mcp-err.log | tr '\n' ' ' > /tmp/mcp-one-err
+          printf '\n' >> /tmp/mcp-one-err
+          while IFS= read -r line; do
+            echo "::error::mcp-err: ${line//\%/%25}"
+          done < /tmp/mcp-one-err
           echo "$out" | grep -q '"server": "playwright"' || { echo "::error::the answer came from another server"; exit 1; }
           echo "$out" | grep -qi 'pages' || { echo "::error::the browser did not load the page"; exit 1; }
 
