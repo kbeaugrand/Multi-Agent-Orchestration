@@ -690,6 +690,11 @@ jobs:
           docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c 'ls -la /queue /queue/requests /queue/results 2>&1' || true
           exit $status
       - name: an MCP server really runs in a sibling container
+        env:
+          # An MCP call is a container request like any other, and the trigger resolves its
+          # bind source on the host.
+          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           # install, then call: the call goes through the queue, the trigger runs it
           # with docker, and the server answers. This is the claim #27 is about.
