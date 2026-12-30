@@ -269,7 +269,11 @@ class Config:
             max_attempts=_int("ORCH_MAX_ATTEMPTS", 2, minimum=1),
             # With 32k-token replies a 200k aggregate would stop a run after six calls.
             token_budget=_int("ORCH_TOKEN_BUDGET", 1_000_000, minimum=1_000),
-            wallclock_budget_s=_int("ORCH_WALLCLOCK_BUDGET_S", 900, minimum=10),
+            # A real model plans in minutes, not seconds: the offline mock keeps the short
+            # default it was written for, and a model-backed run gets an hour (#187).
+            wallclock_budget_s=_int(
+                "ORCH_WALLCLOCK_BUDGET_S", 900 if provider == "mock" else 3600, minimum=10
+            ),
             write_quota_mb=_int("ORCH_WRITE_QUOTA_MB", 64, minimum=1),
             unit_timeout_s=_int("ORCH_UNIT_TIMEOUT_S", 300, minimum=5),
             exec_timeout_s=_int("ORCH_EXEC_TIMEOUT_S", 30, minimum=1),

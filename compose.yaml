@@ -25,7 +25,50 @@ x-orchestra: &orchestra
   tmpfs:
     - /tmp:size=32m,noexec,nosuid,mode=1777
   volumes:
-    - ./workspace:/workspace
+    # The workspace, one subdirectory at a time (#186). A container that mounts the root can
+    # write every run, every profile file and the catalog; only the trigger is allowed that.
+    # These are the directories the operator commands actually touch - `export`, `skills`,
+    # `catalog`, `mcp install`, `report` - and nothing above them.
+    - type: volume
+      source: workspace
+      target: /workspace/runs
+      volume:
+        subpath: runs
+    - type: volume
+      source: workspace
+      target: /workspace/chats
+      volume:
+        subpath: chats
+    - type: volume
+      source: workspace
+      target: /workspace/skills
+      volume:
+        subpath: skills
+    - type: volume
+      source: workspace
+      target: /workspace/memory
+      volume:
+        subpath: memory
+    - type: volume
+      source: workspace
+      target: /workspace/mcp
+      volume:
+        subpath: mcp
+    - type: volume
+      source: workspace
+      target: /workspace/profile
+      volume:
+        subpath: profile
+    - type: volume
+      source: workspace
+      target: /workspace/state
+      volume:
+        subpath: state
+    - type: volume
+      source: workspace
+      target: /workspace/console
+      volume:
+        subpath: console
     - ./data:/data:ro
     # The request queue, never the Docker socket. Set ORCH_QUEUE_DIR=/queue to run
     # agent code in sibling containers.
@@ -74,7 +117,7 @@ services:
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
     volumes:
-      - ./workspace:/workspace:ro
+      - workspace:/workspace:ro
       - schedule:/schedule:ro
       - fired:/fired
       - queue:/queue
@@ -101,11 +144,17 @@ services:
     image: orchestra-trigger:local
     command: ["--queue", "/queue"]
     environment:
-      # The daemon resolves bind sources on the host: the trigger must know the host
-      # path of ./workspace or the sibling gets an empty mount.
-      ORCH_HOST_WORKSPACE: ${ORCH_HOST_WORKSPACE:-}
-      # And the host path of the inputs: the lead container mounts them read-only.
+      # The workspace is a named volume, and the trigger names it: the daemon resolves a
+      # volume itself, so no host path has to cross into this container, and a role's
+      # subdirectory is mounted with volume-subpath (#184).
+      ORCH_WORKSPACE_VOLUME: ${ORCH_WORKSPACE_VOLUME:-multi-agent-orchestration_workspace}
+      # The inputs stay the person's own directory, mounted read-only: the daemon resolves
+      # that bind source on the host, so the trigger is told its host path.
       ORCH_HOST_INPUTS: ${ORCH_HOST_INPUTS:-}
+      # The longest a container may be asked to run. A real-model run takes longer than the
+      # fifteen minutes this used to allow, and the ceiling is the deployment's to raise
+      # (#187).
+      ORCH_MAX_CONTAINER_TIMEOUT_S: ${ORCH_MAX_CONTAINER_TIMEOUT_S:-7200}
       ORCH_LAUNCHER_IMAGE: orchestra-demo:local
       # The lead container needs the queue volume and the deployment's networks, and the
       # trigger is what creates it. These two names are the compose project's own, which is
@@ -119,7 +168,7 @@ services:
     volumes:
       # It must see the same workspace paths as the orchestrator: it bind-mounts a
       # unit directory into the sibling container it creates.
-      - ./workspace:/workspace
+      - workspace:/workspace
       - queue:/queue
       - /var/run/docker.sock:/var/run/docker.sock
     cap_drop:
@@ -130,6 +179,47 @@ services:
     mem_limit: 256m
     restart: "no"
 
+  # The workspace volume starts empty, and a service mounts a subdirectory of it when it is
+  # created: Docker refuses a subpath that does not exist, and an older Compose silently
+  # mounts the whole volume instead. One root container creates them and exits (#186); every
+  # service that mounts a subdirectory waits for it.
+  workspace-init:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: agent
+    image: orchestra-demo:local
+    user: "0:0"
+    read_only: true
+    network_mode: none
+    restart: "no"
+    volumes:
+      - type: volume
+        source: workspace
+        target: /workspace
+    entrypoint: ["sh", "-c"]
+    # The mode, not the owner: the containers that write here run as another uid, and the
+    # deployment drops CAP_CHOWN, so a mode is the only lever (the same reason
+    # roles.ensure_scaffolding uses one).
+    command:
+      - >-
+        mkdir -p /workspace/runs /workspace/chats /workspace/skills /workspace/memory
+        /workspace/mcp /workspace/profile /workspace/state /workspace/console &&
+        chmod 0777 /workspace/runs /workspace/chats /workspace/skills /workspace/memory
+        /workspace/mcp /workspace/profile /workspace/state /workspace/console
+    cap_drop:
+      - ALL
+    cap_add:
+      # Root alone is not enough on every daemon: a volume directory can belong to another
+      # uid (Docker Desktop's VM, a root-squashing driver), and the mode alone then refuses
+      # the write. This is the same lever the supervisor and the console hold for the same
+      # reason, and it grants nothing outside this one-shot's own volume.
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 64m
+
   # The demo. Not in the default profile on purpose: `docker compose up` brings the
   # stack up and stops there, so nothing runs a task nobody asked for. Reach it with
   # `docker compose --profile demo run --rm orchestra demo` (make docker-demo).
@@ -139,10 +229,23 @@ services:
     # The supervisor is what a person starts: it creates the run, creates and hands over
     # the directories the lead will mount, starts the lead through the trigger, waits for
     # it and exits with the run's code (#166). The workspace is mounted for that ownership
-    # step, not for work: it plans nothing and runs no agent code. The lead and the units
-    # get their own lists, in src/orchestra/roles.py.
+    # step, not for work: it plans nothing and runs no agent code. It mounts the run tree
+    # and nothing above it (#186): the workspace root belongs to the trigger, which prepares
+    # the directories the lead mounts. The lead and the units get their own lists, in
+    # src/orchestra/roles.py.
     volumes:
-      - ./workspace:/workspace
+      - type: volume
+        source: workspace
+        target: /workspace/runs
+        volume:
+          subpath: runs
+      # The catalog the supervisor records the run in, and the journal SQLite writes beside
+      # it. Still a subdirectory: the workspace root is the trigger's alone (#186).
+      - type: volume
+        source: workspace
+        target: /workspace/state
+        volume:
+          subpath: state
       - queue:/queue
     # Long-term memory lives in Neo4j, so this container is no longer on no network at
     # all: it joins `memory`, an internal network whose only other member is the
@@ -153,6 +256,9 @@ services:
     # client reads the value by name at the moment it needs it.
     networks: [memory, secrets, storage]
     depends_on:
+      # The subdirectories this service mounts have to exist before it is created (#186).
+      workspace-init:
+        condition: service_completed_successfully
       # A run starts containers, so the trigger has to be there: there is no in-process mode
       # to fall back to (#166), and a run that cannot start a unit fails instead.
       trigger:
@@ -204,10 +310,11 @@ services:
     networks: [memory, secrets, storage]
     environment: *demo-environment
     depends_on:
-      - neo4j
-      - openbao
-      - seaweedfs
-      - trigger
+      workspace-init: {condition: service_completed_successfully}
+      neo4j: {condition: service_started}
+      openbao: {condition: service_started}
+      seaweedfs: {condition: service_started}
+      trigger: {condition: service_started}
 
   # The model relay. orchestra-llm's network is internal: true, so it has no gateway,
   # and on Docker Desktop host-gateway is an address off that network ("Network is
@@ -250,7 +357,18 @@ services:
     # run, hands the lead its directories, starts it and exits with the run's code. Same two
     # mounts, for the same reason.
     volumes:
-      - ./workspace:/workspace
+      - type: volume
+        source: workspace
+        target: /workspace/runs
+        volume:
+          subpath: runs
+      # The catalog the supervisor records the run in, and the journal SQLite writes beside
+      # it. Still a subdirectory: the workspace root is the trigger's alone (#186).
+      - type: volume
+        source: workspace
+        target: /workspace/state
+        volume:
+          subpath: state
       - queue:/queue
     # No extra_hosts here: host.docker.internal must resolve to the relay on the
     # internal network, not to a host address this container has no route to.
@@ -269,6 +387,7 @@ services:
       # container reaches the store's vector API with a credential that holds no page grant.
       - storage
     depends_on:
+      workspace-init: {condition: service_completed_successfully}
       modelrelay: {condition: service_started}
       neo4j: {condition: service_started}
       openbao: {condition: service_started}
@@ -346,11 +465,12 @@ services:
     networks: [model, memory, secrets, storage]
     environment: *llm-environment
     depends_on:
-      - modelrelay
-      - neo4j
-      - openbao
-      - seaweedfs
-      - trigger
+      workspace-init: {condition: service_completed_successfully}
+      modelrelay: {condition: service_started}
+      neo4j: {condition: service_started}
+      openbao: {condition: service_started}
+      seaweedfs: {condition: service_started}
+      trigger: {condition: service_started}
 
   # The web profile. The browser is the only thing that needs the internet, and it
   # must not be able to reach it directly, so:
@@ -448,6 +568,8 @@ services:
   orchestra-web:
     <<: *orchestra
     profiles: ["web"]
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
     # Same image and filesystem posture as the default service. It joins the internal
     # network only: it can reach the browser and the proxy, and no other host.
     networks:
@@ -620,6 +742,8 @@ services:
       target: console
     image: orchestra-console:local
     command: ["--host", "0.0.0.0", "--port", "8080"]
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
     # The catalog is written 0600 by the orchestrator, which runs as root, and on a
     # bind mount its owner is whatever the host says. Reading it therefore needs the
     # same capability the orchestrator has for the same reason. The console never
@@ -631,11 +755,22 @@ services:
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
     volumes:
-      # Read-write, and not by preference: the catalog is a WAL database, so SQLite
-      # needs a shared-memory file next to it, and a read-only mount fails with
-      # "unable to open database file". The process opens the catalog read-only and
-      # never appends; the write access exists for the -shm file alone.
-      - ./workspace:/workspace
+      # The runs are read; the catalog's directory is read-write, and not by preference:
+      # the catalog is a WAL database, so SQLite needs a shared-memory file next to it, and
+      # a read-only mount fails with "unable to open database file". The process opens the
+      # catalog read-only and never appends; the write access exists for the -shm file
+      # alone. Never the workspace root (#186).
+      - type: volume
+        source: workspace
+        target: /workspace/runs
+        read_only: true
+        volume:
+          subpath: runs
+      - type: volume
+        source: workspace
+        target: /workspace/state
+        volume:
+          subpath: state
       - ./data:/data:ro
     networks:
       - console
@@ -671,6 +806,12 @@ services:
     restart: "no"
 
 volumes:
+  # The workspace itself: runs, chat history, skills, memory, MCP manifests, the profile
+  # files and the catalog. A named volume rather than a directory on the machine, so the
+  # stack owns it, the trigger names it instead of a host path, and nothing in a run can
+  # reach a path the person happens to have (#184). `make docker-fetch` copies one run out,
+  # `make docker-workspace-backup` archives the whole thing.
+  workspace:
   queue:
   schedule:
   fired:

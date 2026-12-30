@@ -40,7 +40,7 @@ from typing import Any
 
 from . import roles
 from .config import Config
-from .launcher import MAX_TIMEOUT_S, ContainerRequest
+from .launcher import ContainerRequest, max_timeout_s
 
 CONTROL_FILE = "control.json"
 RESULT_FILE = "lead/result.json"
@@ -130,7 +130,7 @@ def lead_request(config: Config, *, image: str = "") -> ContainerRequest:
         # The launcher refuses a timeout above its own maximum, and the lead's wallclock
         # budget plus its epilogue can exceed it: the container is then bounded by the
         # launcher's ceiling, and the run reports the timeout it hit.
-        timeout_s=min(max(config.wallclock_budget_s + 120, 60), MAX_TIMEOUT_S),
+        timeout_s=min(max(config.wallclock_budget_s + 120, 60), max_timeout_s()),
         network=networks[0],
         extra_networks=tuple(networks[1:]),
         env=plain,
@@ -202,26 +202,33 @@ def supervise(config: Config, task: str) -> int:
         )
         return EXIT_REFUSED
     write_control(config, task)
-    # Every directory the lead will mount, created and handed to the uid that writes it. A
-    # bind source the daemon creates instead is a root-owned empty directory, and the lead
-    # would fail on its first write with a permission error nobody expects.
+    # Say the number before it matters: a person who is about to lose a run at minute 15
+    # should have read it at minute 0 (#187).
+    print(
+        f"run: wall-clock budget {config.wallclock_budget_s}s for the lead "
+        f"(ORCH_WALLCLOCK_BUDGET_S; this deployment allows containers up to {max_timeout_s()}s)",
+        flush=True,
+    )
+    # The directories the lead will mount are the trigger's to prepare (#186): it is the one
+    # container that writes the workspace root, and it opens them by mode before the launch.
+    # The run directory is not scaffolding - it belongs to this run, and the supervisor owns
+    # it, because it hands it to the agent uid below.
     try:
-        roles.prepare(
-            "lead",
-            workspace=config.workspace,
-            run_id=config.run_id,
-            uid=config.agent_uid if os.geteuid() == 0 else None,
-            gid=config.agent_gid if os.geteuid() == 0 else None,
-        )
+        config.run_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         print(
-            f"run: the lead's directories cannot be prepared under {config.workspace}: {exc}",
+            f"run: the run directory cannot be created at {config.run_dir}: {exc}",
             file=sys.stderr,
         )
         return EXIT_REFUSED
     # The lead writes the run directory as its own uid, so the directory and everything the
     # supervisor created for it are handed over before it starts.
     if os.geteuid() == 0:
+        # The deployment drops CAP_CHOWN, so a chown here fails silently and the lead then
+        # cannot open its registry ("unable to open database file"). The mode is the lever
+        # that works everywhere - the same one the trigger uses for the scaffolding (#183).
+        with contextlib.suppress(OSError):
+            config.run_dir.chmod(0o777)
         roles.hand_over(config.run_dir, config.agent_uid, config.agent_gid)
         # The catalog is one SQLite file at the workspace root, and WAL creates its sidecar
         # files next to it: the directory itself has to be writable by the uid that opens it,

@@ -11,38 +11,35 @@ ifeq ($(OS),Windows_NT)
 PYTHON ?= python
 ENV := set "ORCH_WORKSPACE=$(WORKSPACE)" && set "ORCH_INPUTS=$(INPUTS)" && set "ORCH_PROVIDER=mock" &&
 RUN_ENV := set "ORCH_RUN_ID=$(RUN_ID)" &&
-HOST_ENV := set "ORCH_HOST_WORKSPACE=$(WORKSPACE)" && set "ORCH_HOST_INPUTS=$(INPUTS)" &&
+HOST_ENV := set "ORCH_HOST_INPUTS=$(INPUTS)" &&
 else
 PYTHON ?= python3
 ENV := ORCH_WORKSPACE=$(WORKSPACE) ORCH_INPUTS=$(INPUTS) ORCH_PROVIDER=mock
 RUN_ENV := ORCH_RUN_ID=$(RUN_ID)
-HOST_ENV := ORCH_HOST_WORKSPACE=$(WORKSPACE) ORCH_HOST_INPUTS=$(INPUTS)
+HOST_ENV := ORCH_HOST_INPUTS=$(INPUTS)
 endif
 
 export PYTHONPATH := src
 
-.PHONY: help demo test lint typecheck isolation netcheck serve export catalog clean docker-build docker-up docker-demo docker-check docker-llm docker-netcheck docker-export \
-                docker-isolated docker-llm-isolated docker-isolated-down
+.PHONY: help demo test lint typecheck clean docker-build docker-up docker-demo \
+        docker-check docker-llm docker-fetch
 
 help:
-	@echo "make demo          run the demo locally (no Docker, no network)"
-	@echo "make test          run the test suite"
+	@echo "make demo          run the demo in the container (the only way a run happens)"
+	@echo "make test          the full suite, offline"
 	@echo "make lint          ruff"
 	@echo "make typecheck     mypy"
-	@echo "make isolation     assert the sandbox guarantees on the host"
-	@echo "make catalog       summarise sessions, agents, skills and the chain"
-	@echo "make serve         serve the read-only console on http://127.0.0.1:8080"
-	@echo "make export        write the console as static HTML (works in the container)"
-	@echo "make docker-build  build the hardened image"
+	@echo "make docker-build  build the hardened images"
 	@echo "make docker-up     start the stack and the console on http://127.0.0.1:8080"
-	@echo "make docker-demo   run the demo inside the container"
 	@echo "make docker-check  prove the container isolation from inside"
-	@echo "make docker-llm    run the demo against the model in .env (LM Studio)"
-	@echo "make docker-netcheck  show what the container can actually reach"
-	@echo "make docker-isolated      kept for compatibility: same as docker-demo"
-	@echo "make docker-llm-isolated  kept for compatibility: same as docker-llm"
-	@echo "make docker-isolated-down stop the stack the profiles started"
-	@echo "make clean         remove run artifacts and caches"
+	@echo "make docker-llm    the demo against the model in .env (LM Studio)"
+	@echo "make docker-fetch  copy one run out of the workspace volume (RUN=<id> DEST=./out)"
+	@echo "make clean         remove caches"
+	@echo ""
+	@echo "Everything else is a command, not a target:"
+	@echo "  docker compose --profile demo run --rm orchestra-cli catalog|skills|vault|report|export"
+	@echo "  docker compose --profile llm run --rm orchestra-llm-cli netcheck"
+	@echo "  python3 -m orchestra isolation-check   (on the host, no Docker)"
 
 # A run needs a container runtime (#166): there is no in-process mode left to fall back to, so
 # `make demo` starts the demo in containers. One way to run, and it is the isolated one.
@@ -57,22 +54,7 @@ lint:
 typecheck:
 	mypy src
 
-isolation:
-	$(ENV) $(PYTHON) -m orchestra isolation-check
-
-netcheck:
-	$(ENV) $(PYTHON) -m orchestra netcheck
-
-catalog:
-	$(ENV) $(PYTHON) -m orchestra catalog
-
-serve:
-	$(ENV) $(PYTHON) -m orchestra serve --port 8080
-
-export:
-	$(ENV) $(PYTHON) -m orchestra export --out $(WORKSPACE)/console
-
-# The container runs as your uid so it can write to the bind-mounted workspace.
+# The container runs as your uid so it can write to the volumes.
 # On Windows make falls back to cmd.exe, which cannot parse VAR=value prefixes, and
 # Docker Desktop bind mounts ignore Unix ownership, so compose.yaml's defaults apply.
 ifeq ($(OS),Windows_NT)
@@ -92,38 +74,31 @@ docker-up:
 	@echo "console: http://127.0.0.1:$${ORCH_CONSOLE_PORT:-8080}  (docker compose logs -f console)"
 
 # A run is a supervisor container that starts a lead container, which starts one container
-# per unit. ORCH_HOST_WORKSPACE is the HOST path of the workspace: the daemon resolves bind
-# sources on the host, so a sibling gets an empty mount without it.
+# per unit. The workspace is a named volume the trigger mounts by name (#184), so nothing
+# here passes a host path for it; ORCH_HOST_INPUTS is still the HOST path of ./data, because
+# the inputs are the person's own directory and the daemon resolves that bind source there.
 docker-demo:
 	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile demo run --rm orchestra demo
 
 docker-check:
-	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra-cli isolation-check --container
+	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile demo run --rm orchestra-cli isolation-check --container
 
 # Real model on the host (LM Studio). Reads .env; see .env.example.
 docker-llm:
 	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile llm run --rm orchestra-llm demo
 
-docker-netcheck:
-	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm-cli netcheck
-
-# There is one way to run a run: the supervisor starts the lead container, the lead starts
-# one container per unit, and the trigger - the only container holding the Docker socket -
-# starts with the supervisor. These two targets are therefore the same as the two above; they
-# are kept so a script written before #166 keeps working.
-docker-isolated: docker-demo
-
-docker-llm-isolated: docker-llm
-
-docker-isolated-down:
-	$(DOCKER_ENV) docker compose --profile llm down
-
-# The console is served by the `console` service on http://127.0.0.1:8080 (loopback
-# only). This target writes the same pages as files instead, for a machine where
-# publishing a port is not wanted.
-docker-export:
-	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra-cli export --out /workspace/console
+# One run, out of the volume and onto the machine: the volume is the stack's, so a run is
+# read with docker rather than by opening a folder. `make docker-fetch RUN=run-abc`.
+RUN_ID_FETCH ?= $(RUN_ID)
+DEST ?= $(CURDIR)/out
+docker-fetch:
+	@test -n "$(RUN_ID_FETCH)" || { echo "usage: make docker-fetch RUN=<run-id> [DEST=./out]"; exit 2; }
+	mkdir -p "$(DEST)"
+	$(DOCKER_ENV) docker compose --profile demo run --rm --no-TTY \
+		-v "$(DEST)":/out --entrypoint sh orchestra-cli \
+		-c 'cp -r --no-preserve=ownership /workspace/runs/$(RUN_ID_FETCH) /out/ && ls -la /out/$(RUN_ID_FETCH)'
+	@echo "fetched to $(DEST)/$(RUN_ID_FETCH)"
 
 clean:
-	rm -rf workspace/runs workspace/skills .ruff_cache .mypy_cache
+	rm -rf .ruff_cache .mypy_cache
 	find . -name '__pycache__' -type d -prune -exec rm -rf {} +

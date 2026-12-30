@@ -7,6 +7,7 @@ including the two a Windows user needs to see the console - were not.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -35,10 +36,9 @@ class MakefilePlatformTest(unittest.TestCase):
         posix_block = self.text.split("ifeq ($(OS),Windows_NT)", 1)[1].split("else", 1)[1].split("endif", 1)[0]
         self.assertIn("PYTHON ?= python3\n", posix_block)
 
-    def test_the_host_targets_use_both_prefixes(self) -> None:
-        for target in ("serve:", "export:", "demo:", "catalog:", "isolation:", "netcheck:"):
+    def test_the_targets_that_remain_use_the_platform_prefixes(self) -> None:
+        for target in ("demo:", "test:", "docker-demo:", "docker-check:", "docker-fetch:"):
             self.assertIn(target, self.text)
-        self.assertIn("\t$(ENV) $(PYTHON) -m orchestra serve --port 8080", self.text)
         # A run needs a container runtime: `demo` is the container demo, not a local one.
         self.assertIn("demo: docker-demo", self.text)
         self.assertNotIn("$(PYTHON) -m orchestra demo", self.text)
@@ -47,17 +47,19 @@ class MakefilePlatformTest(unittest.TestCase):
         # `make -n` prints the recipe without running it: the console command must
         # still start with the variable prefix a POSIX shell understands.
         printed = subprocess.run(
-            ["make", "-n", "serve"], capture_output=True, text=True, check=True
+            ["make", "-n", "docker-demo"], capture_output=True, text=True, check=True
         ).stdout
-        self.assertIn("ORCH_WORKSPACE=", printed)
-        self.assertIn("-m orchestra serve --port 8080", printed)
+        self.assertIn("ORCH_HOST_INPUTS=", printed)
+        self.assertIn("docker compose --profile demo run --rm orchestra demo", printed)
         self.assertNotIn("set \"ORCH_WORKSPACE", printed)
 
-    def test_the_host_workspace_prefix_is_per_platform(self) -> None:
+    def test_the_host_inputs_prefix_is_per_platform(self) -> None:
         windows_block = self.text.split("ifeq ($(OS),Windows_NT)", 1)[1].split("else", 1)[0]
-        self.assertIn('HOST_ENV := set "ORCH_HOST_WORKSPACE=$(WORKSPACE)" &&', windows_block)
+        self.assertIn('HOST_ENV := set "ORCH_HOST_INPUTS=$(INPUTS)" &&', windows_block)
         posix_block = self.text.split("ifeq ($(OS),Windows_NT)", 1)[1].split("else", 1)[1].split("endif", 1)[0]
-        self.assertIn("HOST_ENV := ORCH_HOST_WORKSPACE=$(WORKSPACE)", posix_block)
+        self.assertIn("HOST_ENV := ORCH_HOST_INPUTS=$(INPUTS)", posix_block)
+        # The workspace is a named volume (#184): no target passes a host path for it.
+        self.assertNotIn("ORCH_HOST_WORKSPACE", self.text)
 
 
 class RunTargetsTest(unittest.TestCase):
@@ -95,21 +97,43 @@ class RunTargetsTest(unittest.TestCase):
         self.assertIn("--profile llm", target)
         self.assertIn("orchestra-llm demo", target)
 
-    def test_the_old_isolated_targets_are_aliases(self) -> None:
-        self.assertIn("docker-isolated: docker-demo", self.text)
-        self.assertIn("docker-llm-isolated: docker-llm", self.text)
+    def test_the_makefile_keeps_one_target_per_thing_a_person_does(self) -> None:
+        # Kevin asked for a Makefile that stays simple: the aliases, the local conveniences
+        # and the seed are gone, and a command that has no target is written out in the
+        # README as the compose or `python -m orchestra` call it is.
+        targets = {
+            line.split(":", 1)[0]
+            for line in self.text.splitlines()
+            if re.match(r"^[a-z][a-z0-9-]*:", line)
+        }
+        self.assertEqual(
+            targets,
+            {
+                "help", "demo", "test", "lint", "typecheck", "docker-build", "docker-up",
+                "docker-demo", "docker-check", "docker-llm", "docker-fetch", "clean",
+            },
+        )
+        for gone in ("docker-workspace-seed", "docker-workspace-backup", "docker-export",
+                     "docker-isolated", "docker-netcheck", "catalog", "serve", "export"):
+            with self.subTest(target=gone):
+                self.assertNotIn(f"\n{gone}:", self.text)
 
     def test_the_isolated_environment_is_gone_with_the_mode_it_selected(self) -> None:
         # ORCH_QUEUE_DIR is on the service now, because a run without a container runtime
         # is a failure rather than a mode.
         self.assertNotIn("ISOLATED_ENV", self.text)
 
-    def test_down_stops_the_stack(self) -> None:
-        self.assertIn("docker compose --profile llm down", self._target("docker-isolated-down"))
+    def test_the_run_is_fetched_out_of_the_volume(self) -> None:
+        target = self._target("docker-fetch")
+        self.assertIn("RUN_ID_FETCH", target)
+        # The deployment drops CAP_CHOWN: a copy that tries to keep ownership fails.
+        self.assertIn("--no-preserve=ownership", target)
 
     def test_the_target_expands_to_the_documented_command(self) -> None:
         printed = subprocess.run(
             ["make", "-n", "docker-demo"], capture_output=True, text=True, check=True
         ).stdout
-        self.assertIn("ORCH_HOST_WORKSPACE=", printed)
+        self.assertIn("ORCH_HOST_INPUTS=", printed)
+        # The workspace is a volume the trigger names, not a host path (#184).
+        self.assertNotIn("ORCH_HOST_WORKSPACE", printed)
         self.assertIn("docker compose --profile demo run --rm orchestra demo", printed)

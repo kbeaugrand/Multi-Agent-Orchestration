@@ -311,15 +311,61 @@ class LauncherExecuteTest(unittest.TestCase):
             )
         self.assertEqual(runner.calls, [])
 
-    def test_a_trigger_in_a_container_without_the_host_path_refuses(self) -> None:
-        # The bind source is resolved by the daemon on the host; without ORCH_HOST_WORKSPACE
-        # the sibling gets an empty directory and fails much later.
+    def test_a_trigger_in_a_container_without_the_volume_refuses(self) -> None:
+        # A directory workspace is resolved by the daemon on the host, and a launcher in a
+        # container cannot know that path: without the volume name the sibling gets an empty
+        # directory and fails much later (#184).
         runner = FakeRunner()
-        with mock.patch.dict(os.environ, {"ORCH_HOST_WORKSPACE": ""}, clear=False), mock.patch(
+        with mock.patch.dict(os.environ, {"ORCH_WORKSPACE_VOLUME": ""}, clear=False), mock.patch(
             "orchestra.launcher.Path.exists", return_value=True
         ), self.assertRaises(LaunchRefused) as caught:
             execute(self.request(), workspace=self.workspace, store=self.store, runner=runner)
-        self.assertIn("ORCH_HOST_WORKSPACE", str(caught.exception))
+        self.assertIn("ORCH_WORKSPACE_VOLUME", str(caught.exception))
+        self.assertEqual(runner.calls, [])
+
+    def test_the_workspace_volume_is_mounted_by_name_with_a_subpath_per_role(self) -> None:
+        # The isolation is the point of the role table, and it has to survive the workspace
+        # becoming a volume: a named volume cannot be narrowed with -v, so each role's
+        # directory is a volume-subpath (#184).
+        runner = FakeRunner()
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
+        with mock.patch.dict(
+            os.environ,
+            {
+                "ORCH_QUEUE_VOLUME": "proj_queue",
+                "ORCH_WORKSPACE_VOLUME": "proj_workspace",
+                "ORCH_HOST_INPUTS": "/host/data",
+            },
+            clear=False,
+        ):
+            execute(self.lead_request(), workspace=self.workspace, store=self.store, runner=runner)
+        argv = runner.calls[0]
+        mounted = [argv[i + 1] for i, value in enumerate(argv) if value == "--mount"]
+        self.assertIn(
+            "type=volume,src=proj_workspace,dst=/workspace/runs/run-lead-0001,"
+            "volume-subpath=runs/run-lead-0001",
+            mounted,
+        )
+        self.assertIn(
+            "type=volume,src=proj_workspace,dst=/workspace/state,volume-subpath=state",
+            mounted,
+        )
+        # A directory workspace path never reaches the argv in volume mode.
+        self.assertNotIn(str(self.workspace), " ".join(argv))
+
+    def test_a_trigger_in_a_container_without_the_host_inputs_refuses_the_lead(self) -> None:
+        # The fallback is the trigger's own /data, which the daemon creates on the host as an
+        # empty directory: the lead would read an empty corpus and nothing would say so.
+        runner = FakeRunner()
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
+        with mock.patch.dict(
+            os.environ,
+            {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_WORKSPACE_VOLUME": "proj_workspace", "ORCH_HOST_INPUTS": ""},
+        ), mock.patch("orchestra.launcher.Path.exists", return_value=True), self.assertRaises(
+            LaunchRefused
+        ) as caught:
+            execute(self.lead_request(), workspace=self.workspace, store=self.store, runner=runner)
+        self.assertIn("ORCH_HOST_INPUTS", str(caught.exception))
         self.assertEqual(runner.calls, [])
 
     def test_a_unit_may_not_ask_for_a_network_the_lead_uses(self) -> None:

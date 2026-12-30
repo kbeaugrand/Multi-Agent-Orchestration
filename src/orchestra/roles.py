@@ -38,6 +38,11 @@ NETWORK_PREFIX_ENV = "ORCH_NETWORK_PREFIX"
 #: resolves a bind source on the host, so the path this process sees is not the one to use.
 INPUTS_HOST_ENV = "ORCH_HOST_INPUTS"
 
+#: The Docker name of the workspace volume. When a deployment names one, the daemon
+#: resolves the source itself: no host path has to cross into this container, which is
+#: what #184 asked for - a workspace that is not a directory on somebody's machine.
+WORKSPACE_VOLUME_ENV = "ORCH_WORKSPACE_VOLUME"
+
 #: What a logical network is called in the deployment. The role names stay short and
 #: stable, and this is the one place the compose naming is spelled out.
 NETWORK_ALIASES = {"store": "storage"}
@@ -77,12 +82,16 @@ class Role:
 SUPERVISOR = Role(
     name="supervisor",
     mounts=(
-        # The workspace, and the reason is ownership rather than work: the lead's mounts are
-        # directories the supervisor creates and hands to the agent uid, because a bind
-        # source Docker creates instead is a root-owned empty directory the lead cannot
-        # write. It plans nothing, runs no agent code and has no network; the lead and the
-        # units are the roles that get only their own files.
-        Mount("", "/workspace", "rw"),
+        # The run tree, and nothing above it (#186): the supervisor creates the run
+        # directory and hands it to the agent uid, which is the only write it has. It plans
+        # nothing, runs no agent code and has no network. The workspace root belongs to the
+        # trigger alone - a container that can write it can write every other run, the
+        # profile files and the catalog.
+        Mount("runs", "/workspace/runs", "rw"),
+        # The catalog: the supervisor records the run and every call in it, and SQLite writes
+        # its journal next to the database, so the directory is the mount (#186 keeps it a
+        # subdirectory - the workspace root is the trigger's alone).
+        Mount("state", "/workspace/state", "rw"),
         # It asks for the lead the way the lead asks for a unit: one request file.
         Mount("", "/queue", "rw", queue=True),
     ),
@@ -210,6 +219,18 @@ def queue_volume(environment: dict[str, str] | None = None) -> str:
     return value
 
 
+def workspace_volume(environment: dict[str, str] | None = None) -> str:
+    """The name of the workspace volume, or "" when this deployment uses a directory.
+
+    An empty answer is not an error: a bare host runs the whole stack against a directory,
+    and the tests do the same. It is a container deployment that has to say which volume
+    holds the workspace, because a bind source the daemon resolves on the host is a path
+    this process cannot know.
+    """
+    env = os.environ if environment is None else environment
+    return str(env.get(WORKSPACE_VOLUME_ENV, "")).strip()
+
+
 def inputs_source(container_path: str, environment: dict[str, str] | None = None) -> str:
     """The bind source for the inputs: the host path if the deployment names one."""
     env = os.environ if environment is None else environment
@@ -279,6 +300,70 @@ def prepare(
             with contextlib.suppress(OSError):
                 path.chmod(0o666 if mount.file else 0o777)
     return prepared
+
+
+#: Directories a role mounts at the workspace root. An image can add one (``profile`` in
+#: #180), and an existing workspace then has a mount whose source was never created: the
+#: trigger may create these empty, because they are scaffolding the workspace owns, and a
+#: run that cannot start after an upgrade is the worst failure this stack can have.
+#: Anything under ``runs/`` is not in this list on purpose: that directory belongs to the run.
+WORKSPACE_SCAFFOLDING = frozenset({"runs", "chats", "skills", "memory", "mcp", "state", "profile", "console"})
+
+
+def prepare_workspace(workspace: Path) -> list[Path]:
+    """Create every directory a service mounts, before any container starts.
+
+    A service mounts its subdirectories of the workspace volume when it is created, and a
+    volume subpath that does not exist makes the mount fail (#186). The trigger is the one
+    container allowed to write the workspace root, so it is the one that prepares them -
+    at startup, not at the first launch, because the operator containers start too.
+    """
+    created: list[Path] = []
+    for name in sorted(WORKSPACE_SCAFFOLDING):
+        path = workspace / name
+        if path.exists():
+            continue
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            # The containers that write here run as another uid, and the deployment drops
+            # CAP_CHOWN: a mode is the only lever, and it is the one `ensure_scaffolding`
+            # and `prepare` use for the same reason.
+            path.chmod(0o777)
+        except OSError as exc:
+            raise RoleError(f"the workspace cannot be prepared at {path}: {exc}") from None
+        created.append(path)
+    return created
+
+
+def ensure_scaffolding(prepared: tuple[Mount, ...], workspace: Path) -> list[Path]:
+    """Create the missing workspace-level directories a role mounts, and only those.
+
+    Returns what it created, so the caller can say so. A path under ``runs/`` is never
+    created here: the trigger does not write into another container's run directory.
+    """
+    created: list[Path] = []
+    for mount in prepared:
+        if mount.queue or mount.inputs or not mount.source:
+            continue
+        head = mount.source.split("/", 1)[0]
+        if head not in WORKSPACE_SCAFFOLDING:
+            continue
+        # `runs` is scaffolding; a run inside it is the run's own, and creating it here is
+        # the one thing this function must not do (#183, #186).
+        path = workspace / ("runs" if head == "runs" else mount.source)
+        if path.exists():
+            continue
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if mount.mode == "rw":
+                # The container that writes here runs as another uid, and the deployment
+                # drops CAP_CHOWN: a mode is the only lever, and it is the same one
+                # `prepare` uses for the directories the supervisor creates.
+                path.chmod(0o777)
+        except OSError as exc:
+            raise RoleError(f"the {mount.target} mount cannot be created at {path}: {exc}") from None
+        created.append(path)
+    return created
 
 
 def require_sources(prepared: tuple[Mount, ...], workspace: Path) -> None:

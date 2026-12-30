@@ -80,7 +80,12 @@ def entry_point(stage: str) -> str:
 
 
 def closure(module: str) -> set[str]:
-    """What a module imports from this package, followed transitively."""
+    """What a module imports from this package, followed transitively.
+
+    ``module`` is dotted from the package root (``entrypoints.console``), and each relative
+    import is resolved against the package of the file it sits in: an entry point's
+    ``from ..web import serve`` is ``web``, not a path that does not exist.
+    """
     seen: set[str] = set()
     todo = [module]
     while todo:
@@ -88,17 +93,22 @@ def closure(module: str) -> set[str]:
         if name in seen:
             continue
         seen.add(name)
-        path = SOURCE / f"{name}.py"
+        parts = name.split(".")
+        path = SOURCE.joinpath(*parts[:-1], f"{parts[-1]}.py")
+        package = parts[:-1]
         if not path.is_file():
-            path = SOURCE / name / "__init__.py"
+            path = SOURCE.joinpath(*parts, "__init__.py")
+            package = parts
         if not path.is_file():
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.ImportFrom) and node.level:
-                if node.module:
-                    todo.append(node.module.split(".")[0])
-                else:
-                    todo.extend(alias.name for alias in node.names)
+            if not isinstance(node, ast.ImportFrom) or not node.level:
+                continue
+            base = package[: len(package) - node.level + 1]
+            if node.module:
+                todo.append(".".join([*base, node.module]))
+            else:
+                todo.extend(".".join([*base, alias.name]) for alias in node.names)
     return {name for name in seen if (SOURCE / f"{name}.py").is_file()}
 
 

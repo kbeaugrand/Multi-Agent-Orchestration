@@ -75,6 +75,12 @@ jobs:
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build the image the relay and the stub run
         run: docker compose build
+      - name: prepare the workspace volume
+        # #186: a service mounts a subdirectory of the workspace volume when it is created,
+        # and Docker refuses a subpath that does not exist. `workspace-init` creates them;
+        # a step that runs with --no-deps skips the dependency, so it runs here first.
+        run: docker compose -f compose.yaml -f compose.llm-ci.yaml run --rm --no-TTY --no-deps workspace-init
+
       - name: start the relay, and a stub upstream it can reach
         run: |
           # The upstream is a stub on purpose: a real provider would make this job
@@ -201,6 +207,10 @@ jobs:
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build the image the proxy and the page server use
         run: docker compose build
+      - name: prepare the workspace volume
+        # #186: the subdirectories a service mounts have to exist before it is created.
+        run: docker compose run --rm --no-TTY --no-deps workspace-init
+
       - name: which interpreter has playwright
         run: |
           # The image is pinned, but which interpreter carries the package is not
@@ -229,6 +239,11 @@ jobs:
           echo "$out"
           test $status -eq 0 || { echo "the CLI failed"; exit 1; }
           echo "$out" | grep -q 'orchestra web fixture' || { echo "the page did not load"; exit 1; }
+          # #184: the run is written into the workspace volume, so copy it out to look at it.
+          mkdir -p workspace
+          docker compose --profile web run --rm --no-TTY --no-deps \
+            -v "$PWD/workspace":/out --entrypoint sh orchestra-web \
+            -c 'mkdir -p /out/runs && cp -r --no-preserve=ownership /workspace/runs/. /out/runs/ && chmod -R a+rX /out/runs'
           ls -l workspace/runs/*/web/*.png
           test -s $(ls workspace/runs/*/web/*.png | head -1) || { echo "the screenshot is empty"; exit 1; }
       - name: a host outside the allowlist is refused and recorded
@@ -242,9 +257,13 @@ jobs:
 
       - name: the registry holds the allowed step and the refusal
         run: |
-          # The registry is in the bind-mounted workspace, but the orchestrator runs as
-          # root inside the container, so the runner needs read access before it can
-          # open the file read-only.
+          # #184: the registry lives in the workspace volume; copy the run out, then give
+          # the runner read access - the orchestrator runs as root inside the container, so
+          # the copy belongs to root and the runner cannot open it otherwise.
+          mkdir -p workspace
+          docker compose --profile web run --rm --no-TTY --no-deps \
+            -v "$PWD/workspace":/out --entrypoint sh orchestra-web \
+            -c 'mkdir -p /out/runs && cp -r --no-preserve=ownership /workspace/runs/. /out/runs/ && chmod -R a+rX /out/runs'
           sudo chmod -R a+rX workspace/runs
           python3 - <<'PY'
           import glob
@@ -566,6 +585,11 @@ jobs:
             echo "the pages image carries the orchestrator"; exit 1
           fi
           echo "pages: no orchestrator, as expected"
+      - name: prepare the workspace volume
+        # #186: the subdirectories a service mounts have to exist before it is created, and a
+        # `run --no-deps` skips the dependency that would create them.
+        run: docker compose run --rm --no-TTY --no-deps workspace-init
+
       - name: the identities file is written before the store starts
         # Run on its own first: `compose run` prints this container's output, where a
         # dependency started by `up` only reports "didn't complete successfully".
@@ -574,11 +598,10 @@ jobs:
           docker compose up -d seaweedfs
           docker compose logs --no-color seaweedfs | tail -10
       - name: run the demo in the container
-        # A run starts one container per unit, and the daemon resolves a bind source on the
-        # host: without ORCH_HOST_WORKSPACE the trigger mounts an empty directory and the
-        # sibling cannot find its script.
+        # A run starts one container per unit. The workspace is a named volume the trigger
+        # mounts by name (#184); only the inputs are a host path, because they are a
+        # directory on this machine and the daemon resolves that bind source there.
         env:
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           set +e
@@ -593,13 +616,45 @@ jobs:
             docker ps -a --format '{{.Names}} {{.Status}}' | head -20
           fi
           exit $status
+      - name: a service mounts its subdirectory, not the workspace root
+        # #186: an older Compose ignores `volume.subpath` and mounts the whole volume at the
+        # target instead of failing, so the mount is checked from inside the container.
+        run: |
+          docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c '
+            test -d /workspace/runs || { echo "the run tree is not mounted"; exit 1; }
+            test ! -e /workspace/skills || { echo "the supervisor can see skills: it has the root"; exit 1; }
+            echo "subpath mount, as declared"
+          '
+
+      - name: what the volume looks like after a run
+        if: always()
+        # #186: the supervisor creates the run directory and hands it to the agent uid, the
+        # trigger creates the scaffolding. When a lead cannot open its registry, this is the
+        # evidence: who owns the directory the lead mounts, and what mode it has.
+        run: |
+          docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c '
+            ls -ld /workspace /workspace/runs /workspace/state 2>&1
+            ls -ld /workspace/runs/* 2>&1 | head -5
+            ls -l /workspace/runs/*/registry.sqlite 2>&1 | head -5
+          ' || true
+
+      - name: read the run out of the volume
+        # #184: the workspace is a named volume now. A step that asserts on a run's files
+        # copies them out first, exactly as `make docker-fetch` does for a person.
+        run: |
+          # #184: the workspace is a named volume, so a step that wants to look at a run's
+          # files copies it out first - `make docker-fetch` does the same thing for a person.
+          mkdir -p workspace
+          docker compose --profile demo run --rm --no-TTY --no-deps \
+            -v "$PWD/workspace":/out --entrypoint sh orchestra-cli \
+            -c 'mkdir -p /out/runs && cp -r --no-preserve=ownership /workspace/runs/. /out/runs/ && chmod -R a+rX /out/runs'
+
       - name: a run is a lead container, and it gets only its own run
         # The claim of #166 is that a run is a supervisor and a lead container, and that the
         # lead gets only the files it needs. Both are checked on a real run, from outside:
         # the containers are observed by the daemon, and the mounts are the ones the role
         # table declares - not the ones this file says it declares.
         env:
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           docker compose up -d trigger
@@ -610,6 +665,10 @@ jobs:
           docker compose --profile demo run --rm --no-TTY orchestra demo
           sleep 2
           kill "$(cat /tmp/events.pid)" || true
+          mkdir -p workspace
+          docker compose --profile demo run --rm --no-TTY --no-deps \
+            -v "$PWD/workspace":/out --entrypoint sh orchestra-cli \
+            -c 'mkdir -p /out/runs && cp -r --no-preserve=ownership /workspace/runs/. /out/runs/ && chmod -R a+rX /out/runs'
           echo "== containers the run created =="
           grep -E 'orchestra-(lead|unit)-' /tmp/events.log | sort -u | head -20
           grep -q 'orchestra-lead-' /tmp/events.log || {
@@ -651,7 +710,6 @@ jobs:
         # that completes here ran after its requester was gone - which is the whole point,
         # because a review enqueued at the end of a run used to die with that run.
         env:
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           docker compose up -d trigger
@@ -670,9 +728,15 @@ jobs:
           test -n "$request" || { echo "the review was never queued"; exit 1; }
           # The requesting container is gone at this point: `compose run --rm` returned.
           for _ in $(seq 1 60); do
-            test -f "workspace/runs/$run_id/curation.status.json" && break
+            docker compose --profile demo run --rm --no-TTY --no-deps \
+              --entrypoint sh orchestra-cli \
+              -c "test -f /workspace/runs/$run_id/curation.status.json" && break
             sleep 2
           done
+          mkdir -p workspace
+          docker compose --profile demo run --rm --no-TTY --no-deps \
+            -v "$PWD/workspace":/out --entrypoint sh orchestra-cli \
+            -c 'mkdir -p /out/runs && cp -r --no-preserve=ownership /workspace/runs/. /out/runs/ && chmod -R a+rX /out/runs'
           kill "$(cat /tmp/curation-events.pid)" || true
           echo "== containers the review created =="
           grep -E 'orchestra-curator-' /tmp/curation-events.log | sort -u || true
@@ -690,7 +754,6 @@ jobs:
 
       - name: prove the isolation from inside
         env:
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: docker compose --profile demo run --rm --no-TTY orchestra-cli isolation-check --container
 
@@ -716,7 +779,6 @@ jobs:
         env:
           # A run starts a lead container now, and the daemon resolves its bind sources on
           # the host: without these two the lead gets empty mounts.
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           # `orchestra chat --start` talks to the run from inside a container, because a
@@ -739,7 +801,7 @@ jobs:
 
       - name: prove it from inside a sibling container
         run: |
-          export ORCH_HOST_WORKSPACE="$PWD/workspace" ORCH_HOST_INPUTS="$PWD/data"
+          export ORCH_HOST_INPUTS="$PWD/data"
           docker compose up -d trigger
           docker compose ps
           set +e
@@ -754,9 +816,8 @@ jobs:
           exit $status
       - name: an MCP server really runs in a sibling container
         env:
-          # An MCP call is a container request like any other, and the trigger resolves its
-          # bind source on the host.
-          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+          # An MCP call is a container request like any other, and the trigger resolves the
+          # inputs' bind source on the host.
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           # install, then call: the call goes through the queue, the trigger runs it

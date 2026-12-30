@@ -43,7 +43,7 @@ profile.
 | Layer | Enforced by | What it stops |
 | --- | --- | --- |
 | Read-only root filesystem | `read_only: true` in `compose.yaml` | Writing anywhere in the image: no dropped payload, no modified code |
-| One writable volume | `./workspace:/workspace` | Results cannot land outside the run directory |
+| One writable volume | the `workspace` named volume (#184), and only the trigger mounts its root | Results cannot land outside the run directory, and no other container can write another run, the profile files or the catalog (#186) |
 | Read-only inputs | `./data:/data:ro` | An agent editing the corpus it is auditing |
 | No network | `network_mode: none` | Exfiltration, downloads, callbacks, DNS |
 | No capabilities | `cap_drop: [ALL]` + `no-new-privileges:true` | Privilege escalation, mounts, raw sockets |
@@ -120,7 +120,7 @@ assumed.
 
 ## Serving the console, and the one published port
 
-`make docker-up` starts a `console` service that serves `./workspace` read-only on
+`make docker-up` starts a `console` service that serves the `workspace` volume read-only on
 `http://127.0.0.1:8080`. It is the only container in this repository that publishes a
 port, and this page used to claim there were none - so here is exactly what changed.
 
@@ -139,7 +139,7 @@ Changed: the port binding is `127.0.0.1:8080`, so only the machine can reach it,
 ordinary bridge network, so this container does have a route off the host in
 principle. Nothing in it needs one, and nothing stops it from using one except that
 its process is a static file server. Anyone who wants the old posture - no published
-port at all - should keep using `make serve` on the host or `make export`, which
+port at all - should keep using the console service or `orchestra-cli export`, which
 write the same pages without a port.
 
 One capability is granted for a specific reason: `DAC_OVERRIDE`, because the catalog
