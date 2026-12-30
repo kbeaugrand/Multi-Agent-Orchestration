@@ -39,6 +39,7 @@ KNOWN_TOOLS: frozenset[str] = frozenset(
         "audit.scan",
         "audit.classify",
         "code.run",
+        "web.fetch",
     }
 )
 
@@ -58,6 +59,11 @@ TOOL_DOCS: dict[str, str] = {
     ),
     "code.run": 'args {"script": "<python source>", "timeout_s": 30}: run Python offline in a scratch '
     "directory; returns exit code, stdout, stderr and created files",
+    "web.fetch": 'args {"url": "https://host/path", "method": "GET", "body": "", '
+    '"content_type": "application/json"}: call one URL through the allowlisted proxy; returns '
+    "status, final url, text (capped), the method and the rule that allowed it. Any method is "
+    "sent, so the allowlist is the boundary for writes too. A host outside ORCH_WEB_ALLOWED_HOSTS "
+    "is refused before any connection is opened",
     "audit.scan": 'args {"source": "...", "filename": "..."}: rules R001-R006 on Python source',
     "audit.classify": 'args {"findings": [...]}: severity, rationale and fix for audit.scan findings',
 }

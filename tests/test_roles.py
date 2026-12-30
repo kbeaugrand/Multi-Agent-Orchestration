@@ -65,9 +65,15 @@ class RoleTableTest(unittest.TestCase):
         self.assertEqual(prepared[0].mode, "rw")
 
     def test_a_role_may_join_only_the_networks_it_declares(self) -> None:
-        self.assertEqual(roles.get("unit").networks, ("none", "store"))
+        self.assertEqual(roles.get("unit").networks, ("none", "store", "weblan"))
         self.assertIn("model", roles.get("lead").networks)
+        self.assertIn("weblan", roles.get("lead").networks)
         self.assertEqual(roles.get("supervisor").networks, ("none",))
+
+    def test_only_the_proxy_joins_the_network_with_a_route_out(self) -> None:
+        """`webnet` is the one network that reaches the internet; nothing else may join it (#200)."""
+        for name in roles.ROLES:
+            self.assertNotIn("webnet", roles.get(name).networks, name)
 
     def test_a_network_is_named_the_way_the_deployment_names_it(self) -> None:
         environment = {roles.NETWORK_PREFIX_ENV: "multi-agent-orchestration"}

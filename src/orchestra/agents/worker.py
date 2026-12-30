@@ -60,6 +60,7 @@ class Toolbox:
         config: Config | None = None,
         deliverable: str = "",
         run_dir: str = "",
+        web_hosts: str = "",
     ) -> None:
         self.allowed = frozenset(allowed)
         self.sandbox = sandbox
@@ -69,6 +70,7 @@ class Toolbox:
         self.config = config
         self.deliverable = deliverable
         self.run_dir = run_dir.rstrip("/")
+        self.web_hosts = web_hosts
         self.calls: list[str] = []
         self.written: list[str] = []
         self.tokens_in = 0
@@ -82,6 +84,7 @@ class Toolbox:
             "audit.scan": self._audit_scan,
             "audit.classify": self._audit_classify,
             "code.run": self._code_run,
+            "web.fetch": self._web_fetch,
         }
         # An installed MCP server becomes a tool only when the contract grants it.
         if config is not None and config.mcp_dir:
@@ -123,6 +126,35 @@ class Toolbox:
         # from the result.json files, so the store has a single writer.
         result = run_python(self.config, self.sandbox, None, self.unit_id, script, timeout_s=timeout_s)
         return result.as_dict()
+
+    def _web_fetch(
+        self,
+        url: str,
+        method: str = "GET",
+        body: str = "",
+        content_type: str = "application/json",
+    ) -> dict[str, Any]:
+        """Read one page through the proxy, and report a refusal instead of failing the unit.
+
+        The allowlist is the proxy's own matcher, so a unit that asks for a host the deployment
+        did not allow gets the reason as an observation and can carry on with what it has (#200).
+        """
+        if self.config is None:  # pragma: no cover - every real worker has a config
+            raise ToolDenied("web.fetch needs a configured runtime")
+        from ..webfetch import FetchRefused, fetch
+
+        try:
+            return fetch(
+                url,
+                allowlist=self.config.web_allowed_hosts,
+                proxy=self.config.web_proxy,
+                hosts=self.web_hosts,
+                method=method,
+                body=body,
+                content_type=content_type,
+            )
+        except FetchRefused as exc:
+            return {"url": url, "refused": str(exc), "text": ""}
 
     def _mcp_call(self, server: str) -> Callable[..., Any]:
         """A granted MCP server runs in a sibling container, never in this process."""
@@ -713,6 +745,7 @@ def main(argv: list[str] | None = None) -> int:
         config=config,
         deliverable=contract.deliverable,
         run_dir=f"runs/{run_id}" if run_id else "",
+        web_hosts=str(contract.payload.get("web_hosts", "")),
     )
 
     started = time.monotonic()

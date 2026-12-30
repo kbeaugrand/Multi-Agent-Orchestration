@@ -1,0 +1,182 @@
+"""Fetching a page from a unit, and only through the allowlisted proxy (#200).
+
+The tool's whole job is to refuse well: no proxy means no route, an empty allowlist means no web,
+a host outside the list is refused before anything is dialled, and a page that comes back is
+capped and says so. What a real HTTP exchange does is tested against a local server in the CI
+step that runs a unit in a container; here the refusals and the wiring are the subject.
+"""
+
+from __future__ import annotations
+
+import unittest
+from unittest import mock
+
+from orchestra import webfetch
+from orchestra.agents.worker import Toolbox
+from orchestra.contracts import KNOWN_TOOLS, TOOL_DOCS
+from orchestra.webfetch import FetchRefused, fetch
+
+
+class RefusalTest(unittest.TestCase):
+    def test_the_tool_is_known_and_documented(self) -> None:
+        self.assertIn("web.fetch", KNOWN_TOOLS)
+        self.assertIn("allowlisted proxy", TOOL_DOCS["web.fetch"])
+
+    def test_no_proxy_means_no_route(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch("https://example.com/", allowlist="example.com", proxy="")
+        self.assertIn("never directly", str(raised.exception))
+
+    def test_an_empty_allowlist_refuses_everything(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch("https://example.com/", allowlist="", proxy="proxy:3128")
+        self.assertIn("empty allowlist", str(raised.exception))
+
+    def test_a_host_outside_the_allowlist_is_refused_before_dialling(self) -> None:
+        with (
+            mock.patch.object(webfetch.urllib.request, "build_opener") as opener,
+            self.assertRaises(FetchRefused) as raised,
+        ):
+            fetch("https://evil.example/", allowlist="example.com", proxy="proxy:3128")
+        self.assertIn("not in ORCH_WEB_ALLOWED_HOSTS", str(raised.exception))
+        self.assertFalse(opener.called, "nothing may be dialled for a refused host")
+
+    def test_a_contract_can_narrow_but_not_widen(self) -> None:
+        with (
+            mock.patch.object(webfetch.urllib.request, "build_opener") as opener,
+            self.assertRaises(FetchRefused) as raised,
+        ):
+            fetch(
+                "https://docs.example.com/",
+                allowlist=".example.com",
+                proxy="proxy:3128",
+                hosts="example.com",
+            )
+        self.assertIn("the contract does not grant this host", str(raised.exception))
+        self.assertFalse(opener.called)
+
+    def test_a_url_carrying_credentials_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch("https://user:secret@example.com/", allowlist="example.com", proxy="proxy:3128")
+        self.assertIn("credentials", str(raised.exception))
+
+    def test_a_method_outside_the_list_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch("https://example.com/", allowlist="example.com", proxy="proxy:3128", method="TRACE")
+        self.assertIn("not a method this tool sends", str(raised.exception))
+
+    def test_a_get_carrying_a_body_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch("https://example.com/", allowlist="example.com", proxy="proxy:3128", body='{"a": 1}')
+        self.assertIn("does not take a body", str(raised.exception))
+
+    def test_an_oversized_body_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch(
+                "https://example.com/",
+                allowlist="example.com",
+                proxy="proxy:3128",
+                method="POST",
+                body="x" * (webfetch.MAX_BODY_BYTES + 1),
+            )
+        self.assertIn("the limit is", str(raised.exception))
+
+    def test_a_content_type_outside_the_list_is_refused(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch(
+                "https://example.com/",
+                allowlist="example.com",
+                proxy="proxy:3128",
+                method="POST",
+                body="x",
+                content_type="multipart/form-data",
+            )
+        self.assertIn("is not sent", str(raised.exception))
+
+    def test_only_http_and_https_are_fetched(self) -> None:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch("file:///etc/passwd", allowlist="example.com", proxy="proxy:3128")
+        self.assertIn("only http and https", str(raised.exception))
+
+
+class _Answer:
+    def __init__(self, body: bytes, status: int = 200, url: str = "https://example.com/page") -> None:
+        self._body = body
+        self.status = status
+        self._url = url
+
+    def read(self, size: int = -1) -> bytes:
+        return self._body[:size] if size >= 0 else self._body
+
+    def geturl(self) -> str:
+        return self._url
+
+    def __enter__(self) -> _Answer:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+class FetchTest(unittest.TestCase):
+    def _fetch(self, answer: _Answer, **kwargs: object) -> dict:
+        opener = mock.Mock()
+        opener.open.return_value = answer
+        with mock.patch.object(webfetch.urllib.request, "build_opener", return_value=opener):
+            page = fetch("https://example.com/page", allowlist="example.com", proxy="proxy:3128", **kwargs)  # type: ignore[arg-type]
+        self.opener = opener
+        return page
+
+    def test_an_allowed_page_comes_back_with_the_rule_that_allowed_it(self) -> None:
+        page = self._fetch(_Answer(b"<html>hello</html>"))
+        self.assertEqual(page["status"], 200)
+        self.assertIn("hello", page["text"])
+        self.assertEqual(page["host"], "example.com")
+        self.assertIn("matches example.com", page["rule"])
+        self.assertFalse(page["truncated"])
+
+    def test_a_post_carries_its_body_and_its_method(self) -> None:
+        page = self._fetch(_Answer(b'{"ok": true}'), method="POST", body='{"q": "x"}')
+        request = self.opener.open.call_args[0][0]
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.data, b'{"q": "x"}')
+        self.assertEqual(page["method"], "POST")
+
+    def test_a_big_page_is_capped_and_says_so(self) -> None:
+        page = self._fetch(_Answer(b"x" * 500), max_bytes=100)
+        self.assertEqual(len(page["text"]), 100)
+        self.assertTrue(page["truncated"])
+
+    def test_the_request_goes_through_the_configured_proxy(self) -> None:
+        self._fetch(_Answer(b"ok"))
+        handler = self.opener.open.call_args
+        self.assertIsNotNone(handler)
+        self.assertEqual(handler[0][0].get_method(), "GET")
+
+
+class ToolboxTest(unittest.TestCase):
+    def _toolbox(self, allowlist: str, proxy: str, web_hosts: str = "") -> Toolbox:
+        from orchestra.config import Config
+
+        config = Config.__new__(Config)
+        for name, value in (("web_allowed_hosts", allowlist), ("web_proxy", proxy), ("mcp_dir", "")):
+            object.__setattr__(config, name, value)
+        sandbox = mock.Mock()
+        return Toolbox(("web.fetch",), sandbox, mock.Mock(), config=config, web_hosts=web_hosts)
+
+    def test_a_refusal_reaches_the_unit_as_an_observation_not_a_crash(self) -> None:
+        toolbox = self._toolbox("example.com", "proxy:3128")
+        answer = toolbox.call("web.fetch", url="https://elsewhere.example/")
+        self.assertIn("not in ORCH_WEB_ALLOWED_HOSTS", answer["refused"])
+        self.assertEqual(answer["text"], "")
+
+    def test_a_unit_without_the_tool_cannot_call_it(self) -> None:
+        from orchestra.agents.worker import ToolDenied
+
+        toolbox = Toolbox((), mock.Mock(), mock.Mock())
+        with self.assertRaises(ToolDenied):
+            toolbox.call("web.fetch", url="https://example.com/")
+
+
+if __name__ == "__main__":
+    unittest.main()

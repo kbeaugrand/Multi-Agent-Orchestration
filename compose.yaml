@@ -442,6 +442,9 @@ services:
       ORCH_LLM_MAX_TOKENS: ${ORCH_LLM_MAX_TOKENS:-32768}
       ORCH_HTTP_TIMEOUT_S: ${ORCH_HTTP_TIMEOUT_S:-600}
       ORCH_ALLOWED_HOSTS: ${ORCH_ALLOWED_HOSTS:-host.docker.internal}
+      # The web is reachable only through the proxy, which decides per host (#200).
+      ORCH_WEB_PROXY: ${ORCH_WEB_PROXY:-}
+      ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
       ORCH_MAX_WORKERS: ${ORCH_MAX_WORKERS:-2}
       ORCH_MAX_ATTEMPTS: ${ORCH_MAX_ATTEMPTS:-2}
       ORCH_TOKEN_BUDGET: ${ORCH_TOKEN_BUDGET:-1000000}
