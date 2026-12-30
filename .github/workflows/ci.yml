@@ -583,13 +583,15 @@ jobs:
           # the document; nothing else starts the store from it.
           docker compose up -d seaweedfs console
           docker compose exec -T console python -c '
-          import time, urllib.request
+          import socket, time
+          # A plain connect: the S3 gateway answers 403 to an unauthenticated GET /, which is
+          # a healthy answer, so an HTTP check would wait for something that never comes.
           for _ in range(40):
               try:
-                  urllib.request.urlopen("http://seaweedfs:8333/", timeout=2)
+                  socket.create_connection(("seaweedfs", 8333), timeout=2).close()
                   print("store answered")
                   break
-              except Exception:
+              except OSError:
                   time.sleep(2)
           else:
               raise SystemExit("the store never answered")
