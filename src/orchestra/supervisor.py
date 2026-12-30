@@ -204,6 +204,16 @@ def supervise(config: Config, task: str) -> int:
     write_control(config, task)
     # The directories the lead will mount are the trigger's to prepare (#186): it is the one
     # container that writes the workspace root, and it opens them by mode before the launch.
+    # The run directory is not scaffolding - it belongs to this run, and the supervisor owns
+    # it, because it hands it to the agent uid below.
+    try:
+        config.run_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"run: the run directory cannot be created at {config.run_dir}: {exc}",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
     # The lead writes the run directory as its own uid, so the directory and everything the
     # supervisor created for it are handed over before it starts.
     if os.geteuid() == 0:
