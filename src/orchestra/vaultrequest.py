@@ -165,7 +165,10 @@ class Service:
             request = self.store.read(request_id)
         except UnknownRequest:
             return 404, REFUSAL_PAGE
-        if request.expired():
+        # A used or expired link is dead whatever was posted to it: checking the fields first
+        # answered "you left one empty" to a link that no longer exists, which is both a worse
+        # message and a hint that the request is still there.
+        if request.expired() or self.store.fulfilled(request.id):
             return 404, REFUSAL_PAGE
         values: dict[str, str] = {}
         for name in request.fields:

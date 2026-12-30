@@ -143,6 +143,16 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(page, REFUSAL_PAGE)
         self.assertEqual(len(self.written), 1)
 
+    def test_a_used_link_is_dead_whatever_is_posted_to_it(self) -> None:
+        request = self._request()
+        self.service.submit(request.id, {"username": ["kevin"], "password": ["hunter2"]})
+        # An incomplete body must not get "you left one empty" from a link that no longer
+        # exists: the answer is the same refusal as an expired one.
+        status, page = self.service.submit(request.id, {"password": ["again"]})
+        self.assertEqual(status, 404)
+        self.assertEqual(page, REFUSAL_PAGE)
+        self.assertEqual(len(self.written), 1)
+
     def test_a_missing_field_is_refused_before_anything_is_written(self) -> None:
         request = self._request()
         status, _ = self.service.submit(request.id, {"username": ["kevin"], "password": [""]})
