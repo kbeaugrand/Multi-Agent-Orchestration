@@ -249,7 +249,7 @@ class SessionCommandTest(unittest.TestCase):
             )
         self.assertEqual(code, 1)
         printed = err.getvalue()
-        self.assertIn("exited (3)", printed)
+        self.assertIn("stopped before its console appeared (exit 3)", printed)
         self.assertIn("boom", printed)
 
     def test_a_console_that_never_appears_times_out(self) -> None:

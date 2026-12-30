@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from .. import failures
 from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
@@ -55,6 +56,7 @@ from ..knowledge import (
     check_entity,
 )
 from ..knowledge import mentions_name as _mentions
+from ..launcher import max_timeout_s
 from ..memory import Entry, Neo4jLongTerm
 from ..neo4j_store import Neo4jError
 from ..observability import EventLog, render_report
@@ -292,6 +294,9 @@ class Lead:
         #: What the skill index was asked and what it offered (#194); the report says it.
         self.skill_search: dict[str, Any] | None = None
         self._skill_index_obj: SkillIndex | None = None
+        #: What a run that could not finish tells the person (#208): the prose answer and the
+        #: manifest entry both come from it.
+        self.failure: failures.Summary | None = None
         #: The files the person owns and this agent keeps current (#179).
         self.profile = Profile(config.workspace / "profile")
         self.profile_update: dict[str, str] = {}
@@ -2197,6 +2202,7 @@ class Lead:
 
         self._record_execs()
         self._memory_record(status, plan)
+        self.failure = self._failure_summary(status, self.registry.all_tasks())
         report = self._close(status, plan, plan_markdown)
         self._progress("lead", "done", status=status)
         answer = "\n\n".join([self._answer(status, plan), *notices])
@@ -2207,6 +2213,8 @@ class Lead:
             # The report and the catalog say failed; the process says so too, so a
             # caller cannot read this as a finished run.
             raise ContractError(terminal)
+        if self.failure is not None:
+            report = {**report, "failure": self.failure.as_dict()}
         return {**report, "answer": answer}
 
     def _fail_claimed(self, reason: str) -> None:
@@ -2234,15 +2242,40 @@ class Lead:
             if len(text) > share:
                 text = text[:share] + f"\n\n[... truncated, full text in {contract.deliverable}]"
             parts.append(f"## {contract.id}\n\n{text}" if len(finals) > 1 else text)
-        unfinished = [
-            f"- {task.id}: {task.status}" + (f" ({task.last_error})" if task.last_error else "")
-            for task in tasks.values()
-            if task.status != ACCEPTED
-        ]
-        if unfinished:
-            parts.append(f"Run {status}. Unfinished units:\n" + "\n".join(unfinished))
-        parts.append(f"Report: {self.run_dir}/report.md")
+        if getattr(self, "failure", None) is None:
+            self.failure = self._failure_summary(status, tasks.values())
+        if self.failure is not None:
+            parts.append(self.failure.render())
+        else:
+            parts.append(f"Report: {self.run_dir}/report.md")
         return "\n\n".join(parts)
+
+    def _failure_summary(self, status: str, tasks: Any) -> failures.Summary | None:
+        """What a run that could not finish says: what happened, and the setting to change."""
+        unfinished = [task for task in tasks if task.status != ACCEPTED]
+        if not unfinished:
+            return None
+        # A blocked run answers with prose a person can act on, not with the unit table: someone
+        # holding "timeout after 900s" can only guess which setting produced the number (#208).
+        return failures.explain(
+            status=status,
+            tasks=list(tasks),
+            report=f"{self.run_dir}/report.md",
+            config=self._settings_in_force(),
+        )
+
+    def _settings_in_force(self) -> dict[str, Any]:
+        """The settings a blocked answer can name, with the values this run is using."""
+        config = self.config
+        found = {
+            "ORCH_UNIT_TIMEOUT_S": getattr(config, "unit_timeout_s", 0),
+            "ORCH_WALLCLOCK_BUDGET_S": getattr(config, "wallclock_budget_s", 0),
+            "ORCH_TOKEN_BUDGET": getattr(config, "token_budget", 0),
+            "ORCH_MAX_UNITS": getattr(config, "max_units", 0),
+            "ORCH_MAX_CONTAINER_TIMEOUT_S": max_timeout_s(),
+            "ORCH_WEB_ALLOWED_HOSTS": ",".join(getattr(config, "web_allowed_hosts", ()) or ()),
+        }
+        return {key: value for key, value in found.items() if value}
 
     def _mark_blocked(self) -> None:
         statuses = {task.id: task.status for task in self.registry.all_tasks()}
