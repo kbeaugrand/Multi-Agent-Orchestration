@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from orchestra import scheduler as sched
 from orchestra.scheduler import (
     Schedule,
     ScheduleError,
@@ -130,3 +131,71 @@ class SchedulerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SchedulerVoiceTest(unittest.TestCase):
+    """The scheduler says what it fires (#160).
+
+    On a machine where a person watches Docker Desktop, the scheduler was the one component
+    with no voice: it fired and logged nothing, so silence meant either "nothing was due" or
+    "the process is dead", and the two are not the same.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.schedule_dir = root / "schedule"
+        self.fired_dir = root / "fired"
+        self.queue_dir = root / "queue"
+        self.workspace = root / "workspace"
+        (self.workspace / "runs").mkdir(parents=True)
+        for directory in (self.schedule_dir, self.fired_dir, self.queue_dir):
+            directory.mkdir()
+        self.schedule = Schedule(
+            id="nightly",
+            every_s=60,
+            unit_id="collect",
+            image="python:3.12-slim",
+            argv=["python", "-c", "print(1)"],
+        )
+        self.schedule_dir.joinpath("nightly.json").write_text(json.dumps(self.schedule.as_dict()))
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a_fire_is_a_line_with_the_request_and_the_unit(self) -> None:
+        with self.assertLogs("orchestra.scheduler", level="INFO") as caught:
+            sched.tick(
+                self.schedule_dir,
+                self.fired_dir,
+                self.queue_dir,
+                workspace=self.workspace,
+                store=self.workspace / "store",
+                now=1_000.0,
+            )
+        lines = "\n".join(caught.output)
+        self.assertIn("fired nightly", lines)
+        self.assertIn("request ", lines)
+        self.assertIn("unit collect", lines)
+
+    def test_an_empty_tick_says_nothing_at_info_and_something_at_debug(self) -> None:
+        sched.tick(
+            self.schedule_dir, self.fired_dir, self.queue_dir,
+            workspace=self.workspace, store=self.workspace / "store", now=1_000.0,
+        )
+        with self.assertLogs("orchestra.scheduler", level="DEBUG") as caught:
+            sched.tick(
+                self.schedule_dir, self.fired_dir, self.queue_dir,
+                workspace=self.workspace, store=self.workspace / "store", now=1_001.0,
+            )
+        self.assertIn("nothing due", "\n".join(caught.output))
+
+    def test_a_refused_schedule_says_why(self) -> None:
+        bad = {**self.schedule.as_dict(), "network": "webnet"}
+        self.schedule_dir.joinpath("nightly.json").write_text(json.dumps(bad))
+        with self.assertLogs("orchestra.scheduler", level="WARNING") as caught:
+            sched.tick(
+                self.schedule_dir, self.fired_dir, self.queue_dir,
+                workspace=self.workspace, store=self.workspace / "store", now=1_000.0,
+            )
+        self.assertIn("not fired", "\n".join(caught.output))

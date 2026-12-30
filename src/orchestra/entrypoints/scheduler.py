@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from pathlib import Path
 
 from .. import scheduler as sched
@@ -17,6 +18,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--queue", default="/queue")
     args = parser.parse_args(argv)
     config = Config.from_env()
+    # The scheduler's lines are the only trace a person has on a machine where they watch
+    # Docker Desktop, so they go to stderr at INFO by default (#160).
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     print(f"scheduler watching {args.dir} (read-only) -> {args.queue}", flush=True)
     sched.serve(
         Path(args.dir),

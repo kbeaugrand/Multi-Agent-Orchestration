@@ -16,6 +16,7 @@ due, and writes a request into the queue the trigger already watches.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -24,6 +25,11 @@ from typing import Any
 
 from .launcher import ContainerRequest, LaunchRefused, validate
 from .queue import submit
+
+#: The scheduler's voice (#160). It fires work and says nothing about it, which on a machine
+#: where a person watches Docker Desktop reads as "the scheduler is dead". One line per fire,
+#: one line per empty tick: silence then means the process is not running.
+log = logging.getLogger("orchestra.scheduler")
 
 SCHEDULE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MIN_INTERVAL_S = 5
@@ -137,9 +143,18 @@ def fire(
         validate(request, workspace=workspace, store=store)
     except LaunchRefused as exc:
         _record(fired_dir, schedule.id, now, fired=False, error=str(exc))
+        log.warning("schedule %s not fired: %s", schedule.id, exc)
         return None
     request_id = submit(queue_dir, request)
     _record(fired_dir, schedule.id, now, fired=True, request_id=request_id)
+    log.info(
+        "fired %s at %.0f -> request %s (unit %s, image %s)",
+        schedule.id,
+        now,
+        request_id,
+        schedule.unit_id,
+        schedule.image,
+    )
     return request_id
 
 
@@ -170,7 +185,8 @@ def tick(
     """One pass: fire everything that is due. Returns the schedule ids fired."""
     moment = time.time() if now is None else now
     fired: list[str] = []
-    for schedule in load_all(schedule_dir):
+    schedules = load_all(schedule_dir)
+    for schedule in schedules:
         if due(schedule, moment, last_fired(fired_dir, schedule.id)):
             request_id = fire(
                 schedule,
@@ -182,6 +198,12 @@ def tick(
             )
             if request_id:
                 fired.append(schedule.id)
+    if fired:
+        log.info("tick: fired %d of %d schedule(s): %s", len(fired), len(schedules), ", ".join(fired))
+    else:
+        # Once per tick, not once per schedule: silence has to mean "not running", and a line
+        # per idle schedule would bury the one that matters (#160).
+        log.debug("tick: nothing due (%d schedule(s))", len(schedules))
     return fired
 
 
