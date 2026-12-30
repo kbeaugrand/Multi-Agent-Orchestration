@@ -270,29 +270,29 @@ jobs:
           echo "$out" | grep -q 'fetched 200' || { echo "the allowlisted page did not load"; exit 1; }
           echo "$out" | grep -q 'refused: example.com' || { echo "the refusal is missing"; exit 1; }
 
-      - name: probe the browser server image (temporary)
+      - name: a worker drives the browser through the MCP, and only the allowlisted host
+        env:
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
-          # The job log does not render for me, so the answer is emitted as annotations:
-          # `::error::` lines are readable through the API. Exit 1 so they are attached.
+          # #200, Kevin's second requirement: the browser server a worker can be granted.
           docker build -f docker/Dockerfile --target mcp-playwright -t orchestra-mcp-playwright:local .
-          facts=$(docker run --rm --entrypoint sh orchestra-mcp-playwright:local -c '
-            echo "PATH=$PATH"
-            echo "npx=$(command -v npx || echo NONE)"
-            echo "node=$(command -v node || echo NONE)"
-            echo "bin=$(command -v mcp-server-playwright || echo NONE)"
-            echo "usrlocal=$(ls /usr/local/bin 2>/dev/null | tr "\n" "," )"
-            echo "npmroot=$(npm root -g 2>/dev/null || echo NONE)"
-          ' 2>&1)
-          echo "$facts"
-          echo "$facts" | while IFS= read -r line; do echo "::error::$line"; done
-          unpriv=$(docker run --rm --user 10001:10001 --entrypoint sh orchestra-mcp-playwright:local -c '
-            echo "unpriv PATH=$PATH"
-            echo "unpriv npx=$(command -v npx || echo NONE)"
-            echo "unpriv bin=$(command -v mcp-server-playwright || echo NONE)"
-          ' 2>&1)
-          echo "$unpriv"
-          echo "$unpriv" | while IFS= read -r line; do echo "::error::$line"; done
-          exit 1
+          # Say what the image holds, as an annotation: a job log needs admin rights through
+          # the API, an annotation does not.
+          docker run --rm --entrypoint sh orchestra-mcp-playwright:local -c '
+            echo "pkg=$(ls "$(npm root -g)/@playwright/mcp" 2>&1 | tr "\n" ",")"
+          ' 2>&1 | while IFS= read -r line; do echo "::error::$line"; done
+          docker compose --profile web up -d trigger
+          printf 'y\n' | docker compose --profile web run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
+            orchestra-web mcp install --name playwright --dir /workspace/mcp --index /data/mcp/index.json
+          out=$(docker compose --profile web run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
+            orchestra-web mcp call --name playwright --dir /workspace/mcp --unit ci-pw --agent worker \
+              --tool browser_navigate --arguments '{"url":"http://pages:8080/"}' --timeout 180 2>&1) || true
+          echo "$out"
+          echo "$out" | tail -5 | while IFS= read -r line; do echo "::error::mcp: $line"; done
+          docker compose logs --no-color trigger | tail -20
+          echo "$out" | grep -qi 'orchestra web fixture' || { echo "the browser did not load the allowlisted page"; exit 1; }
 
       - name: the registry holds the allowed step and the refusal
         run: |
