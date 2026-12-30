@@ -17,7 +17,13 @@ POLICY="${ORCH_VAULT_POLICY:-/openbao/config/openbao-policy.hcl}"
 # The volume is created by Docker owned by root, and this container runs as root so it can
 # own its own store: it drops every capability and mounts nothing from the host but the three
 # read-only config files. A pre-chowned volume would need an init container for a demo gain.
+# Docker creates the named volumes, and on Docker Desktop the owner it gives them does not
+# match root inside this container. This container drops every capability, so root without
+# DAC_OVERRIDE cannot write a directory owned by someone else: pebbledb answered "open
+# /openbao/data/LOCK: permission denied". Take ownership explicitly, with CHOWN as the only
+# capability added back, so the server still runs with the least it can.
 mkdir -p "$KEYS_DIR"
+chown -R 0:0 /openbao/data "$KEYS_DIR" 2>/dev/null || true
 export BAO_ADDR="${BAO_ADDR:-http://127.0.0.1:8200}"
 
 # The server runs in the background so this script can talk to it, and the container's exit
