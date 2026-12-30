@@ -187,7 +187,10 @@ class LeadReadsTheHistoryTest(unittest.TestCase):
         lead.plan()
 
         self.assertNotIn("Earlier in this chat session", prompts[0])
-        self.assertTrue(prompts[0].startswith("Task: now summarise it"))
+        # The prompt opens with the person's files (#179); what this test is about is that no
+        # chat history is carried into a run that has no chat.
+        self.assertIn("Task: now summarise it", prompts[0])
+        self.assertNotIn("audit the sample repo", prompts[0])
 
 
 class ChatRecordsItsRequestsTest(unittest.TestCase):

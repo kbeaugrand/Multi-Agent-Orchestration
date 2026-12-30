@@ -35,6 +35,7 @@ from ..contracts import (
     extract_question,
     parse_links,
     parse_plan_or_reply,
+    parse_profile,
     parse_remember,
     tool_catalogue,
     tool_guide,
@@ -57,6 +58,7 @@ from ..knowledge import mentions_name as _mentions
 from ..memory import Entry, Neo4jLongTerm
 from ..neo4j_store import Neo4jError
 from ..observability import EventLog, render_report
+from ..profile import Profile, ProfileError
 from ..providers import ProviderError, build_provider
 from ..reconcile import LOCK_NAME, RunLock, reconcile_runs
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
@@ -263,6 +265,11 @@ class Lead:
         self.remember: list[dict[str, Any]] = []
         #: The memory review this run asked for, and what became of it. The report says it.
         self.curation: dict[str, Any] | None = None
+        #: The files the person owns and this agent keeps current (#179).
+        self.profile = Profile(config.workspace / "profile")
+        self.profile_update: dict[str, str] = {}
+        #: What happened to a profile proposal, for the reply and the report.
+        self.profile_notices: list[str] = []
         self._changed_entries: set[str] = set()
         #: The vector index, built on first use (see _semantic).
         self._semantic_index: SemanticIndex | None = None
@@ -378,6 +385,8 @@ class Lead:
         user = (
             (earlier + "\n\n" if earlier else "")
             + (recalled + "\n\n" if recalled else "")
+            + self._profile_block()
+            + "\n\n"
             + f"Task: {self.task}\n\n"
             + memory_off
         )
@@ -436,6 +445,7 @@ class Lead:
             # Checked with the plan, so a malformed entry gets the same repair round
             # instead of being dropped behind a reply that says it was kept.
             remember = parse_remember(text)
+            self.profile_update = parse_profile(text)
             if not isinstance(result, str):
                 # Both checks, in this order: the demo gate from main, then the contract
                 # validation with the run this plan belongs to.
@@ -824,6 +834,48 @@ class Lead:
             "memory_written", None, {"id": entry.id, "scope": entry.scope, "sha256": entry.sha256,
                                      "source": entry.source}
         )
+
+    def _profile_block(self) -> str:
+        """The person's files, read on every run; opened lazily so a lead built by hand has them."""
+        profile = getattr(self, "profile", None)
+        if profile is None:
+            root = getattr(self.config, "workspace", None)
+            if root is None:
+                # A lead assembled for one method has no workspace and therefore no files.
+                return ""
+            profile = Profile(Path(root) / "profile")
+            self.profile = profile
+        return profile.render()
+
+    def _write_profile(self) -> list[str]:
+        """Keep the person's files current, and record every change (#179).
+
+        The agent writes these from its interactions, so the write goes through the budget and
+        the catalogue: a refusal is a notice the person reads with the answer, and a change is
+        a row with its digest, which is how a voice drifting stays visible.
+        """
+        notices: list[str] = []
+        for kind, text in sorted(getattr(self, "profile_update", {}).items()):
+            try:
+                digest = self.profile.write(kind, text)
+            except (ProfileError, OSError) as exc:
+                notices.append(f"Profile not updated ({kind}): {exc}")
+                self.registry.log("profile_rejected", None, {"kind": kind, "reason": str(exc)})
+                self.log.emit("warn", f"profile not updated: {exc}")
+                continue
+            self.registry.log("profile_updated", None, {"kind": kind, "digest": digest})
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="profile_updated",
+                data={"kind": kind, "digest": digest},
+            )
+            # A change is recorded, not announced: a chat reply stays a chat reply. A
+            # refusal is the opposite - it changes what the person thinks happened.
+            self.log.emit("info", f"profile {kind} updated", digest=digest)
+        self.profile_update = {}
+        self.profile_notices = notices
+        return notices
 
     def _remember(self) -> list[str]:
         """Write what the lead's reply or plan asked to keep; a notice for each refusal.
@@ -1691,6 +1743,7 @@ class Lead:
         remembered = self._memory_retrieve()
         plan = self.plan(remembered)
         notices = self._remember()
+        notices += self._write_profile()
         if isinstance(plan, str):
             reply = "\n\n".join([plan, *notices])
             try:
