@@ -142,7 +142,7 @@ def _store_env(config: Config) -> dict[str, str]:
     """A run-wide store credential for the lead, when the deployment asked for a store."""
     from .publish import config_from_env
     from .sandbox import _truthy
-    from .shared_store import CredentialError, IamAdmin, lead_grant
+    from .shared_store import CredentialError, IamAdmin, lead_grant, minting_policy
 
     if not _truthy(os.environ.get("ORCH_SHARED_STORE")):
         return {}
@@ -150,8 +150,14 @@ def _store_env(config: Config) -> dict[str, str]:
     if store is None:
         return {}
     try:
+        # The lead provisions its own units' credentials when the shared store is on, so it
+        # gets exactly the IAM rights that needs and no more: its own run's unit users
+        # (#162). The deployment's admin key stays here, in the supervisor.
         credential = IamAdmin(store).mint(
-            f"lead-{config.run_id}", lead_grant(config.run_id), store.bucket
+            f"lead-{config.run_id}",
+            lead_grant(config.run_id),
+            store.bucket,
+            iam_policy=minting_policy(config.run_id),
         )
     except CredentialError as exc:
         raise SupervisorError(

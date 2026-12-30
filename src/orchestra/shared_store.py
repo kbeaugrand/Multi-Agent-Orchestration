@@ -147,6 +147,51 @@ def lead_grant(run_id: str) -> Grant:
     return Grant(write=(run_prefix(run_id),), read=(run_prefix(run_id),))
 
 
+#: The IAM policy attached to a lead's credential, so it can mint its own run's units and
+#: nothing else (#162). The resource ARN is the only thing standing between "a lead that
+#: provisions its units" and "a lead that can mint anything", so it names the run.
+MINTING_POLICY = "unit-minting"
+
+
+def minting_policy(run_id: str) -> str:
+    """What a lead may do through the store's IAM: create, scope and delete its own units.
+
+    Least privilege, not convenience: the actions are the ones `IamAdmin.mint` and `revoke`
+    use, and the resource is every user whose name starts with this run's unit prefix. A lead
+    that went wrong could still mint a unit of its own run - it already runs them - but it
+    cannot touch another run's units, the console's key, or the deployment's admin identity.
+    """
+    resource = f"arn:aws:iam:::user/{unit_user_prefix(run_id)}*"
+    return json.dumps(
+        {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Action": [
+                        "iam:CreateUser",
+                        "iam:CreateAccessKey",
+                        "iam:DeleteAccessKey",
+                        "iam:PutUserPolicy",
+                        "iam:DeleteUserPolicy",
+                        "iam:ListAccessKeys",
+                        "iam:ListUserPolicies",
+                        "iam:GetUser",
+                        "iam:DeleteUser",
+                    ],
+                    "Resource": [resource],
+                }
+            ],
+        },
+        separators=(",", ":"),
+    )
+
+
+def unit_user_prefix(run_id: str) -> str:
+    """The name every unit user of one run starts with, and nothing else may share."""
+    return f"unit-{_clean(run_id)}-"
+
+
 def console_grant(run_id: str) -> Grant:
     return Grant(write=(), read=(run_prefix(run_id),))
 
@@ -377,11 +422,24 @@ class IamAdmin:
             "PolicyDocument": document,
         })
 
-    def mint(self, name: str, grant: Grant, bucket: str) -> Credential:
-        """A credential for one agent: create, scope, then hand out the key."""
+    def mint(
+        self, name: str, grant: Grant, bucket: str, *, iam_policy: str | None = None
+    ) -> Credential:
+        """A credential for one agent: create, scope, then hand out the key.
+
+        `iam_policy` is the extra a lead needs to provision its own units (#162): a policy
+        document naming the IAM actions and the run's unit users, attached under its own
+        policy name so the shared-area policy and the minting policy stay separate decisions.
+        """
         self.create_user(name)
         credential = self.create_access_key(name)
         self.put_user_policy(name, policy_document(grant, bucket))
+        if iam_policy:
+            self._call("PutUserPolicy", {
+                "UserName": name,
+                "PolicyName": MINTING_POLICY,
+                "PolicyDocument": iam_policy,
+            })
         return credential
 
     def revoke(self, name: str) -> list[str]:

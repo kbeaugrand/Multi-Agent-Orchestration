@@ -580,7 +580,8 @@ jobs:
             test_the_console_credential_cannot_replace_a_page \
             test_the_shared_area_is_written_to_the_store \
             test_the_orchestrator_mints_a_unit_credential \
-            test_a_revoked_credential_is_refused_by_the_store; do
+            test_a_revoked_credential_is_refused_by_the_store \
+            test_a_lead_mints_its_own_units_and_nothing_else; do
             grep -q "$name) \.\.\. ok" /tmp/shared.log || { echo "$name did not pass against the store"; exit 1; }
           done
 

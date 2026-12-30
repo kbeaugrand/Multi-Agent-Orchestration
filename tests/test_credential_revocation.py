@@ -115,6 +115,59 @@ class SweepTest(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in credentials_for(self.workspace, "run-1")], ["unit-run-1-a"])
 
 
+class MintingPolicyTest(unittest.TestCase):
+    """What a lead may do through the store's IAM: its own run's units, nothing else (#162)."""
+
+    def test_the_policy_names_the_run_s_unit_users_and_no_other(self) -> None:
+        from orchestra.shared_store import minting_policy, unit_user_prefix
+
+        document = json.loads(minting_policy("run-1"))
+        statement = document["Statement"][0]
+        self.assertEqual(statement["Effect"], "Allow")
+        self.assertIn("iam:CreateUser", statement["Action"])
+        self.assertIn("iam:DeleteUser", statement["Action"])
+        self.assertEqual(statement["Resource"], [f"arn:aws:iam:::user/{unit_user_prefix('run-1')}*"])
+        # A wildcard over every user would be the admin key by another name.
+        self.assertNotIn("*", statement["Resource"])
+
+    def test_the_unit_user_prefix_is_the_run_and_nothing_shared(self) -> None:
+        from orchestra.shared_store import unit_user_prefix
+
+        self.assertEqual(unit_user_prefix("run-1"), "unit-run-1-")
+        self.assertNotEqual(unit_user_prefix("run-1"), unit_user_prefix("run-11"))
+
+    def test_minting_attaches_the_policy_under_its_own_name(self) -> None:
+        from orchestra.publish import S3Config
+
+        calls: list[tuple[str, dict[str, str]]] = []
+
+        def recorder(action: str, params: dict[str, str]) -> str:
+            calls.append((action, dict(params)))
+            if action == "CreateAccessKey":
+                return "<AccessKeyId>AK</AccessKeyId><SecretAccessKey>S</SecretAccessKey>"
+            return "<ok/>"
+
+        admin = shared_store.IamAdmin(
+            S3Config(
+                endpoint="http://seaweedfs:8333",
+                access_key="admin",
+                secret_key=os.environ.get("ORCH_TEST_STORE_SECRET", "stand-in"),  # noqa: S106
+                bucket="pages",
+            )
+        )
+        admin._call = recorder  # type: ignore[method-assign]
+        admin.mint(
+            "lead-run-1",
+            shared_store.lead_grant("run-1"),
+            "pages",
+            iam_policy=shared_store.minting_policy("run-1"),
+        )
+        policies = [(call[1].get("PolicyName"), call[1].get("PolicyDocument")) for call in calls
+                    if call[0] == "PutUserPolicy"]
+        self.assertEqual([name for name, _ in policies], ["shared-area", shared_store.MINTING_POLICY])
+        self.assertIn("iam:CreateUser", policies[1][1])
+
+
 class RevokeCallTest(unittest.TestCase):
     """The IAM calls one revocation makes, against a fake store."""
 

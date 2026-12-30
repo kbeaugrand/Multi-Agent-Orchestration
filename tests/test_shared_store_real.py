@@ -166,6 +166,42 @@ class RevocationTests(unittest.TestCase):
         self.assertEqual(IamAdmin(admin.config).revoke(name), [])
 
 
+class LeadMintingTests(unittest.TestCase):
+    """A lead mints its own run's units, and nothing else (#162).
+
+    The shared store hands the lead a credential that carries the minting policy, scoped to
+    the users of its own run. This is the last thing between the demo and
+    `ORCH_SHARED_STORE=1`, so it is proven against the real store rather than a stub.
+    """
+
+    def test_a_lead_mints_its_own_units_and_nothing_else(self) -> None:
+        from orchestra.shared_store import CredentialError, IamAdmin, lead_grant, minting_policy, unit_grant
+
+        env = os.environ
+        admin = store_from(env, env.get("ORCH_S3_ADMIN_ACCESS_KEY", ""), env.get("ORCH_S3_ADMIN_SECRET_KEY", ""))
+        if admin is None:
+            self.skipTest("no store with an admin credential configured")
+        admin.ensure_bucket()
+        bucket = env.get("ORCH_S3_BUCKET", "pages").strip() or "pages"
+        run = "ci-minting"
+        lead = IamAdmin(admin.config).mint(
+            f"lead-{run}", lead_grant(run), bucket, iam_policy=minting_policy(run)
+        )
+        lead_store = S3Config(
+            endpoint=env["ORCH_S3_URL"], access_key=lead.access_key, secret_key=lead.secret_key, bucket=bucket
+        )
+        # Its own unit: allowed, and the credential it gets works.
+        credential = IamAdmin(lead_store).mint(f"unit-{run}-a", unit_grant(run, "a", []), bucket)
+        minted = store_from(env, credential.access_key, credential.secret_key)
+        assert minted is not None
+        minted.put(f"runs/{run}/units/a/own.txt", b"mine")
+        self.assertEqual(minted.get(f"runs/{run}/units/a/own.txt"), b"mine")
+        # Another run's unit: refused, by the resource the policy names.
+        with self.assertRaises(CredentialError) as caught:
+            IamAdmin(lead_store).mint("unit-other-run-a", unit_grant("other-run", "a", []), bucket)
+        self.assertIn("403", str(caught.exception))
+
+
 class SandboxStoreTests(unittest.TestCase):
     """The sandbox writes the run's shared area to the store, with a real credential.
 
