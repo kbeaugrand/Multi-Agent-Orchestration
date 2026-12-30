@@ -412,12 +412,33 @@ def session(
         "tool": tool or "",
         "tools": tools,
         "result": result,
+        # Any image the server returned, as data it can be written from (#200, Kevin's second
+        # request). A browser answers a screenshot with image content, and a person reading the
+        # run should get the file, not a base64 string in a log.
+        "images": _images(result),
         "exit_code": int(outcome.get("exit_code", 0)),
         "duration_s": float(outcome.get("duration_s", 0.0)),
         # Kept in the result so a person debugging a server that will not start sees what it
         # said, without needing the job log (#200).
         "stderr": " ".join(str(outcome.get("stderr", "")).split())[-600:],
     }
+
+
+def _images(result: Any) -> list[dict[str, str]]:
+    """The image content of a tool result: mime type and base64 data, nothing else."""
+    found: list[dict[str, str]] = []
+    if not isinstance(result, dict):
+        return found
+    content = result.get("content")
+    if not isinstance(content, list):
+        return found
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "image":
+            continue
+        data = item.get("data")
+        if isinstance(data, str) and data:
+            found.append({"mime": str(item.get("mimeType", "image/png")), "data": data})
+    return found
 
 
 def _runtime_env(manifest: Manifest, env: Mapping[str, str] | None) -> dict[str, str]:

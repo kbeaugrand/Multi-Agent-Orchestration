@@ -64,7 +64,7 @@ from ..profile import Profile, ProfileError
 from ..providers import ProviderError, build_provider
 from ..reconcile import LOCK_NAME, RunLock, reconcile_runs
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
-from ..sandbox import open_sandbox
+from ..sandbox import SandboxError, open_sandbox
 from ..semantic import SemanticIndex, open_semantic
 from ..session_history import SessionHistory
 from ..skills.index import SkillIndex
@@ -297,6 +297,8 @@ class Lead:
         #: What a run that could not finish tells the person (#208): the prose answer and the
         #: manifest entry both come from it.
         self.failure: failures.Summary | None = None
+        #: What the workers did in a browser, and the screenshots kept (#200).
+        self.web: dict[str, Any] = {}
         #: The files the person owns and this agent keeps current (#179).
         self.profile = Profile(config.workspace / "profile")
         self.profile_update: dict[str, str] = {}
@@ -2201,6 +2203,7 @@ class Lead:
             status = "failed"
 
         self._record_execs()
+        self.web = self._collect_web()
         self._memory_record(status, plan)
         self.failure = self._failure_summary(status, self.registry.all_tasks())
         report = self._close(status, plan, plan_markdown)
@@ -2287,6 +2290,64 @@ class Lead:
                 self.registry.finish(task.id, BLOCKED, error="dependency failed")
 
     # -- closing ------------------------------------------------------------
+    def _collect_web(self) -> dict[str, Any]:
+        """What the workers did in a browser, and the pictures they kept (#200).
+
+        A worker writes its own `artifacts/web/` and cannot write the run's directory, so the
+        lead - which owns it - copies the screenshots to `runs/<run>/web/`, records one
+        `browser_step` row per action, and the report lists both. Nothing here fails a run: a
+        trace that cannot be read is a line in the report, not a lost result.
+        """
+        steps_dir = f"{self.run_dir}/artifacts/web"
+        found: dict[str, Any] = {"steps": [], "images": [], "error": ""}
+        try:
+            raw = self.sandbox.read_text(f"{steps_dir}/steps.jsonl")
+        except SandboxError:
+            return found  # nothing was browsed, which is the usual run
+        except OSError as exc:
+            found["error"] = str(exc)
+            return found
+        for line in raw.splitlines():
+            try:
+                step = json.loads(line)
+            except ValueError:
+                continue
+            images: list[str] = []
+            for path in step.get("images", []):
+                name = str(path).rsplit("/", 1)[-1]
+                target = f"{self.run_dir}/web/{name}"
+                try:
+                    self.sandbox.write_bytes(target, self.sandbox.read_bytes(str(path)))
+                except OSError as exc:
+                    self.log.emit("warn", f"a screenshot could not be kept: {exc}")
+                    continue
+                images.append(target)
+            step = {**step, "images": images}
+            found["steps"].append(step)
+            found["images"].extend(images)
+            # The console shows the run as it happens, so a browser action is announced there
+            # too, with the picture when there is one (#200).
+            self._progress(
+                str(step.get("unit", "")),
+                "browser",
+                tool=step.get("tool", ""),
+                target=step.get("target", ""),
+                images=images,
+            )
+            self.registry.log(
+                "browser_step",
+                step.get("unit"),
+                {
+                    "server": step.get("server", ""),
+                    "tool": step.get("tool", ""),
+                    "target": step.get("target", ""),
+                    "exit_code": step.get("exit_code", 0),
+                    "duration_ms": step.get("duration_ms", 0),
+                    "images": images,
+                },
+            )
+        return found
+
     def _record_execs(self) -> None:
         """Single writer: the lead records the executions its children ran."""
         root = self.config.workspace / self.run_dir / "exec"
