@@ -134,8 +134,10 @@ CURATOR = Role(
         Mount("", "/data", "ro", inputs=True),
     ),
     # The graph it reviews and the secrets it needs to open it; the model, because reviewing
-    # a link is a model call.
-    networks=("memory", "secrets", "model"),
+    # a link is a model call. The store, because a relation it writes is embedded like any
+    # other write (#173): the index is derived data, and a review that could not reach it
+    # would leave what it linked unsearchable.
+    networks=("memory", "secrets", "model", "storage"),
 )
 
 UNIT = Role(

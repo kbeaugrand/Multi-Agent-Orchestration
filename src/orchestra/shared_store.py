@@ -77,9 +77,12 @@ class Grant:
     # credential. The orchestrator holds it and nobody else: a unit that could mint would
     # be a unit that writes outside its own grant.
     admin: bool = False
+    # Raw store actions that are not a bucket prefix. The vector API authorises "s3vectors:*"
+    # on its own, so a credential for memory carries exactly that and no page access.
+    extra: tuple[str, ...] = ()
 
     def actions(self, bucket: str) -> list[str]:
-        actions: list[str] = []
+        actions: list[str] = list(self.extra)
         if self.admin:
             # Bare, not "Admin:<bucket>": the store reserves the cluster-wide Admin action for
             # the IAM calls that mint a credential, and a bucket-scoped Admin is refused there
@@ -162,6 +165,17 @@ def bucket_grants() -> tuple[Grant, Grant]:
     orchestrator = Grant(write=("",), read=("",), admin=True)
     console = Grant(read=("",))
     return orchestrator, console
+
+
+def memory_grant() -> Grant:
+    """The credential long-term memory holds: the vector API, and not one page.
+
+    It is separate from the orchestrator's on purpose. The orchestrator administers the
+    store and mints credentials, and memory only needs to put vectors in an index and ask
+    for the nearest ones, so it gets `s3vectors:*` and no `Admin`: it holds no page grant,
+    and the real store refuses an object write with this credential.
+    """
+    return Grant(extra=("s3vectors:*",))
 
 
 def identities_document(identities: list[Identity], bucket: str) -> dict[str, object]:

@@ -68,11 +68,13 @@ class EnqueueTest(unittest.TestCase):
         self.assertEqual(request["env"]["ORCH_CONSOLE"], "0")
 
     def test_the_curator_joins_only_the_networks_its_role_allows(self) -> None:
-        config = self._config(ORCH_LEAD_NETWORKS="memory,secrets,storage,model")
+        # The store is one of them: a relation the review writes is embedded like any
+        # other write (#173). A network the role does not declare is dropped, not asked for.
+        config = self._config(ORCH_LEAD_NETWORKS="memory,secrets,storage,model,weblan")
         request = self._request(curation.enqueue(config, {ENTRY}, 500))
         self.assertEqual(request["network"], "memory")
-        self.assertEqual(sorted(request["extra_networks"]), ["model", "secrets"])
-        self.assertNotIn("storage", [request["network"], *request["extra_networks"]])
+        self.assertEqual(sorted(request["extra_networks"]), ["model", "secrets", "storage"])
+        self.assertNotIn("weblan", [request["network"], *request["extra_networks"]])
 
     def test_a_deployment_with_no_queue_says_so_instead_of_spawning_a_process(self) -> None:
         without = replace(self._config(), queue_dir="")
@@ -82,7 +84,7 @@ class EnqueueTest(unittest.TestCase):
         self.assertIn("ORCH_QUEUE_DIR", str(ctx.exception))
 
     def test_a_role_with_no_network_is_a_refusal_not_a_container(self) -> None:
-        config = self._config(ORCH_LEAD_NETWORKS="storage")
+        config = self._config(ORCH_LEAD_NETWORKS="none")
         with self.assertRaises(curation.CurationError):
             curation.enqueue(config, {ENTRY}, 500)
 
@@ -204,7 +206,7 @@ class CuratorRoleTest(unittest.TestCase):
     def test_the_curator_asks_for_no_container_and_holds_no_socket(self) -> None:
         prepared = roles.mounts("curator", run_id=RUN_ID)
         self.assertFalse(any(mount.queue for mount in prepared))
-        self.assertEqual(roles.get("curator").networks, ("memory", "secrets", "model"))
+        self.assertEqual(roles.get("curator").networks, ("memory", "secrets", "model", "storage"))
 
 
 if __name__ == "__main__":

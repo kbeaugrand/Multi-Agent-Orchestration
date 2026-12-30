@@ -347,7 +347,7 @@ none`. The guarantee is narrower and exact:
 - the `memory` network is `internal: true`: it has no gateway, so no container on it
   can reach the host, the LAN, or the internet, and DNS for anything outside it does
   not resolve;
-- its members are `orchestra` (in either profile), `console` and `neo4j`; the worker,
+- its members are `orchestra` (in either profile), `memory-curator`, `console` and `neo4j`; the worker,
   the browser, the proxy and the relay are not on it. The console joins it to read the
   graph for its memory page, and reads only:
 - `neo4j` binds no host port, so it is reachable from the compose network and from
@@ -358,9 +358,8 @@ none`. The guarantee is narrower and exact:
   value, naming the failure on stderr - so the vault copy does not remove the `.env` copy, and
   the value is also in the database container's own environment by necessity.
 
-What this costs, said plainly: the orchestrator process can now open a socket, and the
-one thing it can reach is the database. A compromised orchestrator could talk to Neo4j
-and to nothing else. The previous guarantee - no socket at all - is gone.
+The orchestrator can open sockets to its peers. Its other internal networks provide
+access to the vault, storage and, in the `llm` profile, the model relay.
 
 ## Pages: a local store, and a page that cannot call out
 
@@ -368,7 +367,8 @@ A run can publish its result as one page, so a person has something to look at t
 a file path. The page lives in a store of its own, SeaweedFS with its S3 gateway:
 
 - the `storage` network is `internal: true`, and its members are `orchestra`, `console` and
-  `seaweedfs`: no gateway, no route out, and the store binds no host port;
+  `seaweedfs`, plus `orchestra-llm` and `memory-curator` for semantic memory (below): no
+  gateway, no route out, and the store binds no host port;
 - a run publishes with a signed S3 request (AWS Signature V4 over `urllib`), so the project
   still installs no client library; two credential pairs come from `.env` -
   `ORCH_S3_ACCESS_KEY`/`ORCH_S3_SECRET_KEY` for the orchestrator, which publishes and creates
@@ -391,6 +391,36 @@ What this does not claim: anyone who can reach the console can read a published 
 the page carries whatever the run put in its report. The isolation here is about where the
 page can call and who can reach the store, not about redacting a report a person chose to
 publish.
+
+## Semantic memory: a third credential, a wider network
+
+Semantic memory stores the vectors of graph nodes in the same store as the pages, through its
+vector API (S3 Vectors, the same port). What that changes, and what it does not:
+
+- `orchestra-llm` and `memory-curator` join the `storage` network, which `orchestra` and the
+  console already shared with the store. It stays `internal: true`: its members can reach
+  each other. `seaweedfs` is a non-required dependency: a store that is down
+  leaves memory to Neo4j, with a warning;
+- they reach it with a **third** identity, `memory`, whose only action is `s3vectors:*`. It
+  grants access to all vector buckets on this server, but no `Admin`, `Read`, `Write`
+  or `List` on the page bucket. The
+  pair is `ORCH_S3_MEMORY_ACCESS_KEY`/`ORCH_S3_MEMORY_SECRET_KEY`; it is optional (without it
+  there is no such identity and semantic memory stays off), half a pair is refused, and so is
+  a key shared with another identity. The container holds none of the page credentials;
+- the lead container that `orchestra-llm` starts is the one that recalls and writes memory.
+  It joins `storage` through `ORCH_LEAD_NETWORKS` and receives the memory pair through the
+  launcher's secret channel, never in argv or a request file. When `ORCH_SHARED_STORE` is
+  on, the supervisor withholds the admin page pair but still hands over the memory pair,
+  since it carries no page grant;
+- the index stores node IDs, vectors, kind, scope when present, and a digest, not the
+  document body. Treat vectors as sensitive derived data. The existing file-vault
+  checks apply to writes; when `ORCH_VAULT_FILE` is set, backfill also excludes nodes
+  matching those values. This is not a general secret scanner;
+- the embedding and reranking requests go to the model server through the same allowed host
+  and relay as the chat model. The endpoint sees the task and node text, including
+  candidates that never reach the final prompt. Use a trusted local endpoint;
+- the vectors are derived data: deleting the index loses nothing that `reindex-memory` cannot
+  rebuild from Neo4j, and the store's console key still cannot write.
 
 ## The shared area: a credential, not a mount
 

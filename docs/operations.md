@@ -20,6 +20,8 @@
 | `make docker-export` | Same, from inside the isolated container |
 | `python -m orchestra report --run-id <id>` | Print a finished run's report |
 | `python -m orchestra skills` | List generated skills and rejected candidates |
+| `python -m orchestra reindex-memory [--force] [--dry-run]` | Embed into the vector index the graph nodes it lacks (semantic memory) |
+| `python -m orchestra recall "<task>"` | Show what semantic recall would give a task, with its sources |
 
 ## Configuration
 
@@ -50,6 +52,60 @@ Everything comes from the environment. There is no config file to drift.
 | `ORCH_GENERATE_SKILL` | `1` | Run the skill writer at the end |
 | `ORCH_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `ORCH_UID` / `ORCH_GID` | `1000` | Requested host owner for run artifacts, not the orchestrator's uid/gid |
+
+### Semantic memory
+
+Off unless `ORCH_EMBED_MODEL` is set. Use the `llm` profile with Neo4j and SeaweedFS.
+Load `text-embedding-qwen3-embedding-8b` with an **8,192** token context and
+`qwen3-reranker-8b` with **40,960** in LM Studio. Verify the loaded windows, not just
+the model maximums. Compose uses the chat model relay (`ORCH_BASE_URL`) for both.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_EMBED_MODEL` | none | Embedding model id, e.g. `text-embedding-qwen3-embedding-8b`. The switch: empty, memory is unchanged |
+| `ORCH_RERANK_MODEL` | none | Reranking model id, e.g. `qwen3-reranker-8b`. Without it, recall is vector order alone |
+| `ORCH_EMBED_URL` | `ORCH_BASE_URL` | Override outside Compose; must respect `ORCH_ALLOWED_HOSTS` |
+| `ORCH_EMBED_DIM` | `4096` | Dimension the model returns; a different value is another index |
+| `ORCH_EMBED_MAX_CHARS` | `12000` | Per-text character cap, with a warning for clipped nodes. After changing it, use `reindex-memory --force` to refresh existing vectors |
+| `ORCH_VECTOR_URL` | `ORCH_S3_URL` (`http://seaweedfs:8333` in Compose) | The store's vector API |
+| `ORCH_VECTOR_ACCESS_KEY` / `ORCH_VECTOR_SECRET_KEY` | `ORCH_S3_*` | Memory's own credential; in Compose it is `ORCH_S3_MEMORY_ACCESS_KEY` / `ORCH_S3_MEMORY_SECRET_KEY`, a third pair distinct from the other two |
+| `ORCH_VECTOR_BUCKET` / `ORCH_VECTOR_INDEX` | `orchestra-memory` / `memory` | Vector bucket and index prefix; the index name also carries a digest of model and dimension |
+| `ORCH_RECALL_CANDIDATES` | `24` | Nearest nodes asked of the index (at most 100) |
+| `ORCH_RERANK_CANDIDATES` | `12` | How many of them the reranker judges |
+| `ORCH_RERANK_KEEP` | `1` | Nearest nodes a reranker refusal cannot remove; `0` makes it a pure filter |
+| `ORCH_RECALL_MAX_DISTANCE` | `0` (off) | Cosine distance above which a hit is dropped before reranking |
+| `ORCH_EMBED_TIMEOUT_S` / `ORCH_RERANK_TIMEOUT_S` / `ORCH_RERANK_BUDGET_S` / `ORCH_VECTOR_TIMEOUT_S` | `120` / `30` / `20` / `15` | Per-call timeouts, and the total time one recall may spend reranking |
+
+Embedding inputs are split at UTF-8 boundaries (at most 8,190 bytes per chunk, a
+conservative limit for Qwen's byte-level tokenizer). The length-weighted average of a
+long text's chunk vectors keeps one key per node. The reranker reads up to 4,000
+characters of the task and 2,000 of each document, and answers with one token.
+
+Set both model IDs and a separate memory key pair in `.env`. Rebuild the identity writer
+and restart SeaweedFS so it loads the new identity. Keep the existing volumes:
+
+```sh
+docker compose --profile llm build store-identities orchestra-llm
+docker compose up -d --force-recreate store-identities seaweedfs
+docker compose up -d neo4j
+docker compose --profile llm run --rm orchestra-llm-cli reindex-memory --dry-run  # only counts
+docker compose --profile llm run --rm orchestra-llm-cli reindex-memory            # embeds what the index lacks
+docker compose --profile llm run --rm orchestra-llm-cli recall "what the task says"
+```
+
+The supervisor (`orchestra-llm`) hands these settings to the lead container by name
+(`LEAD_FORWARDED_ENV` in `src/orchestra/config.py`), and the memory key pair through the
+launcher's secret channel, so it never reaches argv or a request file. The store's
+run-wide credential replaces the admin pair when `ORCH_SHARED_STORE` is on, but not the
+memory pair: it holds no page grant.
+
+With semantic memory enabled, `memory add` uses the configured graph and updates the
+index; an explicit `--dir` selects the file backend. The hooks cover application writes,
+not external Cypher edits. Run `reindex-memory` after importing data, changing model or
+dimension, or recovering from an outage. It skips matching digests, clears superseded
+and excluded keys and reports failures. `--force` re-embeds all eligible nodes.
+`recall` previews just the semantic part, not the named and recent supplements.
+Check the `semantic_recalled` event for candidate, judged, rejected and expanded counts.
 
 ## What a run leaves behind
 

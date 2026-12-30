@@ -95,6 +95,24 @@ LEAD_FORWARDED_ENV = (
     "ORCH_WEB_ENDPOINT",
     "ORCH_WEB_PROXY",
     "ORCH_WEB_ALLOWED_HOSTS",
+    # Semantic memory: the lead is the one that recalls and writes memory, so without these
+    # it would quietly fall back to recall by name.
+    "ORCH_EMBED_MODEL",
+    "ORCH_EMBED_URL",
+    "ORCH_EMBED_DIM",
+    "ORCH_EMBED_MAX_CHARS",
+    "ORCH_EMBED_TIMEOUT_S",
+    "ORCH_RERANK_MODEL",
+    "ORCH_RERANK_TIMEOUT_S",
+    "ORCH_RERANK_BUDGET_S",
+    "ORCH_RERANK_CANDIDATES",
+    "ORCH_RERANK_KEEP",
+    "ORCH_RECALL_CANDIDATES",
+    "ORCH_RECALL_MAX_DISTANCE",
+    "ORCH_VECTOR_URL",
+    "ORCH_VECTOR_BUCKET",
+    "ORCH_VECTOR_INDEX",
+    "ORCH_VECTOR_TIMEOUT_S",
 )
 
 #: Environment a lead container is told, handed over by the launcher so the value never
@@ -105,6 +123,10 @@ LEAD_SECRET_ENV = (
     "ORCH_VAULT_TOKEN",
     "ORCH_S3_ACCESS_KEY",
     "ORCH_S3_SECRET_KEY",
+    # The vector-only identity: it holds s3vectors:* and no page grant, so unlike the admin
+    # pair it is handed over whether or not the shared store is on.
+    "ORCH_VECTOR_ACCESS_KEY",
+    "ORCH_VECTOR_SECRET_KEY",
 )
 
 

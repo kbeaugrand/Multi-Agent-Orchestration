@@ -74,6 +74,18 @@ class Neo4jMemoryTests(unittest.TestCase):
         self.memory.write("person", "two", "unit:u-2")
         self.assertEqual([entry.scope for entry in self.memory.current("person")], ["person"])
 
+    def test_recent_facts_and_backfill_exclude_superseded_entries_and_run_summaries(self):
+        old = self.memory.write("decision", "old", "unit:1")
+        new = self.memory.write("decision", "new", "unit:2", supersedes=old.id)
+        summary = self.memory.write("task", "finished", "run:1")
+        count, ids, recent = self.memory.recent(1)
+        self.assertEqual(count, 2)
+        self.assertCountEqual(ids, [new.id, summary.id])
+        self.assertEqual(recent, [new])
+        items, stale = self.memory.index_items()
+        self.assertEqual([item.id for item in items], [new.id])
+        self.assertCountEqual(stale, [old.id, summary.id])
+
 
 class BackendChoiceTests(unittest.TestCase):
     def test_no_database_configured_means_the_file_store(self):

@@ -99,6 +99,13 @@ short summaries. It never holds a deliverable's body. This is the rule that keep
 one lead able to drive a large team: results travel through the filesystem, and
 only references and verdicts travel back through the orchestrator.
 
+With [semantic memory](../README.md#recalling-by-meaning), the lead asks SeaweedFS for
+nearest IDs, resolves current facts in Neo4j, reranks them and walks one hop from up to
+four matching entities. Named and recent results fill remaining slots, never more than
+eight entries and six relations in total. The database returns bounded recent and named
+results rather than transferring the entire graph. Counting current entries and matching
+names can still scan nodes in Neo4j; rebuilding the index reads the whole graph.
+
 ## Budgets
 
 Three hard limits, checked before every spawn and every charge: tokens, wall clock,

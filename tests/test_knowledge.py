@@ -9,6 +9,7 @@ from orchestra.knowledge import (
     Entity,
     KnowledgeError,
     KnowledgeGraph,
+    SemanticRecall,
     check_entity,
     check_relation,
 )
@@ -199,6 +200,22 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(self.graph.themes_of(self.queue), ["queueing"])
         self.assertEqual(len(self.graph.filings()), 2)
         self.assertEqual(len(self.graph.current_filings()), 1)
+
+    def test_named_supplement_follows_merges_and_never_brings_back_a_refused_fact(self):
+        from orchestra.memory import Neo4jLongTerm
+
+        memory = Neo4jLongTerm(self.client)
+        entry = memory.write("repository", "the queue is bounded", "unit:1")
+        self.graph.link(entry.id, self.queue)
+        survivor = self.graph.merge_entities("task queue", "service", "repository", [self.queue], "lead:1")
+        relation = self.graph.write_relation(survivor, "uses", "queue feeds scheduler", self.scheduler, "unit:2")
+        theme = self.graph.write_theme("isolation", "unit:2")
+        self.graph.file_under(survivor, theme, "unit:2")
+        found = self.graph.recall_named("check the queue", SemanticRecall([]))
+        self.assertCountEqual([line.id for line in found], [entry.id, relation.id])
+        result = SemanticRecall([], rejected_ids=frozenset({entry.id}))
+        self.assertEqual([line.id for line in self.graph.recall_named("Isolation rules", result)], [relation.id])
+        self.assertEqual(self.graph.recall_named("preisolation", result), [])
 
     def test_a_merge_resolves_through_the_chain(self):
         duplicate = self.graph.write_entity("queue", "service", "repository", "unit:u-1")

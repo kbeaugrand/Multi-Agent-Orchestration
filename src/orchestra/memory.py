@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .semantic import Item, SemanticIndex
 from .vault import Vault
 
 SCOPES = {"repository", "task", "person", "decision"}
@@ -186,9 +187,11 @@ class Neo4jLongTerm:
     console can read either backend without knowing which one ran.
     """
 
-    def __init__(self, client: Any, vault: Vault | None = None) -> None:
+    def __init__(self, client: Any, vault: Vault | None = None, semantic: SemanticIndex | None = None) -> None:
         self.client = client
         self.vault = vault
+        #: The vector index, when one is configured: each entry written is embedded into it.
+        self.semantic = semantic
         #: The constraint is created on the first write, so building the backend never
         #: needs the database to be up: memory must not fail a run that could start.
         self._ready = False
@@ -208,7 +211,9 @@ class Neo4jLongTerm:
     def write(self, scope: str, text: str, source: str, *, supersedes: str = "") -> Entry:
         check_entry(scope, text, source, self.vault)
         self._ensure()
-        if supersedes and supersedes not in {entry.id for entry in self.entries()}:
+        if supersedes and not self.client.run(
+            "MATCH (m:Memory {id: $id}) RETURN m.id AS id", {"id": supersedes}
+        ):
             raise MemoryError_(f"cannot supersede {supersedes!r}: no such entry")
         entry = new_entry(scope, text, source, supersedes=supersedes)
         self.client.run(
@@ -231,9 +236,44 @@ class Neo4jLongTerm:
                 " MERGE (new)-[:SUPERSEDES]->(old)",
                 {"id": entry.id, "prev": supersedes},
             )
+        if self.semantic is not None:
+            # The entry is in Neo4j already; the index is derived and cannot fail the write.
+            if not entry.source.startswith("run:"):
+                self.semantic.upsert([Item(entry.id, "memory", entry.text, entry.scope)])
+            if supersedes:
+                self.semantic.drop([supersedes])
         return entry
 
+    def index_items(self) -> tuple[list[Item], list[str]]:
+        """What the vector index should hold for entries, and the ids it must not."""
+        current = self.client.run(
+            "MATCH (m:Memory) WHERE NOT (m)<-[:SUPERSEDES]-(:Memory)"
+            " AND NOT m.source STARTS WITH 'run:' RETURN m.id AS id, m.scope AS scope, m.text AS text"
+        )
+        stale = self.client.run(
+            "MATCH (m:Memory) WHERE (m)<-[:SUPERSEDES]-(:Memory) OR m.source STARTS WITH 'run:' RETURN m.id AS id"
+        )
+        return (
+            [Item(str(row.get("id", "")), "memory", str(row.get("text", "")), str(row.get("scope", "") or ""))
+             for row in current],
+            [str(row.get("id", "")) for row in stale],
+        )
+
     # -- reading ------------------------------------------------------------
+    def recent(self, limit: int) -> tuple[int, list[str], list[Entry]]:
+        """The registry's count and id sample, plus only the facts the prompt can use."""
+        current = "MATCH (m:Memory) WHERE NOT (m)<-[:SUPERSEDES]-(:Memory)"
+        [row] = self.client.run(
+            f"RETURN COUNT {{ {current} }} AS total,"
+            f" COLLECT {{ {current} RETURN m.id ORDER BY m.ts LIMIT 50 }} AS ids,"
+            f" COLLECT {{ {current} AND NOT m.source STARTS WITH 'run:'"
+            " RETURN m { .* } ORDER BY m.ts DESC, m.id LIMIT $limit } AS recent",
+            {"limit": limit},
+        )
+        entries = [Entry(**{key: str(item.get(key, "")) for key in Entry.__dataclass_fields__})
+                   for item in row["recent"]]
+        return row["total"], row["ids"], entries
+
     def entries(self) -> list[Entry]:
         rows = self.client.run(f"MATCH (m:Memory) RETURN {self._COLUMNS} ORDER BY m.ts")
         return [Entry(**{key: str(row.get(key, "")) for key in Entry.__dataclass_fields__}) for row in rows]
@@ -265,15 +305,26 @@ class Neo4jLongTerm:
         return all(_digest(entry.as_dict()) == entry.sha256 for entry in self.entries())
 
 
-def open_long_term(store: Path, vault: Vault | None = None, env: dict[str, str] | None = None) -> Any:
+#: Marks "ask the environment": a caller that already decided, even for none, passes its own.
+_FROM_ENV: Any = object()
+
+
+def open_long_term(store: Path, vault: Vault | None = None, env: dict[str, str] | None = None,
+                   semantic: Any = _FROM_ENV) -> Any:
     """Neo4j when the environment configures one, the file store otherwise.
 
     The caller gets the same three methods either way; nothing else in the codebase
-    has to know which backend it is talking to.
+    has to know which backend it is talking to. With a graph, the vector index the caller
+    passes - or the one the environment configures - follows every write.
     """
     from .neo4j_store import client_from_env
 
-    client = client_from_env(env if env is not None else dict(os.environ))
+    source = env if env is not None else dict(os.environ)
+    client = client_from_env(source)
     if client is not None:
-        return Neo4jLongTerm(client, vault)
+        if semantic is _FROM_ENV:
+            from .semantic import open_semantic
+
+            semantic = open_semantic(source)
+        return Neo4jLongTerm(client, vault, semantic)
     return LongTerm(store, vault)
