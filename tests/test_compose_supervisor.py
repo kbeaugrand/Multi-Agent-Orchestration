@@ -42,27 +42,60 @@ def volumes(service: str) -> list[str]:
     return out
 
 
+def workspace_subpaths(service: str) -> list[str]:
+    """The workspace subdirectories a service mounts (#186), in file order."""
+    out: list[str] = []
+    source = ""
+    for line in service.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            source = ""
+        elif stripped.startswith("source:"):
+            source = stripped.split(":", 1)[1].strip()
+        elif stripped.startswith("subpath:") and source == "workspace":
+            out.append(stripped.split(":", 1)[1].strip())
+    return out
+
+
+def root_writers(text: str) -> list[str]:
+    """Services that mount the workspace root read-write, by name."""
+    out: list[str] = []
+    for name in ("scheduler", "trigger", "orchestra", "orchestra-cli", "orchestra-llm",
+                 "orchestra-llm-cli", "orchestra-web", "console"):
+        for mount in volumes(block(text, name)):
+            if mount.startswith("workspace:/workspace") and not mount.endswith(":ro"):
+                out.append(name)
+    return out
+
+
 class SupervisorServiceTest(unittest.TestCase):
     def setUp(self) -> None:
         self.text = Path("compose.yaml").read_text(encoding="utf-8")
 
-    def test_the_supervisor_mounts_the_workspace_it_hands_over_and_the_queue(self) -> None:
-        # The workspace is there for ownership, not for work: the lead's directories are
-        # created and chowned by the supervisor, because a bind source Docker creates is a
-        # root-owned empty directory the lead cannot write.
+    def test_the_supervisor_mounts_the_run_tree_and_the_queue(self) -> None:
+        # #186: the run tree, not the workspace root. The supervisor creates and hands over
+        # the run directory; the directories the lead mounts are the trigger's to prepare,
+        # because the trigger is the one container that may write the workspace root.
         for name in ("orchestra", "orchestra-llm"):
             with self.subTest(service=name):
-                self.assertEqual(
-                    volumes(block(self.text, name)),
-                    ["workspace:/workspace", "queue:/queue"],
-                )
+                self.assertEqual(workspace_subpaths(block(self.text, name)), ["runs"])
+                self.assertIn("- queue:/queue", block(self.text, name))
+
+    def test_only_the_trigger_writes_the_workspace_root(self) -> None:
+        # The rule of #186, and the one a person can check: one container holds the root
+        # read-write, every other one gets a named subdirectory of it.
+        self.assertEqual(root_writers(self.text), ["trigger"])
 
     def test_the_operator_container_keeps_the_workspace_it_needs(self) -> None:
         # catalog, skills, vault, schedule, export, report, mcp and isolation-check all read
         # or write the checkout. They are commands, not runs, so they get their own service,
         # and they take the shared runtime's mounts rather than a list of their own.
         shared = self.text[self.text.index("x-orchestra: &orchestra") : self.text.index("\nservices:")]
-        self.assertIn("- workspace:/workspace", shared)
+        # A subdirectory at a time, never the root (#186).
+        self.assertNotIn("target: /workspace\n", shared)
+        for subpath in ("runs", "skills", "state", "console"):
+            with self.subTest(subpath=subpath):
+                self.assertIn(f"subpath: {subpath}", shared)
         self.assertIn("- ./data:/data:ro", shared)
         for name in ("orchestra-cli", "orchestra-llm-cli"):
             with self.subTest(service=name):

@@ -82,12 +82,12 @@ class Role:
 SUPERVISOR = Role(
     name="supervisor",
     mounts=(
-        # The workspace, and the reason is ownership rather than work: the lead's mounts are
-        # directories the supervisor creates and hands to the agent uid, because a bind
-        # source Docker creates instead is a root-owned empty directory the lead cannot
-        # write. It plans nothing, runs no agent code and has no network; the lead and the
-        # units are the roles that get only their own files.
-        Mount("", "/workspace", "rw"),
+        # The run tree, and nothing above it (#186): the supervisor creates the run
+        # directory and hands it to the agent uid, which is the only write it has. It plans
+        # nothing, runs no agent code and has no network. The workspace root belongs to the
+        # trigger alone - a container that can write it can write every other run, the
+        # profile files and the catalog.
+        Mount("runs", "/workspace/runs", "rw"),
         # It asks for the lead the way the lead asks for a unit: one request file.
         Mount("", "/queue", "rw", queue=True),
     ),
@@ -303,7 +303,32 @@ def prepare(
 #: trigger may create these empty, because they are scaffolding the workspace owns, and a
 #: run that cannot start after an upgrade is the worst failure this stack can have.
 #: Anything under ``runs/`` is not in this list on purpose: that directory belongs to the run.
-WORKSPACE_SCAFFOLDING = frozenset({"chats", "skills", "memory", "mcp", "state", "profile"})
+WORKSPACE_SCAFFOLDING = frozenset({"runs", "chats", "skills", "memory", "mcp", "state", "profile", "console"})
+
+
+def prepare_workspace(workspace: Path) -> list[Path]:
+    """Create every directory a service mounts, before any container starts.
+
+    A service mounts its subdirectories of the workspace volume when it is created, and a
+    volume subpath that does not exist makes the mount fail (#186). The trigger is the one
+    container allowed to write the workspace root, so it is the one that prepares them -
+    at startup, not at the first launch, because the operator containers start too.
+    """
+    created: list[Path] = []
+    for name in sorted(WORKSPACE_SCAFFOLDING):
+        path = workspace / name
+        if path.exists():
+            continue
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            # The containers that write here run as another uid, and the deployment drops
+            # CAP_CHOWN: a mode is the only lever, and it is the one `ensure_scaffolding`
+            # and `prepare` use for the same reason.
+            path.chmod(0o777)
+        except OSError as exc:
+            raise RoleError(f"the workspace cannot be prepared at {path}: {exc}") from None
+        created.append(path)
+    return created
 
 
 def ensure_scaffolding(prepared: tuple[Mount, ...], workspace: Path) -> list[Path]:
@@ -319,7 +344,9 @@ def ensure_scaffolding(prepared: tuple[Mount, ...], workspace: Path) -> list[Pat
         head = mount.source.split("/", 1)[0]
         if head not in WORKSPACE_SCAFFOLDING:
             continue
-        path = workspace / mount.source
+        # `runs` is scaffolding; a run inside it is the run's own, and creating it here is
+        # the one thing this function must not do (#183, #186).
+        path = workspace / ("runs" if head == "runs" else mount.source)
         if path.exists():
             continue
         try:

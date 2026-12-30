@@ -25,7 +25,50 @@ x-orchestra: &orchestra
   tmpfs:
     - /tmp:size=32m,noexec,nosuid,mode=1777
   volumes:
-    - workspace:/workspace
+    # The workspace, one subdirectory at a time (#186). A container that mounts the root can
+    # write every run, every profile file and the catalog; only the trigger is allowed that.
+    # These are the directories the operator commands actually touch - `export`, `skills`,
+    # `catalog`, `mcp install`, `report` - and nothing above them.
+    - type: volume
+      source: workspace
+      target: /workspace/runs
+      volume:
+        subpath: runs
+    - type: volume
+      source: workspace
+      target: /workspace/chats
+      volume:
+        subpath: chats
+    - type: volume
+      source: workspace
+      target: /workspace/skills
+      volume:
+        subpath: skills
+    - type: volume
+      source: workspace
+      target: /workspace/memory
+      volume:
+        subpath: memory
+    - type: volume
+      source: workspace
+      target: /workspace/mcp
+      volume:
+        subpath: mcp
+    - type: volume
+      source: workspace
+      target: /workspace/profile
+      volume:
+        subpath: profile
+    - type: volume
+      source: workspace
+      target: /workspace/state
+      volume:
+        subpath: state
+    - type: volume
+      source: workspace
+      target: /workspace/console
+      volume:
+        subpath: console
     - ./data:/data:ro
     # The request queue, never the Docker socket. Set ORCH_QUEUE_DIR=/queue to run
     # agent code in sibling containers.
@@ -141,10 +184,16 @@ services:
     # The supervisor is what a person starts: it creates the run, creates and hands over
     # the directories the lead will mount, starts the lead through the trigger, waits for
     # it and exits with the run's code (#166). The workspace is mounted for that ownership
-    # step, not for work: it plans nothing and runs no agent code. The lead and the units
-    # get their own lists, in src/orchestra/roles.py.
+    # step, not for work: it plans nothing and runs no agent code. It mounts the run tree
+    # and nothing above it (#186): the workspace root belongs to the trigger, which prepares
+    # the directories the lead mounts. The lead and the units get their own lists, in
+    # src/orchestra/roles.py.
     volumes:
-      - workspace:/workspace
+      - type: volume
+        source: workspace
+        target: /workspace/runs
+        volume:
+          subpath: runs
       - queue:/queue
     # Long-term memory lives in Neo4j, so this container is no longer on no network at
     # all: it joins `memory`, an internal network whose only other member is the
@@ -252,7 +301,11 @@ services:
     # run, hands the lead its directories, starts it and exits with the run's code. Same two
     # mounts, for the same reason.
     volumes:
-      - workspace:/workspace
+      - type: volume
+        source: workspace
+        target: /workspace/runs
+        volume:
+          subpath: runs
       - queue:/queue
     # No extra_hosts here: host.docker.internal must resolve to the relay on the
     # internal network, not to a host address this container has no route to.
@@ -633,11 +686,22 @@ services:
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
     volumes:
-      # Read-write, and not by preference: the catalog is a WAL database, so SQLite
-      # needs a shared-memory file next to it, and a read-only mount fails with
-      # "unable to open database file". The process opens the catalog read-only and
-      # never appends; the write access exists for the -shm file alone.
-      - workspace:/workspace
+      # The runs are read; the catalog's directory is read-write, and not by preference:
+      # the catalog is a WAL database, so SQLite needs a shared-memory file next to it, and
+      # a read-only mount fails with "unable to open database file". The process opens the
+      # catalog read-only and never appends; the write access exists for the -shm file
+      # alone. Never the workspace root (#186).
+      - type: volume
+        source: workspace
+        target: /workspace/runs
+        read_only: true
+        volume:
+          subpath: runs
+      - type: volume
+        source: workspace
+        target: /workspace/state
+        volume:
+          subpath: state
       - ./data:/data:ro
     networks:
       - console

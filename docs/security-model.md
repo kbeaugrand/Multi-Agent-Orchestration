@@ -43,7 +43,7 @@ profile.
 | Layer | Enforced by | What it stops |
 | --- | --- | --- |
 | Read-only root filesystem | `read_only: true` in `compose.yaml` | Writing anywhere in the image: no dropped payload, no modified code |
-| One writable volume | `workspace:/workspace` (a named volume, #184) | Results cannot land outside the run directory |
+| One writable volume | the `workspace` named volume (#184), and only the trigger mounts its root | Results cannot land outside the run directory, and no other container can write another run, the profile files or the catalog (#186) |
 | Read-only inputs | `./data:/data:ro` | An agent editing the corpus it is auditing |
 | No network | `network_mode: none` | Exfiltration, downloads, callbacks, DNS |
 | No capabilities | `cap_drop: [ALL]` + `no-new-privileges:true` | Privilege escalation, mounts, raw sockets |

@@ -44,9 +44,11 @@ class ConsoleServiceTest(unittest.TestCase):
         # file next to it, which a read-only mount refuses ("unable to open database
         # file"). The process still opens the catalog read-only, and the reason is
         # written at the mount rather than left to be guessed.
-        self.assertIn("- workspace:/workspace\n", self.console)
-        self.assertNotIn("workspace:/workspace:ro", self.console)
-        # The workspace is a named volume (#184): nothing here binds a directory.
+        # #186: the console reads the runs and opens the catalog; it gets those two
+        # subdirectories, never the workspace root.
+        self.assertNotIn("target: /workspace\n", self.console)
+        self.assertIn("subpath: runs", self.console)
+        self.assertIn("subpath: state", self.console)
         self.assertNotIn("./workspace", self.console)
         self.assertIn("WAL", self.console)
 

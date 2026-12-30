@@ -601,6 +601,16 @@ jobs:
             docker ps -a --format '{{.Names}} {{.Status}}' | head -20
           fi
           exit $status
+      - name: a service mounts its subdirectory, not the workspace root
+        # #186: an older Compose ignores `volume.subpath` and mounts the whole volume at the
+        # target instead of failing, so the mount is checked from inside the container.
+        run: |
+          docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c '
+            test -d /workspace/runs || { echo "the run tree is not mounted"; exit 1; }
+            test ! -e /workspace/skills || { echo "the supervisor can see skills: it has the root"; exit 1; }
+            echo "subpath mount, as declared"
+          '
+
       - name: read the run out of the volume
         # #184: the workspace is a named volume now. A step that asserts on a run's files
         # copies them out first, exactly as `make docker-fetch` does for a person.
