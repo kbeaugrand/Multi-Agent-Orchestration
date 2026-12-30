@@ -16,6 +16,10 @@ env:
   ORCH_VAULT_TOKEN: ci-vault-token
   ORCH_S3_ACCESS_KEY: ci-pages-access
   ORCH_S3_SECRET_KEY: ci-pages-secret
+  # The console's own pair, read-only. Separate values on purpose: the stack refuses to start
+  # with one pair in both slots.
+  ORCH_S3_CONSOLE_ACCESS_KEY: ci-console-access
+  ORCH_S3_CONSOLE_SECRET_KEY: ci-console-secret
 
 jobs:
   test:
@@ -470,16 +474,18 @@ jobs:
           # no longer matches the one the application produces.
           PYTHONPATH=src python - <<'PY'
           import json
-          from orchestra.shared_store import Grant, Identity, identities_document, unit_grant
+          from orchestra.shared_store import Identity, bucket_grants, identities_document, unit_grant
           run = "ci-shared"
+          # The orchestrator's own grant, which is the one that administers: it makes the
+          # bucket and mints the unit credentials. Taken from the module, not typed here.
+          orchestrator, console = bucket_grants()
           identities = [
-              Identity("admin", "ci-shared-admin", "ci-shared-admin-secret", Grant()),
+              Identity("admin", "ci-shared-admin", "ci-shared-admin-secret", orchestrator),
               Identity("unit-a", "ci-shared-a", "ci-shared-a-secret", unit_grant(run, "a", [])),
               Identity("unit-b", "ci-shared-b", "ci-shared-b-secret", unit_grant(run, "b", [])),
+              Identity("console", "ci-console-access", "ci-console-secret", console),
           ]
           document = identities_document(identities, "pages")
-          # The admin makes the bucket and nothing else: an identity with Admin on the bucket.
-          document["identities"][0]["actions"] = ["Admin:pages"]
           with open("/tmp/s3-identities.json", "w", encoding="utf-8") as handle:
               json.dump(document, handle)
           print(json.dumps(document, indent=1)[:400])
@@ -509,11 +515,25 @@ jobs:
           ORCH_S3_UNIT_SECRET_KEY: ci-shared-a-secret
           ORCH_S3_OTHER_ACCESS_KEY: ci-shared-b
           ORCH_S3_OTHER_SECRET_KEY: ci-shared-b-secret
+          # The two pairs the stack itself holds. The admin pair under the plain names is what
+          # execution.store_access() reads when it mints a unit's credential.
+          ORCH_S3_ACCESS_KEY: ci-shared-admin
+          ORCH_S3_SECRET_KEY: ci-shared-admin-secret
+          ORCH_S3_CONSOLE_ACCESS_KEY: ci-console-access
+          ORCH_S3_CONSOLE_SECRET_KEY: ci-console-secret
         run: |
           set -o pipefail
           python -m unittest tests.test_shared_store_real -v 2>&1 | tee /tmp/shared.log
           grep -qE "^(OK|FAILED)" /tmp/shared.log || { echo "the test run produced no verdict"; exit 1; }
-          ! grep -q "skipped=6" /tmp/shared.log || { echo "every test skipped: the credentials never arrived"; exit 1; }
+          # A skipped test is not a pass: name the ones that must have run against the store.
+          for name in \
+            test_a_unit_writes_its_own_prefix \
+            test_a_unit_cannot_write_a_sibling_prefix \
+            test_the_console_credential_reads_what_the_orchestrator_published \
+            test_the_console_credential_cannot_replace_a_page \
+            test_the_orchestrator_mints_a_credential_that_reaches_only_its_unit; do
+            grep -q "$name) \.\.\. ok" /tmp/shared.log || { echo "$name did not pass against the store"; exit 1; }
+          done
 
   container:
     name: container isolation
@@ -549,6 +569,48 @@ jobs:
           # It must also serve a run: the point is supervision, not a static title.
           curl -fsS http://127.0.0.1:8080/ | grep -qi "run" || { echo "no runs listed"; exit 1; }
           docker compose stop console
+      - name: the store runs from its identities file, and the console credential cannot write
+        run: |
+          # The compose wiring itself: `store-identities` writes the file, the store starts on
+          # that success, and the two pairs end up with different powers. The unit tests read
+          # the document; nothing else starts the store from it.
+          docker compose up -d seaweedfs console
+          docker compose exec -T console python -c '
+          import time, urllib.request
+          for _ in range(40):
+              try:
+                  urllib.request.urlopen("http://seaweedfs:8333/", timeout=2)
+                  print("store answered")
+                  break
+              except Exception:
+                  time.sleep(2)
+          else:
+              raise SystemExit("the store never answered")
+          '
+          # The orchestrator key creates the bucket and publishes.
+          docker compose exec -T             -e ORCH_S3_ACCESS_KEY="$ORCH_S3_ACCESS_KEY"             -e ORCH_S3_SECRET_KEY="$ORCH_S3_SECRET_KEY"             console python -c '
+          import os
+          from orchestra.publish import S3Client, config_from_env
+          client = S3Client(config_from_env(dict(os.environ)))
+          client.ensure_bucket()
+          print("published", client.put("runs/ci/index.html", b"<html>ci</html>"))
+          '
+          # The console credential reads that page and is refused a write, by the store.
+          docker compose exec -T console python -c '
+          import os
+          from orchestra.publish import PublishError, S3Client, config_from_env
+          client = S3Client(config_from_env(dict(os.environ)))
+          assert client.get("runs/ci/index.html") == b"<html>ci</html>", "the console cannot read the page"
+          try:
+              client.put("runs/ci/index.html", b"<html>replaced</html>")
+          except PublishError as exc:
+              assert "403" in str(exc), exc
+              print("the console credential is refused a write:", exc)
+          else:
+              raise SystemExit("the console credential wrote a page")
+          '
+          docker compose logs --no-color seaweedfs | tail -20
+          docker compose stop console seaweedfs
       - name: the in-container conversation path works
         run: |
           # `orchestra chat --start` talks to the run from inside a container, because a

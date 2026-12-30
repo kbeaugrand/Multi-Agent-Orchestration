@@ -327,8 +327,13 @@ a file path. The page lives in a store of its own, SeaweedFS with its S3 gateway
 - the `storage` network is `internal: true`, and its members are `orchestra`, `console` and
   `seaweedfs`: no gateway, no route out, and the store binds no host port;
 - a run publishes with a signed S3 request (AWS Signature V4 over `urllib`), so the project
-  still installs no client library; the credentials come from `ORCH_S3_ACCESS_KEY` and
-  `ORCH_S3_SECRET_KEY` in `.env`, and compose refuses to start without them;
+  still installs no client library; two credential pairs come from `.env` -
+  `ORCH_S3_ACCESS_KEY`/`ORCH_S3_SECRET_KEY` for the orchestrator, which publishes and creates
+  the bucket, and `ORCH_S3_CONSOLE_ACCESS_KEY`/`ORCH_S3_CONSOLE_SECRET_KEY` for the console,
+  which only reads - and compose refuses to start without all four. The store authorises from
+  an identities file, `store-identities` writes it from those values before the store starts,
+  and the same key in both slots is refused: the console serves pages to a browser, so the one
+  thing it must not be able to do is replace one;
 - the page is self-contained by construction: inline CSS, no `<script>`, no external `href`
   or `src`. It opens offline and has nowhere to call out to, which is also what makes it
   safe to hand to someone;
@@ -343,6 +348,37 @@ What this does not claim: anyone who can reach the console can read a published 
 the page carries whatever the run put in its report. The isolation here is about where the
 page can call and who can reach the store, not about redacting a report a person chose to
 publish.
+
+## The shared area: a credential, not a mount
+
+A run hands artefacts from one agent to another. That used to happen through a directory
+bind-mounted into every container; it now happens in the page store, under the run's prefix,
+and each container reaches it with its own credential. The isolation rule therefore moved
+from the mount to the credential, and the difference is worth stating where a person will
+read it: a mount a unit does not have cannot be reached at all, while a credential reaches
+every prefix it names until it is revoked. So a grant is per agent, built from the contract
+rather than typed by hand:
+
+- a unit writes `runs/<run>/units/<unit>/` and the shared area `runs/<run>/shared/`, and
+  reads its own prefix, the shared area, and the prefixes of exactly the units its contract
+  names as inputs - not the whole run, and never a path taken from a payload;
+- the lead writes and reads the whole run;
+- no grant built from a contract carries `Admin`, so a unit cannot create a bucket or mint a
+  credential, and cannot widen its own grant. Only the orchestrator's own identity
+  administers, because it creates the bucket and mints every other credential;
+- the orchestrator mints a unit's credential through the store's IAM API at the moment the
+  unit starts, hands it over as environment variables, and the container dies with it. If the
+  store refuses to mint, the unit fails and the error names the unit: running it without the
+  shared area would write artefacts nobody else can read;
+- the unit's container joins the `store` network, `internal: true`, whose only other member
+  is the store. It reaches the store and nothing else: no gateway, no route out, no host port
+  on the store itself.
+
+What this does not claim: the store is a peer, not a sandbox. Whoever holds the
+orchestrator's credential administers the bucket, which is why it lives in the orchestrator's
+environment and nowhere else, why the console gets its own read-only pair, and why the
+mounted-directory path is still what a run without a store falls back to - a local run on a
+person's machine, with no store to grant anything.
 
 ## The vault: a service, not a file
 
