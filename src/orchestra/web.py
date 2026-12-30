@@ -492,6 +492,26 @@ class Console:
         )
         return Page("Live", body, "live", 2)
 
+    def _memory_review(self, session_id: str) -> tuple[str, str]:
+        """What the run's memory review did, read here so the console needs no agent code.
+
+        ``queued`` is the state #171 is about: the job exists and nothing has answered it.
+        A person sees the difference between owed and done, which is the whole point.
+        """
+        run_dir = self.workspace / "runs" / session_id
+        status = run_dir / "curation.status.json"
+        if status.is_file():
+            try:
+                data = json.loads(status.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return "unknown", "the outcome is unreadable"
+            if isinstance(data, dict):
+                return str(data.get("status", "unknown")), str(data.get("reason", ""))
+            return "unknown", "the outcome is unreadable"
+        if (run_dir / "curation.json").is_file():
+            return "queued", ""
+        return "none", ""
+
     def page_session(self, session_id: str) -> Page | None:
         catalog = self._catalog()
         try:
@@ -557,6 +577,8 @@ class Console:
             )
 
         report = self._report_excerpt(session_id)
+        review_status, review_reason = self._memory_review(session_id)
+        reason = f' <span class="muted">{esc(review_reason)}</span>' if review_reason else ""
         live_note = (
             f"<p>{pill('live', 'live')} this session is still running: the page refreshes every 2 s.</p>"
             if running
@@ -579,6 +601,7 @@ class Console:
 <tr><th>ended</th><td class="mono">{esc(session["ended_at"] or "-")}</td></tr>
 <tr><th>reused skill</th><td class="mono">{esc(session["reused_skill"] or "-")}</td></tr>
 <tr><th>produced skill</th><td class="mono">{esc(session["produced_skill"] or "-")}</td></tr>
+<tr><th>memory review</th><td>{status_pill(review_status)}{reason}</td></tr>
 </tbody></table>
 <h2>Exchange graph</h2>
 <p class="muted">Nodes are the agents that spoke; an edge means one spoke after the other, the number is how

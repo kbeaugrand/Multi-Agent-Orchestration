@@ -215,7 +215,7 @@ class RememberAcrossRunsTest(unittest.TestCase):
         team = graph.write_entity("Team", "concept", "repository", "lead:old")
         graph.write_relation(project, "related_to", "Team maintains Atlas.", team, "lead:old")
         queue = Path(self.root) / "queue"
-        env = {"ORCH_CURATION_DIR": str(queue)}
+        env = {"ORCH_QUEUE_DIR": str(queue)}
         reply = json.dumps({"reply": "Done.", "remember": [
             {"scope": "repository", "text": f"{name} works on Atlas as a member of Team.",
              "about": ["Atlas", name]} for name in ("A", "B")
@@ -225,12 +225,20 @@ class RememberAcrossRunsTest(unittest.TestCase):
             self.assertEqual(result["reply"], "Done.")
             self.assertEqual(len(provider.prompts), 1)
             self.assertEqual(len(graph.current_relations()), 1)
-            (job,) = queue.glob("*.pending")
+            # The review is a container request, not a process: the trigger starts it and
+            # the job it reads is in the run directory, ids only.
+            (request_file,) = (queue / "requests").glob("*.json")
+            request = json.loads(request_file.read_text())
+            self.assertEqual(request["role"], "curator")
+            self.assertEqual(request["run_id"], "chat-01")
+            self.assertEqual(request["argv"], ["python", "-m", "orchestra", "curation"])
+            self.assertNotIn("ORCH_QUEUE_DIR", request["env"])
+            job = Path(self.root) / "runs" / "chat-01" / "curation.json"
             self.assertEqual(len(json.loads(job.read_text())["entries"]), 2)
             self.assertNotIn("Atlas", job.read_text())
             self._chat("chat-02", "Nothing to add", '{"reply":"OK"}', **env)
             self._chat("chat-03", "Same facts", reply, **env)
-            self.assertEqual(list(queue.glob("*.pending")), [job])
+            self.assertEqual(list((queue / "requests").glob("*.json")), [request_file])
 
             reviewer = _Recorder(json.dumps({"links": [
                 {"candidate": i, "predicate": "has_member", "reverse": False, "why": "Named member."}
@@ -240,8 +248,8 @@ class RememberAcrossRunsTest(unittest.TestCase):
                 mock.patch.dict(os.environ, {"ORCH_WORKSPACE": self.root, "ORCH_INPUTS": self.root}, clear=True),
                 mock.patch("orchestra.agents.lead.build_provider", return_value=reviewer),
             ):
-                process(Config.from_env(), job)
-            self.assertEqual(list(queue.iterdir()), [])
+                ok, reason = process(Config.from_env(), job)
+            self.assertTrue(ok, reason)
             self.assertEqual(len(reviewer.prompts), 1)
             self.assertEqual([r.source for r in graph.current_relations()[1:]], ["curator:chat-01"] * 2)
 

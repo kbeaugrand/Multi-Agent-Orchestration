@@ -263,14 +263,12 @@ services:
       - modelrelay
       - neo4j
       - openbao
-      - memory-curator
       # The lead container is started through the trigger, in this profile too.
       - trigger
     environment: &llm-environment
       # The supervisor starts the lead container through the trigger, so it needs the queue
       # in this profile too: the queue is how a container is asked for, not a demo detail.
       ORCH_QUEUE_DIR: /queue
-      ORCH_CURATION_DIR: /workspace/.curation
       # This profile has a model relay to reach, so the lead joins one more network.
       ORCH_LEAD_NETWORKS: memory,secrets,storage,model
       ORCH_NEO4J_URL: http://neo4j:7474
@@ -321,21 +319,6 @@ services:
       - openbao
       - seaweedfs
       - trigger
-
-  # The run container is disposable. A single consumer finishes queued reviews
-  # even after the person leaves the chat, without access to the trigger queue.
-  memory-curator:
-    <<: *orchestra
-    profiles: ["llm"]
-    entrypoint: ["python", "-m", "orchestra.curation"]
-    environment: *llm-environment
-    depends_on: [modelrelay, neo4j, openbao]
-    networks: [model, memory, secrets]
-    volumes:
-      - ./workspace:/workspace
-      - ./data:/data:ro
-    cap_add: [DAC_OVERRIDE]
-    restart: unless-stopped
 
   # The web profile. The browser is the only thing that needs the internet, and it
   # must not be able to reach it directly, so:

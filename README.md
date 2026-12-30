@@ -297,10 +297,13 @@ Facts and their direct links are saved before the reply. **Automatic curation ru
 asynchronously after each run** that added a graph-backed memory, a mention or a
 relation on an entry, not when the person leaves the chat. A read, an identical
 replay and a run's own bookkeeping summary do not trigger it. One job carries the
-changed entry IDs and remaining token budget, not the conversation. In the Compose
-`llm` profile, `memory-curator` drains `ORCH_CURATION_DIR` even after the chat
-container exits. Locally the lead starts a separate one-shot process with its own
-connections. Neither path waits for the model before accepting the next request.
+changed entry IDs and remaining token budget, not the conversation. The lead writes
+that job into its own run directory and asks the trigger for a **curator container**:
+one more role in the table, with that run's directory, the memory, the catalog and
+nothing else, removed with the job. No profile keeps a curator waiting - a review that
+finds no container runtime is recorded as `curation not queued` and the run goes on -
+and none of this waits for the model before accepting the next request. The outcome is
+`curation.status.json` in the run, shown by the report and the console.
 
 The review looks for gaps: if a fact names A and B and a different current statement
 connects A to C, a missing link between C and B is a **candidate**, not a conclusion.

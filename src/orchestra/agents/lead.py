@@ -258,6 +258,8 @@ class Lead:
         self.reused_skill: dict[str, Any] | None = None
         #: What the accepted plan or reply asked to keep; written by _remember.
         self.remember: list[dict[str, Any]] = []
+        #: The memory review this run asked for, and what became of it. The report says it.
+        self.curation: dict[str, Any] | None = None
         self._changed_entries: set[str] = set()
         #: Taken when the session opens; the kernel drops it if this process dies.
         self._run_lock: RunLock | None = None
@@ -1538,13 +1540,24 @@ class Lead:
         try:
             result = self._execute()
             if self._changed_entries:
-                from ..curation import enqueue
+                from ..curation import CurationError, enqueue
 
                 try:
-                    enqueue(self.config, self._changed_entries, self.config.token_budget - self.budget.usage.tokens)
-                except OSError as exc:
+                    request_id = enqueue(
+                        self.config,
+                        self._changed_entries,
+                        self.config.token_budget - self.budget.usage.tokens,
+                    )
+                except (OSError, CurationError) as exc:
+                    self.curation = {"status": "not queued", "request": "", "reason": str(exc)}
                     self.registry.log("knowledge_rejected", None, {"reason": f"curation not queued: {exc}"})
                     self.log.emit("warn", f"curation not queued: {exc}")
+                else:
+                    # The review runs in its own container; this is the only trace of it in
+                    # the run, and the console shows it.
+                    self.curation = {"status": "queued", "request": request_id, "reason": ""}
+                    self.registry.log("curation_queued", None, {"request": request_id})
+                    self.log.emit("info", f"memory review queued ({request_id})")
             return result
         except RunStopped as exc:
             self.log.emit("error", "the run was stopped", detail=str(exc))
@@ -1930,6 +1943,15 @@ class Lead:
             }
             for t in tasks
         ]
+        # A review that already finished before the report was rendered says so; one still
+        # running stays "queued" here and the console follows it to done or failed.
+        curation = self.curation
+        if curation and curation.get("status") == "queued":
+            from ..curation import state as curation_state
+
+            later = curation_state(self.config.run_dir)
+            if later["status"] in {"done", "failed"}:
+                curation = {**curation, **later}
         report = reply or render_report(
             run_id=self.config.run_id,
             task=self.task,
@@ -1939,6 +1961,7 @@ class Lead:
             verdicts=verdicts,
             metrics=metrics,
             skill=skill,
+            curation=curation,
         )
         self.sandbox.write_text(f"{self.run_dir}/report.md", report)
         self.sandbox.write_text(f"{self.run_dir}/metrics.json", json.dumps(metrics, indent=2) + "\n")

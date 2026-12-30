@@ -65,6 +65,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return code
 
 
+def _cmd_curation(args: argparse.Namespace) -> int:
+    """One memory review, then exit. Started by the trigger, removed with the container."""
+    from .curation import main as curation_main
+
+    return curation_main()
+
+
 def _cmd_lead(args: argparse.Namespace) -> int:
     """Run the lead of one run. The supervisor starts this, in a container of its own."""
     from .supervisor import run_lead
@@ -1536,6 +1543,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     lead = sub.add_parser("lead", help="run the lead of an existing run, in its own container")
     lead.set_defaults(func=_cmd_lead)
+
+    curation_parser = sub.add_parser(
+        "curation", help="review the memory links of one run, in the container the trigger started"
+    )
+    curation_parser.set_defaults(func=_cmd_curation)
 
     roles_parser = sub.add_parser("roles", help="print what each container role mounts and may join")
     roles_parser.set_defaults(func=_cmd_roles)
