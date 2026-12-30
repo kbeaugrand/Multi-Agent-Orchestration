@@ -75,6 +75,12 @@ jobs:
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build the image the relay and the stub run
         run: docker compose build
+      - name: prepare the workspace volume
+        # #186: a service mounts a subdirectory of the workspace volume when it is created,
+        # and Docker refuses a subpath that does not exist. `workspace-init` creates them;
+        # a step that runs with --no-deps skips the dependency, so it runs here first.
+        run: docker compose -f compose.yaml -f compose.llm-ci.yaml run --rm --no-TTY --no-deps workspace-init
+
       - name: start the relay, and a stub upstream it can reach
         run: |
           # The upstream is a stub on purpose: a real provider would make this job
@@ -201,6 +207,10 @@ jobs:
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build the image the proxy and the page server use
         run: docker compose build
+      - name: prepare the workspace volume
+        # #186: the subdirectories a service mounts have to exist before it is created.
+        run: docker compose run --rm --no-TTY --no-deps workspace-init
+
       - name: which interpreter has playwright
         run: |
           # The image is pinned, but which interpreter carries the package is not
@@ -575,6 +585,11 @@ jobs:
             echo "the pages image carries the orchestrator"; exit 1
           fi
           echo "pages: no orchestrator, as expected"
+      - name: prepare the workspace volume
+        # #186: the subdirectories a service mounts have to exist before it is created, and a
+        # `run --no-deps` skips the dependency that would create them.
+        run: docker compose run --rm --no-TTY --no-deps workspace-init
+
       - name: the identities file is written before the store starts
         # Run on its own first: `compose run` prints this container's output, where a
         # dependency started by `up` only reports "didn't complete successfully".
