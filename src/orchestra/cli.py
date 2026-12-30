@@ -1068,14 +1068,65 @@ def _start_and_attach(args: argparse.Namespace) -> int:
         print("chat: docker compose could not start the stack", file=sys.stderr)
         return started
     _report_vault_state()
-    command = ["docker", "compose", *run_profile, "run", "--rm", "-it", service, "session"]
+    # A one-off run belongs to the project (#160): Docker Desktop files a container under the
+    # compose project its labels name, and a `compose run` container without them floats beside
+    # the stack instead of sitting in it. The name carries the run, so a container left behind
+    # says which run it belonged to.
+    project = _compose_project()
+    run_id = str(getattr(args, "run", "") or "adhoc")
+    name = f"{project}-{service}-run-{run_id}"
+    command = [
+        "docker", "compose", *run_profile, "run", "--rm", "-it",
+        "--name", name,
+        "--label", f"com.docker.compose.project={project}",
+        "--label", f"com.docker.compose.service={service}",
+        service, "session",
+    ]
     if args.run:
         command += ["--run", args.run]
     print("+ " + " ".join(command), file=sys.stderr, flush=True)
     import subprocess
 
-    # `run` starts the trigger too when it is not up, so it needs the same host paths.
-    return subprocess.call(command, env=_compose_env())
+    # A command that waits forever leaves a container behind and looks like a hang (#160). The
+    # run gets a wall clock of its own, and the message names the run and the setting.
+    budget = _run_timeout_s()
+    try:
+        # `run` starts the trigger too when it is not up, so it needs the same host paths.
+        return subprocess.call(command, env=_compose_env(), timeout=budget)
+    except subprocess.TimeoutExpired:
+        print(
+            f"chat: the run {run_id} was still going after {budget}s, so it was stopped. "
+            f"That is the wall clock of the conversation (ORCH_CLI_RUN_TIMEOUT_S); raise it for a "
+            f"long run, and the run directory keeps what was already done.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 124
+
+
+def _compose_project() -> str:
+    """The compose project this stack belongs to, as Docker Desktop files it (#160)."""
+    named = os.environ.get("COMPOSE_PROJECT_NAME", "").strip() or _dotenv_value("COMPOSE_PROJECT_NAME")
+    if named:
+        return named
+    # compose.yaml names the project itself; the file is the source, not a constant here.
+    try:
+        for line in Path("compose.yaml").read_text(encoding="utf-8").splitlines():
+            if line.startswith("name:"):
+                return line.split(":", 1)[1].strip().strip("'\"") or "multi-agent-orchestration"
+    except OSError:
+        pass
+    return "multi-agent-orchestration"
+
+
+def _run_timeout_s() -> int:
+    """How long a conversation may run before it is stopped (#160)."""
+    raw = os.environ.get("ORCH_CLI_RUN_TIMEOUT_S", "").strip() or _dotenv_value("ORCH_CLI_RUN_TIMEOUT_S")
+    try:
+        found = int(raw) if raw else 3600
+    except ValueError:
+        found = 3600
+    return found if found >= 60 else 3600
 
 
 def _start_profile(args: argparse.Namespace) -> list[str]:
