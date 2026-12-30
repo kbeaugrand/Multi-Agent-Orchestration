@@ -560,7 +560,19 @@ jobs:
         env:
           ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
-        run: docker compose --profile demo run --rm --no-TTY orchestra demo
+        run: |
+          set +e
+          timeout 300 docker compose --profile demo run --rm --no-TTY orchestra demo
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            # A run that hangs says nothing by itself: the supervisor waits for an answer,
+            # and the answer comes from a container. Show what the trigger did with it.
+            echo "== trigger log =="
+            docker compose logs --no-color trigger | tail -60
+            echo "== containers =="
+            docker ps -a --format '{{.Names}} {{.Status}}' | head -20
+          fi
+          exit $status
       - name: a run is a lead container, and it gets only its own run
         # The claim of #166 is that a run is a supervisor and a lead container, and that the
         # lead gets only the files it needs. Both are checked on a real run, from outside:

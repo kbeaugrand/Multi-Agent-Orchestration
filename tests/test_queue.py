@@ -141,15 +141,34 @@ class ConcurrencyTest(unittest.TestCase):
         second = submit(self.queue, ContainerRequest(
             unit_id="unit-1", image="orchestra-demo:local", argv=["python", "-V"], role="unit",
         ))
+        stop = threading.Event()
+        self.addCleanup(stop.set)
         thread = threading.Thread(
             target=serve,
             args=(self.queue,),
-            kwargs={"workspace": self.workspace, "store": self.store, "runner": runner},
+            kwargs={
+                "workspace": self.workspace,
+                "store": self.store,
+                "runner": runner,
+                "stop": stop,
+            },
             daemon=True,
         )
         thread.start()
         self.assertTrue(await_result(self.queue, first, timeout=10)["ok"])
         self.assertTrue(await_result(self.queue, second, timeout=10)["ok"])
+        stop.set()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive(), "the trigger loop did not stop")
+
+    def test_the_two_directories_are_writable_by_both_sides(self) -> None:
+        # The supervisor writes as root and the lead as the agent uid: a 0755 directory
+        # created by the first makes the second unable to ask for a unit at all.
+        from orchestra.queue import _dirs
+
+        requests, results = _dirs(self.queue)
+        for directory in (requests, results):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o777, directory)
 
     def test_a_claimed_request_is_not_handled_twice(self) -> None:
         from orchestra.queue import claim

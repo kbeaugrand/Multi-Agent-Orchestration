@@ -18,6 +18,7 @@ being executed.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import secrets
 import sys
@@ -42,10 +43,20 @@ class QueueError(RuntimeError):
 
 
 def _dirs(queue_dir: Path) -> tuple[Path, Path]:
+    """The two directories both sides of the queue write into.
+
+    They are shared between processes that do not share a uid: the supervisor asks for the
+    lead as root, the lead asks for its units as the agent uid. A directory created 0755 by
+    the first of them is one the other cannot write into, and the failure reads as "the unit
+    never started". So both are world-writable, and the files keep their own modes: a
+    request is 0600 to its writer, a result is readable because its reader is another uid.
+    """
     requests = queue_dir / "requests"
     results = queue_dir / "results"
-    requests.mkdir(parents=True, exist_ok=True)
-    results.mkdir(parents=True, exist_ok=True)
+    for directory in (requests, results):
+        directory.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            directory.chmod(0o777)
     return requests, results
 
 
@@ -157,6 +168,7 @@ def serve(
     store: Path,
     runner: Any = None,
     workers: int = TRIGGER_WORKERS,
+    stop: Any = None,
 ) -> None:
     """The trigger loop. The only process that holds the Docker socket.
 
@@ -175,7 +187,7 @@ def serve(
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         running: set[Any] = set()
-        while True:
+        while stop is None or not stop.is_set():
             finished = {future for future in running if future.done()}
             running -= finished
             if any(future.result() is None for future in finished):
