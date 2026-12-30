@@ -866,7 +866,18 @@ jobs:
       - name: prove the isolation from inside
         env:
           ORCH_HOST_INPUTS: ${{ github.workspace }}/data
-        run: docker compose --profile demo run --rm --no-TTY orchestra-cli isolation-check --container
+        run: |
+          set +e
+          docker compose --profile demo run --rm --no-TTY orchestra-cli isolation-check --container 2>&1 | tee /tmp/isolation.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # The failing line is the whole diagnosis, and the job log needs rights this token
+            # does not have: publish it as annotations instead.
+            grep -vE '^(ok|PASS)' /tmp/isolation.log | tail -20 | while IFS= read -r line; do
+              echo "::error::isolation: ${line//\%/%25}"
+            done
+            exit "$status"
+          fi
 
       - name: the console serves the workspace on the loopback port
         run: |
