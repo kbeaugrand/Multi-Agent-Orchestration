@@ -85,7 +85,9 @@ class _Base(unittest.TestCase):
         self.lead.task = "audit the sample repository"
         self.lead.registry = self.registry
         self.lead.log = mock.Mock()
-        self.lead.catalog = mock.Mock()
+        # A MagicMock because a model call is now a context manager (#157):
+        # the catalog records the prompt in flight before the provider is asked.
+        self.lead.catalog = mock.MagicMock()
         self.lead.budget = mock.Mock()
         self.lead.sandbox = mock.Mock()
         self.lead.sandbox.listdir.return_value = ["mod_01_config.py"]

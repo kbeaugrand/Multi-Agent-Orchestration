@@ -294,6 +294,35 @@ What this reduces, and what it does not:
   runtime like sysbox/gVisor (a real boundary, a host dependency). Naming them is not
   the same as doing them. Run this on a VM or a machine you are willing to lose.
 
+## One image per role
+
+Every container used to run the same image and the same `orchestra` command, so the console
+carried the agent runtime, the pages server carried the orchestrator, and the isolation
+story rested on what each service was *configured* to do rather than on what it *could* do
+(#165). Each role now has its own stage in `docker/Dockerfile`, built from one shared base,
+and its own entry point under `src/orchestra/entrypoints/`.
+
+| image | what it runs | what it therefore cannot do |
+| --- | --- | --- |
+| `orchestra-demo:local` | the agent runtime: the lead, the workers, the verifier, the memory review, the MCP client, the vault and store clients | nothing about the console or the proxy; it holds no socket |
+| `orchestra-trigger:local` | the trigger, plus the Docker client | plan, remember or read a run: it has no agent code, no vault client and no memory |
+| `orchestra-scheduler:local` | the schedule loop | plan a task, or start a container: no agent code, no socket |
+| `orchestra-console:local` | the read-only console | import `orchestra.agents`: the package is not in the image |
+| `orchestra-relay:local` | the model relay | anything but forward one target: one module, standard library only |
+| `orchestra-proxy:local` | the allowlist proxy | anything but apply its rules: one module, no store, no vault |
+| `orchestra-identities:local` | writing the store's identities file | run anything else: it writes one document and exits |
+| `orchestra-pages:local` | a static file server | run any code of this project: no `src/` at all |
+
+The module list of each stage is the import closure of its entry point, and
+`tests/test_images.py` recomputes that closure from the source: a module a stage forgets is
+a test failure, not a container that dies on an import error in production. The same file
+asserts that only the trigger stage downloads the Docker client, that the console stage
+copies no agent module, and that the agent stage is the last one, so a plain
+`docker build` still produces the image the trigger starts containers from.
+
+Three services - `orchestra`, `orchestra-llm`, `orchestra-cli` - share the agent image on
+purpose: they are the same role, and the trigger's allowlist names that image.
+
 ## The scheduler
 
 A fourth container, with no socket and no network. It reads `schedule/` **read-only**

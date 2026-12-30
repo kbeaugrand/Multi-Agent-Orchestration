@@ -261,6 +261,8 @@ class Lead:
         self.reused_skill: dict[str, Any] | None = None
         #: What the accepted plan or reply asked to keep; written by _remember.
         self.remember: list[dict[str, Any]] = []
+        #: The memory review this run asked for, and what became of it. The report says it.
+        self.curation: dict[str, Any] | None = None
         self._changed_entries: set[str] = set()
         #: The vector index, built on first use (see _semantic).
         self._semantic_index: SemanticIndex | None = None
@@ -383,13 +385,22 @@ class Lead:
         prompt = user + self._runtime_context(modules, installed)
         raw = ""
         for attempt in (0, 1):
-            completion = self.provider.complete(
-                tag="plan",
-                system=system,
-                user=prompt,
+            # Visible while it runs (#157): a plan call can take a minute, and a console
+            # that only shows finished exchanges cannot tell a slow model from a hung one.
+            with self.catalog.call(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="plan" if attempt == 0 else "plan_after_question",
                 model=self.config.model_lead,
-                metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
-            )
+                prompt=system + "\n\n---\n\n" + prompt,
+            ):
+                completion = self.provider.complete(
+                    tag="plan",
+                    system=system,
+                    user=prompt,
+                    model=self.config.model_lead,
+                    metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
+                )
             self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
             self.catalog.append(
                 session_id=self.config.run_id,
@@ -446,13 +457,20 @@ class Lead:
                 + tool_catalogue(self._installed_mcp())
                 + ".\nReturn a corrected plan or direct reply. Do not ask another question."
             )
-            repair = self.provider.complete(
-                tag="plan",
-                system=system,
-                user=repair_user,
+            with self.catalog.call(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="plan_repair",
                 model=self.config.model_lead,
-                metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
-            )
+                prompt=system + "\n\n---\n\n" + repair_user,
+            ):
+                repair = self.provider.complete(
+                    tag="plan",
+                    system=system,
+                    user=repair_user,
+                    model=self.config.model_lead,
+                    metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
+                )
             self.budget.charge_tokens(repair.tokens_in, repair.tokens_out)
             self.catalog.append(
                 session_id=self.config.run_id,
@@ -976,7 +994,16 @@ class Lead:
             user = json.dumps({"candidates": _redact_all(redact, evidence)}, ensure_ascii=False)
             self.budget.check_wallclock()
             self.budget.check_tokens()
-            answer = self.provider.complete(tag="curate", system=system, user=user, model=self.config.model_lead)
+            with self.catalog.call(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="curate",
+                model=self.config.model_lead,
+                prompt=system + "\n\n---\n\n" + user,
+            ):
+                answer = self.provider.complete(
+                    tag="curate", system=system, user=user, model=self.config.model_lead
+                )
             self.budget.charge_tokens(answer.tokens_in, answer.tokens_out)
             self.catalog.append(
                 session_id=self.config.run_id, actor="lead", kind="curate", model=answer.model,
@@ -1606,13 +1633,24 @@ class Lead:
         try:
             result = self._execute()
             if self._changed_entries:
-                from ..curation import enqueue
+                from ..curation import CurationError, enqueue
 
                 try:
-                    enqueue(self.config, self._changed_entries, self.config.token_budget - self.budget.usage.tokens)
-                except OSError as exc:
+                    request_id = enqueue(
+                        self.config,
+                        self._changed_entries,
+                        self.config.token_budget - self.budget.usage.tokens,
+                    )
+                except (OSError, CurationError) as exc:
+                    self.curation = {"status": "not queued", "request": "", "reason": str(exc)}
                     self.registry.log("knowledge_rejected", None, {"reason": f"curation not queued: {exc}"})
                     self.log.emit("warn", f"curation not queued: {exc}")
+                else:
+                    # The review runs in its own container; this is the only trace of it in
+                    # the run, and the console shows it.
+                    self.curation = {"status": "queued", "request": request_id, "reason": ""}
+                    self.registry.log("curation_queued", None, {"request": request_id})
+                    self.log.emit("info", f"memory review queued ({request_id})")
             return result
         except RunStopped as exc:
             self.log.emit("error", "the run was stopped", detail=str(exc))
@@ -1998,6 +2036,15 @@ class Lead:
             }
             for t in tasks
         ]
+        # A review that already finished before the report was rendered says so; one still
+        # running stays "queued" here and the console follows it to done or failed.
+        curation = self.curation
+        if curation and curation.get("status") == "queued":
+            from ..curation import state as curation_state
+
+            later = curation_state(self.config.run_dir)
+            if later["status"] in {"done", "failed"}:
+                curation = {**curation, **later}
         report = reply or render_report(
             run_id=self.config.run_id,
             task=self.task,
@@ -2007,6 +2054,7 @@ class Lead:
             verdicts=verdicts,
             metrics=metrics,
             skill=skill,
+            curation=curation,
         )
         self.sandbox.write_text(f"{self.run_dir}/report.md", report)
         self.sandbox.write_text(f"{self.run_dir}/metrics.json", json.dumps(metrics, indent=2) + "\n")

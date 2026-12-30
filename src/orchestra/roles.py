@@ -119,6 +119,27 @@ LEAD = Role(
     networks=("none", "memory", "secrets", "storage", "model"),
 )
 
+CURATOR = Role(
+    name="curator",
+    mounts=(
+        # The job and the outcome: the review of one run, in that run's directory.
+        Mount("runs/{run}", "/workspace/runs/{run}", "rw"),
+        # It appends its one review to the catalog, and SQLite writes its journal beside the
+        # database: this is the one writable thing outside the run, and every process that
+        # builds a lead opens it.
+        Mount("state", "/workspace/state", "rw"),
+        # The entries it reviews are read, never rewritten: a review that could edit the
+        # facts it is checking would be judging its own writing.
+        Mount("memory", "/workspace/memory", "ro"),
+        Mount("", "/data", "ro", inputs=True),
+    ),
+    # The graph it reviews and the secrets it needs to open it; the model, because reviewing
+    # a link is a model call. The store, because a relation it writes is embedded like any
+    # other write (#173): the index is derived data, and a review that could not reach it
+    # would leave what it linked unsearchable.
+    networks=("memory", "secrets", "model", "storage"),
+)
+
 UNIT = Role(
     name="unit",
     mounts=(),  # derived from the request: exactly one directory, the unit's own
@@ -128,7 +149,7 @@ UNIT = Role(
 
 #: The image every role runs today. One image per role is #165; this table is where the
 #: image will be named per role, so the change stays a change of one column.
-ROLES = {role.name: role for role in (SUPERVISOR, LEAD, UNIT)}
+ROLES = {role.name: role for role in (SUPERVISOR, LEAD, CURATOR, UNIT)}
 
 
 def get(name: str) -> Role:

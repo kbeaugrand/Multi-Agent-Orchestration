@@ -545,7 +545,27 @@ jobs:
           echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build
-        run: docker compose build
+        # Every profile, because every role has its own image now (#165): a build that
+        # skipped the profiled services would leave the console, the relay and the proxy
+        # to be built on demand, and a stage that cannot build would surface as a broken
+        # step much later.
+        run: docker compose --profile demo --profile llm --profile web build
+      - name: every role has its own image, and the console has no agent runtime
+        # The claim of #165 is about what a container *cannot* do, so it is checked on the
+        # built images: the console image must fail to import the agent package.
+        run: |
+          for image in orchestra-demo orchestra-trigger orchestra-scheduler orchestra-console \
+                       orchestra-relay orchestra-proxy orchestra-pages orchestra-identities; do
+            docker image inspect "${image}:local" >/dev/null || { echo "missing ${image}:local"; exit 1; }
+          done
+          if docker run --rm --entrypoint python orchestra-console:local -c 'import orchestra.agents.lead'; then
+            echo "the console image carries the agent runtime"; exit 1
+          fi
+          echo "console: the agent package is not in the image, as expected"
+          if docker run --rm --entrypoint python orchestra-pages:local -c 'import orchestra'; then
+            echo "the pages image carries the orchestrator"; exit 1
+          fi
+          echo "pages: no orchestrator, as expected"
       - name: the identities file is written before the store starts
         # Run on its own first: `compose run` prints this container's output, where a
         # dependency started by `up` only reports "didn't complete successfully".
@@ -624,6 +644,49 @@ jobs:
           assert supervisor == normalise(table["supervisor"]["mounts"]), supervisor
           print("lead mounts:", lead)
           PY
+
+      - name: a queued memory review outlives the container that asked for it
+        # #171: the review is a container of its own, started by the trigger. This asks for
+        # one from a container that exits immediately, then waits for the answer. A review
+        # that completes here ran after its requester was gone - which is the whole point,
+        # because a review enqueued at the end of a run used to die with that run.
+        env:
+          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
+        run: |
+          docker compose up -d trigger
+          run_id=$(python3 -c "import glob,json,os;print(json.load(open(max(glob.glob('workspace/runs/*/supervisor.json'),key=os.path.getmtime)))['run_id'])")
+          echo "run: $run_id"
+          docker events --filter type=container \
+            --format '{{.Action}} {{.Actor.Attributes.name}}' > /tmp/curation-events.log 2>&1 &
+          echo $! > /tmp/curation-events.pid
+          sleep 3
+          request=$(docker compose --profile demo run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_RUN_ID="$run_id" \
+            --entrypoint python orchestra-cli -c \
+            'import secrets; from orchestra.config import Config; from orchestra.curation import enqueue; print(enqueue(Config.from_env(), {"mem-" + secrets.token_hex(6)}, 500))' \
+            | tail -1)
+          echo "request: $request"
+          test -n "$request" || { echo "the review was never queued"; exit 1; }
+          # The requesting container is gone at this point: `compose run --rm` returned.
+          for _ in $(seq 1 60); do
+            test -f "workspace/runs/$run_id/curation.status.json" && break
+            sleep 2
+          done
+          kill "$(cat /tmp/curation-events.pid)" || true
+          echo "== containers the review created =="
+          grep -E 'orchestra-curator-' /tmp/curation-events.log | sort -u || true
+          echo "== what the review recorded =="
+          cat "workspace/runs/$run_id/curation.status.json" || true
+          docker compose logs --no-color trigger | tail -20
+          grep -q 'orchestra-curator-' /tmp/curation-events.log || {
+            echo "no curator container was created"; exit 1; }
+          status=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['status'])" \
+            "workspace/runs/$run_id/curation.status.json")
+          test "$status" = done || { echo "the review ended $status"; exit 1; }
+          # The job is consumed: the outcome is recorded, the request is not left owed.
+          test ! -f "workspace/runs/$run_id/curation.json" || {
+            echo "the job is still there after the review"; exit 1; }
 
       - name: prove the isolation from inside
         env:

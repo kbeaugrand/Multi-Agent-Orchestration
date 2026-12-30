@@ -126,6 +126,11 @@ Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
 - **sessions, agents, skills** - projections rebuilt from the log: what ran, which
   agent prompt version (by digest) and model it used, which skill version it reused
   or produced.
+- **inflight** - the call that has not answered yet: the role, the kind, the model, the
+  prompt and when it started. It is written before the request is sent and removed when
+  the answer arrives, so the console can say what the system is doing right now instead of
+  showing a run that looks stuck. It is not part of the chain: an exchange row is written
+  once, complete, and the table that holds it refuses UPDATE on purpose.
 
 ```sh
 make catalog    # sessions, agents, skills, chain status and head hash
@@ -297,10 +302,13 @@ Facts and their direct links are saved before the reply. **Automatic curation ru
 asynchronously after each run** that added a graph-backed memory, a mention or a
 relation on an entry, not when the person leaves the chat. A read, an identical
 replay and a run's own bookkeeping summary do not trigger it. One job carries the
-changed entry IDs and remaining token budget, not the conversation. In the Compose
-`llm` profile, `memory-curator` drains `ORCH_CURATION_DIR` even after the chat
-container exits. Locally the lead starts a separate one-shot process with its own
-connections. Neither path waits for the model before accepting the next request.
+changed entry IDs and remaining token budget, not the conversation. The lead writes
+that job into its own run directory and asks the trigger for a **curator container**:
+one more role in the table, with that run's directory, the memory, the catalog and
+nothing else, removed with the job. No profile keeps a curator waiting - a review that
+finds no container runtime is recorded as `curation not queued` and the run goes on -
+and none of this waits for the model before accepting the next request. The outcome is
+`curation.status.json` in the run, shown by the report and the console.
 
 The review looks for gaps: if a fact names A and B and a different current statement
 connects A to C, a missing link between C and B is a **candidate**, not a conclusion.
@@ -669,7 +677,7 @@ the chain, that projections rebuild from the log, and that a second session reus
 the registered skill; the console tests cover every page, HTML escaping, the JSON API
 and the static export.
 
-CI runs lint, types and tests on Python 3.11 and 3.12, then builds the image and
+CI runs lint, types and tests on Python 3.11 and 3.12, then builds the images and
 runs the isolation check inside the container.
 
 ## What this demo does not claim

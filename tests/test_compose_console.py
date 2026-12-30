@@ -33,7 +33,10 @@ class ConsoleServiceTest(unittest.TestCase):
         self.console = block(self.text, "console")
 
     def test_it_serves_the_workspace_on_the_console_port(self) -> None:
-        self.assertIn('command: ["serve", "--host", "0.0.0.0", "--port", "8080"]', self.console)
+        # The console has its own entry point now (#165): the port is the command, and
+        # `serve` is what the image's entrypoint module does.
+        self.assertIn('command: ["--host", "0.0.0.0", "--port", "8080"]', self.console)
+        self.assertIn("target: console", self.console)
         self.assertIn("- ./data:/data:ro", self.console)
 
     def test_the_workspace_mount_is_writable_for_one_reason(self) -> None:
@@ -126,11 +129,14 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", orchestra)
 
     def test_semantic_memory_reaches_the_vector_api_with_its_own_credential(self) -> None:
-        for name in ("orchestra-llm", "memory-curator"):
-            service = block(self.text, name)
-            with self.subTest(service=name):
-                self.assertIn("storage", service)
-                self.assertIn("seaweedfs: {condition: service_started, required: false}", service)
+        # The review used to be a service here; it is a container the trigger starts now
+        # (#171), so its store network is in the role table rather than in this file.
+        llm = block(self.text, "orchestra-llm")
+        self.assertIn("storage", llm)
+        self.assertIn("seaweedfs: {condition: service_started, required: false}", llm)
+        from orchestra import roles
+
+        self.assertIn("storage", roles.get("curator").networks)
         llm = block(self.text, "orchestra-llm")
         self.assertIn('ORCH_VECTOR_URL: "http://seaweedfs:8333"', llm)
         self.assertIn("ORCH_VECTOR_ACCESS_KEY: ${ORCH_S3_MEMORY_ACCESS_KEY:-}", llm)
