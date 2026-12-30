@@ -259,13 +259,19 @@ services:
       # believe the real-model run used it. The vault is either where secrets come from or
       # it is not, and a profile flag is not a good reason for it to change.
       - secrets
+      # The vector API of the page store, for semantic memory. `storage` is internal: the
+      # only things on it are the store and the services that publish to it, and this
+      # container reaches the store's vector API with a credential that holds no page grant.
+      - storage
     depends_on:
-      - modelrelay
-      - neo4j
-      - openbao
-      - memory-curator
+      modelrelay: {condition: service_started}
+      neo4j: {condition: service_started}
+      openbao: {condition: service_started}
+      memory-curator: {condition: service_started}
       # The lead container is started through the trigger, in this profile too.
-      - trigger
+      trigger: {condition: service_started}
+      # Not required: a store that is down leaves memory to Neo4j alone, with a warning.
+      seaweedfs: {condition: service_started, required: false}
     environment: &llm-environment
       # The supervisor starts the lead container through the trigger, so it needs the queue
       # in this profile too: the queue is how a container is asked for, not a demo detail.
@@ -277,6 +283,27 @@ services:
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       ORCH_VAULT_URL: "http://openbao:8200"
       ORCH_VAULT_TOKEN: "${ORCH_VAULT_TOKEN:?set ORCH_VAULT_TOKEN in .env}"
+      # Semantic memory. ORCH_EMBED_MODEL is the switch: empty, nothing below is used and
+      # memory is what it was. The embedding and the reranking model are served from
+      # ORCH_BASE_URL, the same host as the chat model, so they pass the same relay and the
+      # same allowed host. The vectors go to the page store, under their own credential.
+      ORCH_EMBED_MODEL: ${ORCH_EMBED_MODEL:-}
+      ORCH_RERANK_MODEL: ${ORCH_RERANK_MODEL:-}
+      ORCH_EMBED_DIM: ${ORCH_EMBED_DIM:-}
+      ORCH_EMBED_MAX_CHARS: ${ORCH_EMBED_MAX_CHARS:-}
+      ORCH_EMBED_TIMEOUT_S: ${ORCH_EMBED_TIMEOUT_S:-}
+      ORCH_RERANK_TIMEOUT_S: ${ORCH_RERANK_TIMEOUT_S:-}
+      ORCH_RERANK_BUDGET_S: ${ORCH_RERANK_BUDGET_S:-}
+      ORCH_RECALL_CANDIDATES: ${ORCH_RECALL_CANDIDATES:-}
+      ORCH_RERANK_CANDIDATES: ${ORCH_RERANK_CANDIDATES:-}
+      ORCH_RERANK_KEEP: ${ORCH_RERANK_KEEP:-}
+      ORCH_RECALL_MAX_DISTANCE: ${ORCH_RECALL_MAX_DISTANCE:-}
+      ORCH_VECTOR_URL: "http://seaweedfs:8333"
+      ORCH_VECTOR_BUCKET: ${ORCH_VECTOR_BUCKET:-}
+      ORCH_VECTOR_INDEX: ${ORCH_VECTOR_INDEX:-}
+      ORCH_VECTOR_TIMEOUT_S: ${ORCH_VECTOR_TIMEOUT_S:-}
+      ORCH_VECTOR_ACCESS_KEY: ${ORCH_S3_MEMORY_ACCESS_KEY:-}
+      ORCH_VECTOR_SECRET_KEY: ${ORCH_S3_MEMORY_SECRET_KEY:-}
       # Model connection: everything comes from .env (see .env.example).
       ORCH_PROVIDER: ${ORCH_PROVIDER:-lmstudio}
       ORCH_BASE_URL: ${ORCH_BASE_URL:-http://host.docker.internal:1234/v1}
@@ -329,8 +356,12 @@ services:
     profiles: ["llm"]
     entrypoint: ["python", "-m", "orchestra.curation"]
     environment: *llm-environment
-    depends_on: [modelrelay, neo4j, openbao]
-    networks: [model, memory, secrets]
+    depends_on:
+      modelrelay: {condition: service_started}
+      neo4j: {condition: service_started}
+      openbao: {condition: service_started}
+      seaweedfs: {condition: service_started, required: false}
+    networks: [model, memory, secrets, storage]
     volumes:
       - ./workspace:/workspace
       - ./data:/data:ro
@@ -475,7 +506,7 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # The two credentials the page store recognises, written as the store's own `-s3.config`.
+  # The two page credentials and optional vector identity, in the store's own `-s3.config`.
   # The store authorises from that file or from one pair in the environment, never both, so
   # the file is the only way to hand the console a key that cannot write. It is written by
   # the application's own module (`orchestra store-identities`), not by hand: a document
@@ -503,10 +534,19 @@ services:
       ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
       ORCH_S3_CONSOLE_ACCESS_KEY: "${ORCH_S3_CONSOLE_ACCESS_KEY:?set ORCH_S3_CONSOLE_ACCESS_KEY in .env}"
       ORCH_S3_CONSOLE_SECRET_KEY: "${ORCH_S3_CONSOLE_SECRET_KEY:?set ORCH_S3_CONSOLE_SECRET_KEY in .env}"
+      # Memory's pair is optional: without it the store has no credential for the vector API
+      # and semantic memory stays off. Both or neither; one alone is refused.
+      ORCH_S3_MEMORY_ACCESS_KEY: "${ORCH_S3_MEMORY_ACCESS_KEY:-}"
+      ORCH_S3_MEMORY_SECRET_KEY: "${ORCH_S3_MEMORY_SECRET_KEY:-}"
     volumes:
       - storekeys:/keys
     cap_drop:
       - ALL
+    # The named volume is seeded from the image of whichever service creates its container
+    # first, and when that is the store the directory belongs to the store's user: root, with
+    # every capability dropped, cannot then write the file. DAC_OVERRIDE is what lets it.
+    cap_add:
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     mem_limit: 128m
@@ -524,7 +564,7 @@ services:
     # one pair in the environment. Naming the subcommand is what the entrypoint does
     # anyway; the flags are explicit here because `-s3.config` has no environment form.
     entrypoint: ["weed"]
-    command: ["mini", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json"]
+    command: ["mini", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3-identities.json"]
     depends_on:
       store-identities:
         condition: service_completed_successfully
@@ -536,6 +576,12 @@ services:
     networks: [storage]
     cap_drop:
       - ALL
+    # A fresh volume is seeded from the image, so /data is owned by the image's own user and
+    # root, with every capability dropped, cannot write to it: the store exits on mkdir.
+    # DAC_OVERRIDE is the one capability that lets it, and it also lets it read the 0600
+    # identities file.
+    cap_add:
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     mem_limit: 512m
@@ -661,8 +707,9 @@ networks:
   secrets:
     driver: bridge
     internal: true
-  # The page store. internal: true, and its members are the orchestrator, the console and
-  # SeaweedFS: nothing on it has a gateway, so a published page cannot call out.
+  # The page store and the vector API of memory. internal: true, and its members are the
+  # orchestrator, the console, SeaweedFS and the two containers that remember (the real-model
+  # run and the curator): nothing on it has a gateway, so nothing here can call out.
   storage:
     driver: bridge
     internal: true

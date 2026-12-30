@@ -23,7 +23,12 @@ from .catalog import catalog_path
 from .config import Config, ConfigError
 from .contracts import ContractError
 from .demo import audit
+from .knowledge import RECALL_ENTRIES, RECALL_RELATIONS, KnowledgeGraph
+from .memory import Neo4jLongTerm
+from .neo4j_store import Neo4jError
 from .sandbox import PathEscape, QuotaExceeded, open_sandbox
+from .semantic import SemanticError, SemanticIndex
+from .vault import Vault
 
 DEMO_TASK = (
     "Audit the Python modules of data/sample_repo against the six static rules R001-R006 "
@@ -543,8 +548,8 @@ def _cmd_web(args: argparse.Namespace) -> int:
 
 def _cmd_memory(args: argparse.Namespace) -> int:
     """List, add, trace or verify the long-term memory."""
-    from .memory import LongTerm, MemoryError_
-    from .vault import Vault, VaultError
+    from .memory import LongTerm, MemoryError_, open_long_term
+    from .vault import VaultError
 
     config = Config.from_env()
     store_dir = Path(args.dir) if args.dir else Path(config.memory_dir or config.workspace / "memory")
@@ -553,7 +558,10 @@ def _cmd_memory(args: argparse.Namespace) -> int:
     except VaultError as exc:
         print(f"vault error: {exc}", file=sys.stderr)
         return 2
-    store = LongTerm(store_dir, vault)
+    if not args.dir and os.environ.get("ORCH_EMBED_MODEL", "").strip():
+        store = open_long_term(store_dir, vault)
+    else:
+        store = LongTerm(store_dir, vault)
 
     if args.action == "list":
         entries = store.current(args.scope or None)
@@ -586,6 +594,110 @@ def _cmd_memory(args: argparse.Namespace) -> int:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     print(f"{entry.id}\t{entry.sha256[:12]}")
+    return 0
+
+
+def _semantic_stores(command: str) -> tuple[SemanticIndex, Neo4jLongTerm, KnowledgeGraph, Vault | None] | int:
+    """The vector index, the entry store, the graph and the vault, or the exit code to return."""
+    from .neo4j_store import client_from_env
+    from .semantic import config_from_env
+    from .vault import VaultError
+
+    env = dict(os.environ)
+    try:
+        semantic_config = config_from_env(env)
+    except SemanticError as exc:
+        print(f"{command}: {exc}", file=sys.stderr)
+        return 2
+    if semantic_config is None:
+        print(f"{command}: semantic memory is off: set ORCH_EMBED_MODEL", file=sys.stderr)
+        return 2
+    client = client_from_env(env)
+    if client is None:
+        print(f"{command}: no Neo4j configured (ORCH_NEO4J_URL, ORCH_NEO4J_PASSWORD): there is nothing to index",
+              file=sys.stderr)
+        return 2
+    vault_file = str(env.get("ORCH_VAULT_FILE", "")).strip()
+    try:
+        vault = Vault(Path(vault_file)) if vault_file else None
+    except (VaultError, OSError) as exc:
+        print(f"{command}: vault error: {exc}", file=sys.stderr)
+        return 2
+    index = SemanticIndex(semantic_config)
+    return index, Neo4jLongTerm(client, vault, index), KnowledgeGraph(client, vault, index), vault
+
+
+def _cmd_reindex_memory(args: argparse.Namespace) -> int:
+    """Bring the vector index in line with Neo4j.
+
+    Embeds what the index lacks or holds under another text, and discards the vectors of
+    nodes that were superseded. Run it after turning semantic memory on for an existing
+    graph, after changing the embedding model (the new model gets a new index), or after a
+    spell when the model server was down and writes went unindexed. A second run embeds
+    nothing: each vector remembers the digest of the text it came from.
+    """
+    stores = _semantic_stores("reindex-memory")
+    if isinstance(stores, int):
+        return stores
+    index, entries, graph, vault = stores
+    try:
+        items, stale = entries.index_items()
+        more, more_stale = graph.index_items()
+    except Neo4jError as exc:
+        print(f"reindex-memory: Neo4j could not be read: {exc}", file=sys.stderr)
+        return 1
+    items, stale = items + more, stale + more_stale
+    if vault is not None:
+        # Anything the vault recognises stays out of the model server, whatever the graph holds.
+        safe = []
+        for item in items:
+            if vault.first_leak(item.text) is None:
+                safe.append(item)
+            else:
+                stale.append(item.id)
+        if len(safe) != len(items):
+            print(f"reindex-memory: {len(items) - len(safe)} node(s) hold a secret and were not indexed",
+                  file=sys.stderr)
+        items = safe
+    target = f"{index.config.bucket}/{index.config.index_name}"
+    if args.dry_run:
+        print(f"reindex-memory: would check {len(items)} node(s) and clear {len(stale)} excluded id(s) in {target}")
+        return 0
+    try:
+        result = index.reindex(items, stale, force=args.force)
+    except (SemanticError, ValueError) as exc:
+        print(f"reindex-memory: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"reindex-memory: {result['indexed']} embedded, {result['unchanged']} already in step, "
+        f"{result['removed']} excluded id(s) cleared from {target}"
+    )
+    return 0
+
+
+def _cmd_recall(args: argparse.Namespace) -> int:
+    """What semantic memory would put in front of the lead for this task, with its numbers."""
+    if not args.query.strip() or args.entries < 0 or args.relations < 0:
+        print("recall: provide a non-empty query and non-negative limits", file=sys.stderr)
+        return 2
+    stores = _semantic_stores("recall")
+    if isinstance(stores, int):
+        return stores
+    _, _, graph, _ = stores
+    try:
+        found = graph.recall_semantic(args.query, entries_limit=args.entries, relations_limit=args.relations)
+    except Neo4jError as exc:
+        print(f"recall: {exc}", file=sys.stderr)
+        return 1
+    if found is None:
+        print("recall: the index could not answer (see the warning above)", file=sys.stderr)
+        return 1
+    print(
+        f"{found.candidates} near, {found.judged} judged, {found.dropped} refused by the reranker, "
+        f"{found.expanded} reached through the graph"
+    )
+    for line in found.lines:
+        print(line.line())
     return 0
 
 
@@ -1146,7 +1258,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
 
 
 def _cmd_store_identities(args: argparse.Namespace) -> int:
-    """Write the store's ``-s3.config`` file: the two credentials the stack itself holds.
+    """Write the store's ``-s3.config`` file: the page credentials and optional vector identity.
 
     The store authorises from that file or from a single pair in the environment, never
     both, so this file is the only way to give the console a credential that cannot write.
@@ -1155,7 +1267,7 @@ def _cmd_store_identities(args: argparse.Namespace) -> int:
 
     Secrets go into the file and nowhere else: this prints a count, never a key.
     """
-    from .shared_store import Identity, bucket_grants, identities_document
+    from .shared_store import Identity, bucket_grants, identities_document, memory_grant
 
     bucket = str(os.environ.get("ORCH_S3_BUCKET", "")).strip() or "pages"
     wanted = [
@@ -1171,14 +1283,22 @@ def _cmd_store_identities(args: argparse.Namespace) -> int:
             missing.append(access_var if not access else secret_var)
             continue
         identities.append(Identity(name, access, secret, grant))
+    # Memory's credential is optional: without a pair the store simply has no identity for the
+    # vector API, and semantic memory stays off. Half a pair is a mistake worth refusing.
+    memory_access = str(os.environ.get("ORCH_S3_MEMORY_ACCESS_KEY", "")).strip()
+    memory_secret = str(os.environ.get("ORCH_S3_MEMORY_SECRET_KEY", "")).strip()
+    if bool(memory_access) != bool(memory_secret):
+        missing.append("ORCH_S3_MEMORY_SECRET_KEY" if memory_access else "ORCH_S3_MEMORY_ACCESS_KEY")
     if missing:
         print("store-identities: missing " + ", ".join(missing), file=sys.stderr)
         return 2
-    if identities[0].access_key == identities[1].access_key:
-        # One credential in both slots would make the read-only console a claim with
+    if memory_access:
+        identities.append(Identity("memory", memory_access, memory_secret, memory_grant()))
+    if len({identity.access_key for identity in identities}) != len(identities):
+        # One credential in two slots would make the read-only console a claim with
         # nothing behind it, and the store would authorise writes with it.
-        print("store-identities: the console key is the orchestrator's key: the console would "
-              "be able to write. Give it its own pair.", file=sys.stderr)
+        print("store-identities: two identities share an access key (the console would be able to "
+              "write, or memory could administer the store). Give each its own pair.", file=sys.stderr)
         return 2
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1617,6 +1737,21 @@ def build_parser() -> argparse.ArgumentParser:
     memory_parser.add_argument("--dir", default="")
     memory_parser.set_defaults(func=_cmd_memory)
 
+    reindex_parser = sub.add_parser(
+        "reindex-memory", help="embed what the vector index lacks and discard what it should not hold"
+    )
+    reindex_parser.add_argument("--force", action="store_true", help="embed every node again")
+    reindex_parser.add_argument("--dry-run", action="store_true", help="count nodes in Neo4j without indexing")
+    reindex_parser.set_defaults(func=_cmd_reindex_memory)
+
+    recall_parser = sub.add_parser("recall", help="what semantic memory finds for a task")
+    recall_parser.add_argument("query", help="the task, as the lead would receive it")
+    recall_parser.add_argument("--entries", type=int, default=RECALL_ENTRIES, help="entry cap (default %(default)s)")
+    recall_parser.add_argument(
+        "--relations", type=int, default=RECALL_RELATIONS, help="relation cap (default %(default)s)"
+    )
+    recall_parser.set_defaults(func=_cmd_recall)
+
     assistant_parser = sub.add_parser("assistant", help="talk to a running orchestrator")
     assistant_parser.add_argument("--run", default="", help="run id to attach to")
     assistant_parser.add_argument("--socket", default="", help="explicit console socket path")
@@ -1705,6 +1840,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
+    except Neo4jError as exc:
+        print(f"Neo4j: {exc}", file=sys.stderr)
+        return 1
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2

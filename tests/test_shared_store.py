@@ -23,6 +23,7 @@ from orchestra.shared_store import (
     identities_document,
     key,
     lead_grant,
+    memory_grant,
     policy_document,
     shared_prefix,
     unit_grant,
@@ -197,6 +198,50 @@ class StackCredentialTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("ORCH_S3_CONSOLE_SECRET_KEY", err)
             self.assertNotIn("orchestra-secret", err)
+
+    def test_the_memory_credential_reaches_the_vector_api_and_nothing_else(self):
+        grant = memory_grant()
+        self.assertFalse(grant.admin)
+        self.assertEqual(grant.actions(BUCKET), ["s3vectors:*"])
+
+    def test_a_memory_pair_adds_a_third_identity_without_touching_the_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "s3-identities.json"
+            env = dict(
+                self.ENV,
+                ORCH_S3_MEMORY_ACCESS_KEY="memory-key",
+                ORCH_S3_MEMORY_SECRET_KEY="memory-secret",  # noqa: S106 - a fixture
+            )
+            with mock.patch.dict(os.environ, env, clear=False):
+                code, printed, _ = self._run(["store-identities", "--out", str(target)])
+            self.assertEqual(code, 0, printed)
+            identities = {item["name"]: item for item in json.loads(target.read_text(encoding="utf-8"))["identities"]}
+            self.assertEqual(list(identities), ["orchestra", "console", "memory"])
+            self.assertEqual(identities["memory"]["actions"], ["s3vectors:*"])
+            self.assertNotIn("memory-secret", printed)
+
+    def test_memory_stays_optional_but_half_a_pair_and_a_shared_key_are_refused(self):
+        cases = {
+            "half a pair": dict(self.ENV, ORCH_S3_MEMORY_ACCESS_KEY="memory-key"),
+            "the console's key": dict(
+                self.ENV,
+                ORCH_S3_MEMORY_ACCESS_KEY="console-key",
+                ORCH_S3_MEMORY_SECRET_KEY="memory-secret",  # noqa: S106 - a fixture
+            ),
+        }
+        for label, env in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "s3-identities.json"
+                with mock.patch.dict(os.environ, env, clear=False):
+                    code, _, err = self._run(["store-identities", "--out", str(target)])
+                self.assertEqual(code, 2, err)
+                self.assertFalse(target.exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "s3-identities.json"
+            with mock.patch.dict(os.environ, self.ENV, clear=False):
+                self.assertEqual(self._run(["store-identities", "--out", str(target)])[0], 0)
+            names = [item["name"] for item in json.loads(target.read_text(encoding="utf-8"))["identities"]]
+            self.assertEqual(names, ["orchestra", "console"])
 
 
 class PolicyDocumentTests(unittest.TestCase):

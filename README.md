@@ -338,6 +338,47 @@ nobody can check. A database that is configured but unreachable is a
 recorded warning (`memory_refused`), never a failed run: the work someone asked for does
 not stop because a store did not answer.
 
+### Recalling by meaning
+
+Names and recency find what a request spells out; they do not find a fact worded
+differently from the question, and a graph that grows past eight entries would show the
+newest, not the relevant. With an embedding model configured, memory is also searched
+**by meaning**:
+
+- **On graph writes.** A fact, an entity (name, kind, aliases) and a relation (as the
+  sentence `subject predicate object: statement`) are embedded and stored in SeaweedFS's
+  vector API (S3 Vectors), keyed by the node's own id. A correction, a merge or a re-point
+  drops the vector of what it superseded. The index holds the vector, the node's kind and
+  scope and a digest of the text it came from - never the text: Neo4j stays the source of
+  truth, and a vector whose node was superseded in the meantime is dropped when it is
+  resolved. Run summaries (`run:`) are not indexed. Indexing is synchronous, after
+  Neo4j commits. If it fails, the graph write stands, a warning is logged and subsequent
+  calls back off for 30 seconds. Run `reindex-memory` to repair missed writes.
+- **On recall.** The task is embedded and SeaweedFS returns up to 24 nearest IDs by
+  cosine distance. Neo4j resolves current nodes before the reranker judges the first
+  12. The lead follows one hop to related entries and relations. Semantic results,
+  explicit names and up to three recent facts share **eight entry and six relation
+  slots** in that order. Text is capped at 1,000 characters per line, plus the source.
+  Without a working index the original recent and named recall still runs.
+- **The reranker is a filter, not a score.** The tested LM Studio server exposes
+  `qwen3-reranker-8b` through `/v1/completions`, not a rerank endpoint with scores.
+  It answers `yes` or `no` per candidate. Confirmed matches come first, unjudged
+  candidates keep vector order and rejected IDs cannot return through another source.
+  To retain indirectly useful facts, the closest hit survives a refusal by default
+  (`ORCH_RERANK_KEEP=1`; use `0` for strict filtering).
+- **The index follows the model.** Its name carries a digest of the embedding model and
+  dimension, so switching either creates a new index instead of mixing two vector spaces.
+  `orchestra reindex-memory` then fills it from Neo4j; it embeds only what is missing or
+  changed (`--force` redoes everything, `--dry-run` only counts), skips any node that holds a
+  value the configured file vault knows, and removes superseded vectors.
+  `orchestra recall "<task>"` shows the semantic results and sources without running a task.
+
+Embedding and reranking use local compute but are not charged to the chat token budget.
+The retrieved text counts when the lead sends it to the chat model.
+
+Set `ORCH_EMBED_MODEL`, optionally `ORCH_RERANK_MODEL`, and the store's memory credential
+in the `llm` profile. See [setup and backfill](docs/operations.md#semantic-memory).
+
 Secrets live in a vault, not in the environment. OpenBao runs as a service of its own on
 an internal `secrets` network whose only other members are the orchestrator and the
 console; a secret is read by name, at the moment of use, through a small HTTP client with
@@ -577,7 +618,7 @@ optional key, sampling, timeout, and the host allowlist:
 | `ORCH_REASONING_LEAD` / `_WORKER` / `_VERIFIER` / `_SKILL` | `high` / `medium` / `high` / `low` | Per-role `reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or empty), sent only when the server supports it |
 
 What changes, said plainly: `orchestra-llm` is not `network_mode: none`. It joins
-one Docker network declared `internal: true` (no route off the host), on which
+the internal memory, vault and storage networks and an internal model network, on which
 `host.docker.internal` is a small relay container that forwards to the one host and
 port in `ORCH_BASE_URL` - that is how it reaches your model server, Docker Desktop
 included.
@@ -588,8 +629,7 @@ on your Docker version and firewall, not on a promise in this file - which is ex
 the model endpoint (expected reachable) and three external endpoints (expected
 refused), and exits non-zero if the answer contradicts the design. The CI job `llm profile` runs that check against a stub upstream behind the relay, so
 the path is proven on Linux Docker Engine too, not only by hand. The filesystem
-isolation is identical in both services; the default service keeps the stronger
-claim of no network at all.
+isolation is identical in both services; the default service has no model relay.
 
 Local models also answer in prose around their JSON. The plan, classification and
 verdict parsers extract the first JSON document tolerantly, and a malformed answer

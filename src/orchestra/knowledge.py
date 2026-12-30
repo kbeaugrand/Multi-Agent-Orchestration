@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from .semantic import Item, SemanticIndex
 from .vault import Vault
 
 KINDS = {"person", "service", "file", "decision", "concept"}
@@ -177,6 +179,43 @@ class Recall:
 #: prompt is how a context window dies.
 RECALL_ENTRIES = 8
 RECALL_RELATIONS = 6
+#: Entities a semantic recall expands from. Each one pulls its own relations and entries in,
+#: so this bounds how far one question can spread through the graph.
+RECALL_ANCHORS = 4
+
+
+@dataclass(frozen=True)
+class SemanticRecall:
+    """What a semantic recall found, and how it got there, for the run's record."""
+
+    lines: list[Recall]
+    #: Neighbours the index returned, how many the reranker looked at, how many it refused.
+    candidates: int = 0
+    judged: int = 0
+    rejected_ids: frozenset[str] = frozenset()
+    #: Lines that arrived by walking the graph from a hit, not by being near the question.
+    expanded: int = 0
+
+    @property
+    def dropped(self) -> int:
+        return len(self.rejected_ids)
+
+
+def mentions_name(text: str, name: str) -> bool:
+    """Whether a name appears in the text as a word, not as part of a longer one."""
+    cleaned = name.strip()
+    return bool(cleaned and re.search(rf"(?<!\w){re.escape(cleaned)}(?!\w)", text, re.IGNORECASE))
+
+
+def entity_text(name: str, kind: str, aliases: list[str] | tuple[str, ...] = ()) -> str:
+    """The sentence that stands for an entity in the vector index."""
+    text = f"{name} ({kind})"
+    return f"{text}, also known as {', '.join(aliases)}" if aliases else text
+
+
+def relation_line(subject: str, predicate: str, object_: str, statement: str) -> str:
+    """One relation as a sentence: what a recall injects and what the reranker reads."""
+    return f"{subject} {predicate} {object_}: {statement}"
 
 
 def check_entity(name: str, kind: str, source: str, vault: Vault | None) -> None:
@@ -207,10 +246,24 @@ def _check_source_and_secrets(text: str, source: str, vault: Vault | None) -> No
 class KnowledgeGraph:
     """Entities, themes and relations, over the same Neo4j client memory uses."""
 
-    def __init__(self, client: Any, vault: Vault | None = None) -> None:
+    def __init__(self, client: Any, vault: Vault | None = None, semantic: SemanticIndex | None = None) -> None:
         self.client = client
         self.vault = vault
+        #: The vector index, when one is configured. Every write below keeps it in step.
+        self.semantic = semantic
         self._ready = False
+
+    def _index(self, items: list[Item], drop: list[str] | None = None) -> None:
+        """Keep the vector index in step with a write that already reached Neo4j.
+
+        The index is derived data: it cannot fail the write, and `reindex-memory` repairs
+        whatever it missed.
+        """
+        if self.semantic is None:
+            return
+        self.semantic.upsert(items)
+        if drop:
+            self.semantic.drop(drop)
 
     # -- writing ------------------------------------------------------------
     def _ensure(self) -> None:
@@ -236,6 +289,7 @@ class KnowledgeGraph:
             " e.source = $source, e.ts = $ts, e.sha256 = $sha256, e.aliases = $aliases",
             entity.as_dict(),
         )
+        self._index([Item(entity.id, "entity", entity_text(entity.name, entity.kind), entity.scope)])
         return entity
 
     def merge_entities(self, name: str, kind: str, scope: str, duplicates: list[Entity], source: str) -> Entity:
@@ -266,6 +320,10 @@ class KnowledgeGraph:
                 " MERGE (new)-[:SUPERSEDES]->(old)",
                 {"id": survivor.id, "prev": duplicate.id},
             )
+        self._index(
+            [Item(survivor.id, "entity", entity_text(survivor.name, survivor.kind, survivor.aliases), survivor.scope)],
+            drop=[duplicate.id for duplicate in duplicates],
+        )
         return survivor
 
     def resolve(self, entity_id: str) -> str:
@@ -333,6 +391,11 @@ class KnowledgeGraph:
                 " MERGE (new)-[:SUPERSEDES]->(old)",
                 {"id": relation.id, "prev": supersedes},
             )
+        self._index(
+            [Item(relation.id, "relation",
+                  relation_line(subject.name, predicate.replace("_", " "), object_.name, relation.statement))],
+            drop=[supersedes] if supersedes else None,
+        )
         return relation
 
     def link(self, memory_id: str, entity: Entity, source: str = "") -> bool:
@@ -558,8 +621,8 @@ class KnowledgeGraph:
         return [
             Recall(
                 "relation",
-                f"{names.get(relation.subject, relation.subject)} {relation.predicate} "
-                f"{names.get(relation.object, relation.object)}: {relation.statement}",
+                relation_line(names.get(relation.subject, relation.subject), relation.predicate,
+                              names.get(relation.object, relation.object), relation.statement),
                 relation.source,
                 relation.id,
             )
@@ -614,6 +677,245 @@ class KnowledgeGraph:
         entries = [item for item in unique if item.kind == "entry"][:entries_limit]
         relations = [item for item in unique if item.kind == "relation"][:relations_limit]
         return entries + relations
+
+    # -- semantic recall ----------------------------------------------------
+    _RELATIONS = (
+        "MATCH (s:Entity)-[:SUBJECT]->(r:Relation)-[:OBJECT]->(o:Entity)"
+        " WHERE {where} AND NOT (r)<-[:SUPERSEDES]-(:Relation)"
+        " RETURN r.id AS id, r.predicate AS predicate, r.statement AS statement, r.source AS source,"
+        " s.id AS subject_id, s.name AS subject, o.id AS object_id, o.name AS object"
+    )
+
+    @staticmethod
+    def _relation_recall(row: dict[str, Any]) -> Recall:
+        return Recall(
+            "relation",
+            relation_line(str(row.get("subject", "")), str(row.get("predicate", "")),
+                          str(row.get("object", "")), str(row.get("statement", ""))),
+            str(row.get("source", "")),
+            str(row.get("id", "")),
+        )
+
+    def _entries_by_id(self, ids: list[str]) -> dict[str, Recall]:
+        """The current entries among these ids; a superseded one is dropped, not offered."""
+        if not ids:
+            return {}
+        rows = self.client.run(
+            "MATCH (m:Memory) WHERE m.id IN $ids AND NOT (m)<-[:SUPERSEDES]-(:Memory)"
+            " RETURN m.id AS id, m.text AS text, m.source AS source",
+            {"ids": ids},
+        )
+        return {
+            str(row.get("id", "")): Recall("entry", str(row.get("text", "")), str(row.get("source", "")),
+                                           str(row.get("id", "")))
+            for row in rows
+            if not str(row.get("source", "")).startswith("run:")
+        }
+
+    def _relations_by_id(self, ids: list[str]) -> dict[str, tuple[Recall, str, str]]:
+        """The current relations among these ids, each with the ids of its two ends."""
+        if not ids:
+            return {}
+        rows = self.client.run(self._RELATIONS.format(where="r.id IN $ids"), {"ids": ids})
+        return {
+            str(row.get("id", "")): (self._relation_recall(row), str(row.get("subject_id", "")),
+                                     str(row.get("object_id", "")))
+            for row in rows
+        }
+
+    def _entities_by_id(self, ids: list[str]) -> dict[str, str]:
+        """The entities among these ids that no merge has absorbed, each as its indexed sentence."""
+        if not ids:
+            return {}
+        rows = self.client.run(
+            "MATCH (e:Entity) WHERE e.id IN $ids AND NOT (e)<-[:SUPERSEDES]-(:Entity)"
+            " RETURN e.id AS id, e.name AS name, e.kind AS kind, coalesce(e.aliases, []) AS aliases",
+            {"ids": ids},
+        )
+        return {
+            str(row.get("id", "")): entity_text(
+                str(row.get("name", "")), str(row.get("kind", "")), [str(a) for a in row.get("aliases") or []]
+            )
+            for row in rows
+        }
+
+    def _mentions_of(self, memory_ids: list[str]) -> dict[str, list[str]]:
+        """The entities each of these entries is about."""
+        if not memory_ids:
+            return {}
+        rows = self.client.run(
+            "MATCH (m:Memory)-[:MENTIONS]->(e:Entity) WHERE m.id IN $ids"
+            " RETURN m.id AS memory, e.id AS entity ORDER BY e.name",
+            {"ids": memory_ids},
+        )
+        found: dict[str, list[str]] = {}
+        for row in rows:
+            found.setdefault(str(row.get("memory", "")), []).append(str(row.get("entity", "")))
+        return found
+
+    def _family(self, entity_ids: list[str]) -> list[str]:
+        """A mention may still point to a predecessor rather than the surviving entity."""
+        rows = self.client.run(
+            "MATCH (e:Entity)-[:SUPERSEDES*0..]->(anchor:Entity)"
+            " WHERE anchor.id IN $ids AND NOT (e)<-[:SUPERSEDES]-(:Entity)"
+            " WITH DISTINCT e MATCH (e)-[:SUPERSEDES*0..]->(old:Entity) RETURN DISTINCT old.id AS id",
+            {"ids": entity_ids},
+        )
+        return sorted({str(row.get("id", "")) for row in rows} | set(entity_ids))
+
+    def _neighbours(self, anchors: list[str], entries_limit: int, relations_limit: int,
+                    exclude: set[str]) -> list[Recall]:
+        """Fill the remaining slots from adjacent facts, excluding direct hits and refusals."""
+        if not anchors or (entries_limit <= 0 and relations_limit <= 0):
+            return []
+        params = {"ids": self._family(anchors), "skip": sorted(exclude)}
+        lines: list[Recall] = []
+        if entries_limit > 0:
+            rows = self.client.run(
+                "MATCH (m:Memory)-[:MENTIONS]->(e:Entity) WHERE e.id IN $ids"
+                " AND NOT (m)<-[:SUPERSEDES]-(:Memory) AND NOT m.source STARTS WITH 'run:'"
+                " AND NOT m.id IN $skip"
+                " RETURN DISTINCT m.id AS id, m.text AS text, m.source AS source, m.ts AS ts"
+                " ORDER BY ts DESC, id LIMIT $limit",
+                {**params, "limit": entries_limit},
+            )
+            lines += [Recall("entry", row["text"], row["source"], row["id"]) for row in rows]
+        if relations_limit > 0:
+            rows = self.client.run(
+                "MATCH (anchor:Entity)-[:SUBJECT|OBJECT]-(r:Relation) WHERE anchor.id IN $ids"
+                " WITH DISTINCT r "
+                + self._RELATIONS.format(where="NOT r.id IN $skip")
+                + " ORDER BY r.ts DESC, r.id LIMIT $limit",
+                {**params, "limit": relations_limit},
+            )
+            lines += [self._relation_recall(row) for row in rows]
+        return lines
+
+    def recall_named(self, query: str, semantic: SemanticRecall) -> list[Recall]:
+        """Supplement semantic hits without fetching every entity, filing and relation."""
+        entries = RECALL_ENTRIES - sum(line.kind == "entry" for line in semantic.lines)
+        relations = RECALL_RELATIONS - sum(line.kind == "relation" for line in semantic.lines)
+        if entries <= 0 and relations <= 0:
+            return []
+        rows = self.client.run(
+            "CALL { MATCH (e:Entity) WHERE $task CONTAINS toLower(e.name)"
+            " RETURN e.id AS id, e.name AS name"
+            " UNION MATCH (t:Theme) WHERE $task CONTAINS toLower(t.name)"
+            " MATCH (e:Entity)-[:FILED]->(f:Filing)-[:INTO]->(t)"
+            " WHERE NOT (f)<-[:SUPERSEDES]-(:Filing) RETURN e.id AS id, t.name AS name }"
+            " RETURN id, name ORDER BY size(name) DESC, id LIMIT $limit",
+            {"task": query.lower(), "limit": RECALL_ENTRIES + RECALL_RELATIONS},
+        )
+        exclude = {line.id for line in semantic.lines} | semantic.rejected_ids
+        anchors = [row["id"] for row in rows if row["id"] not in exclude and mentions_name(query, row["name"])]
+        return self._neighbours(anchors, entries, relations, exclude)
+
+    def recall_semantic(self, query: str, *, entries_limit: int = RECALL_ENTRIES,
+                        relations_limit: int = RECALL_RELATIONS) -> SemanticRecall | None:
+        """What the graph holds that is near the query in meaning, bounded, every line sourced.
+
+        The index names the nearest nodes by id and Neo4j says what they are now: a node
+        that was superseded since it was indexed is dropped here, so a stale vector costs a
+        lookup and never a wrong line. The reranker then refuses what only looked close, and
+        what survives is walked one hop through the graph: the relations and entries of the
+        entities the hits are about. None means the index could not answer.
+        """
+        index = self.semantic
+        if index is None:
+            return None
+        hits = index.search(query)
+        if hits is None:
+            return None
+        if not hits:
+            return SemanticRecall([])
+        wanted = {kind: [hit.id for hit in hits if hit.kind == kind] for kind in ("memory", "relation", "entity")}
+        entries = self._entries_by_id(wanted["memory"])
+        relations = self._relations_by_id(wanted["relation"])
+        entities = self._entities_by_id(wanted["entity"])
+
+        # Candidates in the order the vectors gave, minus what the graph no longer holds.
+        pool: list[tuple[str, str, str]] = []
+        for hit in hits:
+            if hit.kind == "memory" and hit.id in entries:
+                pool.append((hit.kind, hit.id, entries[hit.id].text))
+            elif hit.kind == "relation" and hit.id in relations:
+                pool.append((hit.kind, hit.id, relations[hit.id][0].text))
+            elif hit.kind == "entity" and hit.id in entities:
+                pool.append((hit.kind, hit.id, entities[hit.id]))
+        if index.reranks:
+            pool = pool[:index.config.rerank_candidates]
+        verdicts = index.judge(query, [text for _, _, text in pool])
+        # What the reranker confirmed comes first; what it could not judge keeps the vector order.
+        # A refusal removes a node unless the vectors put it among the nearest few: the reranker
+        # answers yes or no, it is strict, and it turns down notes that matter indirectly (a
+        # preference, the command that checks the work) which the embedding ranks first.
+        protected = index.config.rerank_keep
+        refused = frozenset(item[1] for item, verdict in zip(pool[protected:], verdicts[protected:], strict=True)
+                            if verdict is False)
+        kept = sorted(
+            ((item, verdict) for item, verdict in zip(pool, verdicts, strict=True) if item[1] not in refused),
+            key=lambda pair: pair[1] is not True,
+        )
+
+        mentioned = self._mentions_of([item[1] for item, _ in kept if item[0] == "memory"])
+        anchors: list[str] = []
+        for (kind, id_, _), _ in kept:
+            if kind == "entity":
+                ends = [id_]
+            elif kind == "relation":
+                ends = list(relations[id_][1:])
+            else:
+                ends = mentioned.get(id_, [])
+            anchors += [end for end in ends if end and end not in anchors and end not in refused]
+        anchors = anchors[:RECALL_ANCHORS]
+
+        found_entries = [entries[id_] for (kind, id_, _), _ in kept if kind == "memory"][:entries_limit]
+        found_relations = [relations[id_][0] for (kind, id_, _), _ in kept if kind == "relation"][:relations_limit]
+        direct = {line.id for line in found_entries + found_relations}
+        neighbours = self._neighbours(anchors, entries_limit - len(found_entries),
+                                       relations_limit - len(found_relations), direct | refused)
+        return SemanticRecall(
+            lines=found_entries + found_relations + neighbours,
+            candidates=len(hits),
+            judged=sum(1 for verdict in verdicts if verdict is not None),
+            rejected_ids=refused,
+            expanded=len(neighbours),
+        )
+
+    # -- indexing -----------------------------------------------------------
+    def index_items(self) -> tuple[list[Item], list[str]]:
+        """What the vector index should hold for entities and relations, and the ids it must not.
+
+        Current nodes are indexed; a superseded one is stale, and listing it lets a reindex
+        discard a vector that an earlier, interrupted write left behind.
+        """
+        items: list[Item] = []
+        rows = self.client.run(
+            "MATCH (e:Entity) WHERE NOT (e)<-[:SUPERSEDES]-(:Entity)"
+            " RETURN e.id AS id, e.name AS name, e.kind AS kind, e.scope AS scope, coalesce(e.aliases, []) AS aliases"
+        )
+        for row in rows:
+            items.append(Item(
+                str(row.get("id", "")), "entity",
+                entity_text(str(row.get("name", "")), str(row.get("kind", "")),
+                            [str(alias) for alias in row.get("aliases") or []]),
+                str(row.get("scope", "") or ""),
+            ))
+        for row in self.client.run(self._RELATIONS.format(where="true")):
+            items.append(Item(
+                str(row.get("id", "")), "relation",
+                relation_line(str(row.get("subject", "")), str(row.get("predicate", "")).replace("_", " "),
+                              str(row.get("object", "")), str(row.get("statement", ""))),
+            ))
+        stale = [
+            str(row.get("id", ""))
+            for query in (
+                "MATCH (e:Entity) WHERE (e)<-[:SUPERSEDES]-(:Entity) RETURN e.id AS id",
+                "MATCH (r:Relation) WHERE (r)<-[:SUPERSEDES]-(:Relation) RETURN r.id AS id",
+            )
+            for row in self.client.run(query)
+        ]
+        return items, stale
 
     # -- reorganisation -----------------------------------------------------
     def current_filing(self, entity: Entity, theme: Theme | None = None) -> Filing | None:

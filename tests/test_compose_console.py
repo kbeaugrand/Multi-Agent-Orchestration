@@ -125,6 +125,25 @@ class MemoryWiringTest(unittest.TestCase):
         self.assertIn("networks: [memory, secrets, storage]", orchestra)
         self.assertIn("ORCH_NEO4J_URL: http://neo4j:7474", orchestra)
 
+    def test_semantic_memory_reaches_the_vector_api_with_its_own_credential(self) -> None:
+        for name in ("orchestra-llm", "memory-curator"):
+            service = block(self.text, name)
+            with self.subTest(service=name):
+                self.assertIn("storage", service)
+                self.assertIn("seaweedfs: {condition: service_started, required: false}", service)
+        llm = block(self.text, "orchestra-llm")
+        self.assertIn('ORCH_VECTOR_URL: "http://seaweedfs:8333"', llm)
+        self.assertIn("ORCH_VECTOR_ACCESS_KEY: ${ORCH_S3_MEMORY_ACCESS_KEY:-}", llm)
+        # The page credentials are never what the model container holds.
+        self.assertNotIn("ORCH_S3_ACCESS_KEY", llm)
+        self.assertNotIn("ORCH_S3_CONSOLE", llm)
+
+    def test_the_identities_job_and_the_store_can_use_a_volume_the_store_created(self) -> None:
+        for name in ("store-identities", "seaweedfs"):
+            with self.subTest(service=name):
+                self.assertIn("DAC_OVERRIDE", block(self.text, name))
+        self.assertIn("-s3.config=/etc/seaweedfs/s3-identities.json", block(self.text, "seaweedfs"))
+
     def test_the_vault_keeps_its_store_and_unseals_itself(self) -> None:
         # Persistent store in a volume, and an entrypoint that initialises and unseals it, so
         # a person fills .env and starts the stack. The unseal key lives in its own volume.
@@ -221,7 +240,8 @@ class VaultProfileTests(unittest.TestCase):
 
     def test_the_llm_profile_starts_the_vault_it_needs(self):
         text = Path("compose.yaml").read_text(encoding="utf-8")
-        self.assertIn("      - openbao", block(text, "orchestra-llm"))
+        # depends_on is a map so that the store can be optional next to the required vault.
+        self.assertIn("      openbao: {condition: service_started}", block(text, "orchestra-llm"))
 
 
 class QuickstartTests(unittest.TestCase):

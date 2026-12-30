@@ -107,6 +107,24 @@ class LeadRequestTest(SupervisorTestBase):
         self.assertNotIn("ORCH_S3_SECRET_KEY", secret)
         self.assertNotIn("ADMINSECRET", json.dumps({**plain, **secret}))
 
+    def test_semantic_memory_reaches_the_lead_and_its_vector_key_stays_secret(self) -> None:
+        # The lead recalls and writes memory, so a supervisor that kept these to itself would
+        # leave the lead recalling by name only, and nothing would say so.
+        os.environ["ORCH_SHARED_STORE"] = "1"
+        os.environ["ORCH_EMBED_MODEL"] = "text-embedding-qwen3-embedding-8b"
+        os.environ["ORCH_RERANK_MODEL"] = "qwen3-reranker-8b"
+        os.environ["ORCH_VECTOR_URL"] = "http://seaweedfs:8333"
+        os.environ["ORCH_VECTOR_ACCESS_KEY"] = "MEMORYKEY"
+        os.environ["ORCH_VECTOR_SECRET_KEY"] = "MEMORYSECRET"  # noqa: S105 - a fixture
+        plain, secret = Config.from_env().lead_env()
+        self.assertEqual(plain["ORCH_EMBED_MODEL"], "text-embedding-qwen3-embedding-8b")
+        self.assertEqual(plain["ORCH_RERANK_MODEL"], "qwen3-reranker-8b")
+        self.assertEqual(plain["ORCH_VECTOR_URL"], "http://seaweedfs:8333")
+        # The vector identity holds no page grant, so the store being on does not withhold it.
+        self.assertEqual(secret["ORCH_VECTOR_ACCESS_KEY"], "MEMORYKEY")
+        self.assertEqual(secret["ORCH_VECTOR_SECRET_KEY"], "MEMORYSECRET")
+        self.assertNotIn("MEMORYSECRET", json.dumps(plain))
+
     def test_the_lead_joins_the_networks_the_deployment_lists(self) -> None:
         os.environ["ORCH_LEAD_NETWORKS"] = "memory,secrets"
         request = supervisor.lead_request(Config.from_env())
