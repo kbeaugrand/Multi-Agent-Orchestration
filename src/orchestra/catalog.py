@@ -22,6 +22,7 @@ so it can be anchored that way.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -205,8 +206,11 @@ class Catalog:
         self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
-        # Only this process may touch the store: the agent uid must not.
-        os.chmod(self.path, 0o600)
+        # Only the process that owns the store may touch it. A reader that does not own the
+        # file cannot tighten its mode - the console opens the catalog the lead wrote, as a
+        # uid that does not own it - and that is not a reason to fail the read.
+        with contextlib.suppress(OSError):
+            os.chmod(self.path, 0o600)
 
     # -- lifecycle ----------------------------------------------------------
     def close(self) -> None:
