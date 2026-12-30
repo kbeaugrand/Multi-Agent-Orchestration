@@ -80,6 +80,42 @@ class McpTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def test_an_index_entry_keeps_its_image_and_network(self) -> None:
+        """A field dropped between the index and the record is invisible until the server runs.
+
+        The Playwright entry names an image that has node and the proxy's network. `search`
+        built the manifest without either, so the install recorded an empty image, the server
+        started in the default agent image, and it exited 127 with "node: not found" - a broken
+        server, apparently, rather than a lost field (#200).
+        """
+        index = self.index.parent / "browser-index.json"
+        index.write_text(
+            json.dumps(
+                [
+                    {
+                        "name": "playwright",
+                        "version": "0.1.0",
+                        "transport": "stdio",
+                        "command": "sh",
+                        "args": ["-c", "exec node cli.js"],
+                        "image": "orchestra-mcp-playwright:local",
+                        "network": "web",
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        found = search(index, "playwright")
+        self.assertEqual(found[0].image, "orchestra-mcp-playwright:local")
+        self.assertEqual(found[0].network, "web")
+        record = json.loads(
+            install(found[0], install_dir=self.install_dir, approved=True, approver="user").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(record["image"], "orchestra-mcp-playwright:local")
+        self.assertEqual(record["network"], "web")
+
     def test_search_is_local_and_matches_the_description(self) -> None:
         self.assertEqual([m.name for m in search(self.index, "read files")], ["filesystem-readonly"])
         self.assertEqual(search(self.index, "nothing-matches-this"), [])

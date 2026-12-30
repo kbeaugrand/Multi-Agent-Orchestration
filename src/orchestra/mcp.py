@@ -117,6 +117,27 @@ def load_manifest(path: Path) -> Manifest:
     return manifest
 
 
+def _from_entry(entry: Mapping[str, Any]) -> Manifest:
+    """An index entry as a manifest, with every field the entry carries.
+
+    `image` and `network` used to be dropped here, and the omission was invisible until a
+    server ran: the Playwright server was installed with no image, started in the default
+    agent image, and exited 127 with "node: not found" - which reads like a broken server
+    rather than a lost field (#200).
+    """
+    return Manifest(
+        name=str(entry["name"]),
+        version=str(entry.get("version", "0")),
+        description=str(entry.get("description", "")),
+        transport=str(entry.get("transport", "stdio")),
+        command=str(entry["command"]),
+        args=[str(a) for a in entry.get("args", [])],
+        secrets=[str(s) for s in entry.get("secrets", [])],
+        image=str(entry.get("image", "")),
+        network=str(entry.get("network", "none")),
+    )
+
+
 def search(index_path: Path, query: str) -> list[Manifest]:
     """Search the local index. No network: the index is a file in this repository."""
     if not index_path.is_file():
@@ -130,17 +151,7 @@ def search(index_path: Path, query: str) -> list[Manifest]:
     for entry in entries:
         if needle in json.dumps(entry).lower():
             try:
-                found.append(
-                    Manifest(
-                        name=str(entry["name"]),
-                        version=str(entry.get("version", "0")),
-                        description=str(entry.get("description", "")),
-                        transport=str(entry.get("transport", "stdio")),
-                        command=str(entry["command"]),
-                        args=[str(a) for a in entry.get("args", [])],
-                        secrets=[str(s) for s in entry.get("secrets", [])],
-                    )
-                )
+                found.append(_from_entry(entry))
             except (KeyError, TypeError):
                 continue
     return found
@@ -169,15 +180,7 @@ def search_for_task(index_path: Path, task: str) -> list[Manifest]:
         if score == 0:
             continue
         try:
-            manifest = Manifest(
-                name=str(entry["name"]),
-                version=str(entry.get("version", "0")),
-                description=str(entry.get("description", "")),
-                transport=str(entry.get("transport", "stdio")),
-                command=str(entry["command"]),
-                args=[str(a) for a in entry.get("args", [])],
-                secrets=[str(s) for s in entry.get("secrets", [])],
-            )
+            manifest = _from_entry(entry)
         except (KeyError, TypeError):
             continue
         scored.append((score, -position, manifest))
