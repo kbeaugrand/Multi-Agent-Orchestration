@@ -245,6 +245,24 @@ def prepare(
     return prepared
 
 
+def require_sources(prepared: tuple[Mount, ...], workspace: Path) -> None:
+    """Refuse a container whose mounts are not there, naming the one that is missing.
+
+    Only the caller that owns the workspace creates a role's directories: the trigger does
+    not write into the lead's run, and a bind source the daemon creates instead is a
+    root-owned empty directory the container cannot use.
+    """
+    for mount in prepared:
+        if mount.queue or mount.inputs:
+            continue
+        path = workspace / mount.source
+        if not path.exists():
+            raise RoleError(
+                f"the {mount.target} mount is not there: {path} does not exist, and the "
+                "container that owns this directory is the one that creates it"
+            )
+
+
 def hand_over(path: Path, uid: int, gid: int) -> None:
     """Give a path, and everything under it, to the uid that will write it."""
     if not hasattr(os, "chown"):  # Windows has no Unix ownership to hand over

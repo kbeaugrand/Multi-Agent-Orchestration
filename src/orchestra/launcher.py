@@ -268,19 +268,32 @@ def execute(
 
     role = roles.get(request.role)
     try:
-        prepared = roles.prepare(
-            request.role,
-            workspace=workspace,
-            run_id=request.run_id,
-            unit_id=request.unit_id,
-            unit_path=request.unit_path,
-        )
+        if role.name == "unit":
+            # A unit's directory is created here: the request names it and nothing else
+            # owns it. Every other role is prepared by the process that owns the workspace
+            # (the supervisor), and the trigger only checks that it is there - it must not
+            # write into another container's run directory.
+            prepared = roles.prepare(
+                request.role,
+                workspace=workspace,
+                run_id=request.run_id,
+                unit_id=request.unit_id,
+                unit_path=request.unit_path,
+            )
+        else:
+            prepared = roles.mounts(
+                request.role,
+                run_id=request.run_id,
+                unit_id=request.unit_id,
+                unit_path=request.unit_path,
+            )
+            roles.require_sources(prepared, workspace)
         if any(mount.queue for mount in prepared):
             # Fail here, as a refusal with a reason, rather than inside the argv builder.
             roles.queue_volume()
         if any(mount.inputs for mount in prepared):
             roles.inputs_source(request.inputs)
-    except RoleError as exc:
+    except (RoleError, OSError) as exc:
         raise LaunchRefused(str(exc)) from None
     networks = [roles.network_name(name) for name in (request.network, *request.extra_networks)]
     name = roles.container_name(role.name, request.unit_id, _secrets.token_hex(4))

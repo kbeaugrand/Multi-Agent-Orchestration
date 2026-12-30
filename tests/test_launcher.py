@@ -238,6 +238,7 @@ class LauncherExecuteTest(unittest.TestCase):
         # into one would make the vault and the database reachable from each other, which is
         # the isolation the split exists for.
         runner = FakeRunner(returncode=0, stdout="done")
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
         with mock.patch.dict(
             os.environ,
             {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_NETWORK_PREFIX": "proj"},
@@ -257,6 +258,7 @@ class LauncherExecuteTest(unittest.TestCase):
 
     def test_the_lead_mounts_its_run_and_never_the_workspace_root(self) -> None:
         runner = FakeRunner(returncode=0)
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
         with mock.patch.dict(
             os.environ,
             {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_NETWORK_PREFIX": "proj"},
@@ -268,10 +270,23 @@ class LauncherExecuteTest(unittest.TestCase):
         self.assertNotIn(f"{self.workspace}:/workspace", joined)
         self.assertIn("--workdir /workspace", joined)
 
+    def test_a_lead_whose_run_directory_is_missing_is_refused_by_path(self) -> None:
+        # The trigger does not create the lead's directories: they belong to the supervisor,
+        # and a bind source the daemon creates instead is an empty root-owned directory.
+        runner = FakeRunner()
+        with mock.patch.dict(
+            os.environ,
+            {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_NETWORK_PREFIX": "proj"},
+        ), self.assertRaises(LaunchRefused) as caught:
+            execute(self.lead_request(), workspace=self.workspace, store=self.store, runner=runner)
+        self.assertIn("runs/run-lead-0001", str(caught.exception))
+        self.assertEqual(runner.calls, [])
+
     def test_the_inputs_are_mounted_from_the_host_path_the_deployment_names(self) -> None:
         # The daemon resolves a bind source on the host: /data inside the supervisor is
         # not the directory the lead container has to mount.
         runner = FakeRunner(returncode=0)
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
         with mock.patch.dict(
             os.environ,
             {
@@ -285,6 +300,7 @@ class LauncherExecuteTest(unittest.TestCase):
 
     def test_inputs_with_no_path_at_all_are_refused_rather_than_mounted_empty(self) -> None:
         runner = FakeRunner()
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
         with mock.patch.dict(
             os.environ,
             {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_HOST_INPUTS": ""},
@@ -310,6 +326,7 @@ class LauncherExecuteTest(unittest.TestCase):
 
     def test_the_container_is_named_after_its_role(self) -> None:
         runner = FakeRunner(returncode=0)
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
         with mock.patch.dict(
             os.environ,
             {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_NETWORK_PREFIX": "proj"},
@@ -321,6 +338,7 @@ class LauncherExecuteTest(unittest.TestCase):
 
     def test_a_queue_volume_the_deployment_never_named_is_refused_by_name(self) -> None:
         runner = FakeRunner()
+        roles.prepare("lead", workspace=self.workspace, run_id="run-lead-0001")
         with mock.patch.dict(os.environ, {"ORCH_QUEUE_VOLUME": ""}, clear=False), self.assertRaises(
             LaunchRefused
         ) as caught:

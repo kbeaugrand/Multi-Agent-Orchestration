@@ -151,6 +151,11 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
         answer = {"ok": False, "error": f"bad request: {exc}"}
     except LaunchRefused as exc:
         answer = {"ok": False, "refused": str(exc)}
+    except OSError as exc:
+        # A request that cannot be run must still be answered: a caller that gets no answer
+        # waits for its whole timeout and reports nothing a person can act on. This comes
+        # after LaunchRefused, which is an OSError too and must stay a refusal.
+        answer = {"ok": False, "error": str(exc)}
     except QueueError as exc:  # pragma: no cover - defensive
         answer = {"ok": False, "error": str(exc)}
     target = results / f"{request_id}.json"
