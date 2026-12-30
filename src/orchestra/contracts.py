@@ -15,8 +15,18 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .jsonio import JSONExtractionError, extract_json
+from .knowledge import KINDS, PREDICATES
+from .memory import SCOPES
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,48}$")
+
+#: What one lead decision may ask the runtime to keep. Memory holds facts later runs
+#: need, not a transcript, so the list and each sentence are short.
+REMEMBER_LIMIT = 8
+REMEMBER_TEXT_LIMIT = 500
+#: How many entities one entry may name, and how many relations it may state: an entry
+#: is one sentence, and a sentence is about a few things, not a catalogue.
+LINKS_LIMIT = 4
 
 #: Tools a worker may be granted. A contract can only name tools from this list,
 #: and the worker refuses to call anything else at runtime.
@@ -323,10 +333,119 @@ def parse_plan_or_reply(
         raise ContractError(f"plan is not valid JSON: {exc}") from exc
     if isinstance(data, dict) and "reply" in data:
         reply = data["reply"]
-        if len(data) != 1 or not isinstance(reply, str) or not reply.strip():
-            raise ContractError("a direct reply must contain only a nonempty 'reply' string")
+        if set(data) - {"reply", "remember"} or not isinstance(reply, str) or not reply.strip():
+            raise ContractError(
+                "a direct reply must contain only a nonempty 'reply' string and, optionally, 'remember'"
+            )
         return reply.strip()
     units = data.get("units") if isinstance(data, dict) else data
     if not isinstance(units, list):
         raise ContractError("plan must be a JSON object with a 'units' array")
     return [TaskContract.from_dict(unit, installed_mcp=installed_mcp, run_id=run_id) for unit in units]
+
+
+def parse_remember(raw: str) -> list[dict[str, Any]]:
+    """What the lead asks the runtime to keep, next to its reply or its plan.
+
+    ``"remember": [{"scope": "person", "text": "...", "about": [...], "relations": [...]}]``,
+    ``about`` and ``relations`` optional (see parse_links). A malformed value is an error,
+    not an empty list: a reply that says "noted" while its entry is dropped is exactly
+    the failure this exists to prevent. The memory store checks each entry again
+    (source, secrets) when it is written, and the graph checks each link.
+    """
+    try:
+        data = extract_json(raw)
+    except JSONExtractionError:
+        return []
+    if not isinstance(data, dict) or "remember" not in data:
+        return []
+    items = data["remember"]
+    if not isinstance(items, list):
+        raise ContractError("'remember' must be a list of {\"scope\": ..., \"text\": ...} objects")
+    if len(items) > REMEMBER_LIMIT:
+        raise ContractError(f"'remember' may hold at most {REMEMBER_LIMIT} entries")
+    entries: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            raise ContractError("each 'remember' entry must be an object with 'scope' and 'text'")
+        scope = item.get("scope")
+        text = item.get("text")
+        if not isinstance(scope, str) or scope not in SCOPES:
+            raise ContractError(f"'remember' scope must be one of {', '.join(sorted(SCOPES))}, not {scope!r}")
+        if not isinstance(text, str) or not text.strip():
+            raise ContractError("each 'remember' entry needs a nonempty 'text' sentence")
+        if len(text.strip()) > REMEMBER_TEXT_LIMIT:
+            raise ContractError(f"a 'remember' text may be at most {REMEMBER_TEXT_LIMIT} characters")
+        entry: dict[str, Any] = {"scope": scope, "text": text.strip(), **parse_links(item)}
+        if entry not in entries:
+            entries.append(entry)
+    return entries
+
+
+def parse_links(item: Mapping[str, Any]) -> dict[str, list[dict[str, str]]]:
+    """What one memory entry is about, and the relations its sentence states.
+
+    ``"about": [{"name": "Kevin Beaugrand", "kind": "person"}]`` names the entities the
+    entry mentions; a bare name, or a name without a kind, is a ``concept``.
+    ``"relations": [{"subject": "...", "predicate": "uses", "object": "..."}]`` joins two
+    of them, and the entry's text is what the relation says. Both ends of a relation are
+    mentioned too, so the entry reaches every entity its sentence names.
+
+    Only the keys that hold something are returned, so an entry without links stays
+    ``{"scope", "text"}``. A malformed value is an error, as for the entry itself.
+    """
+    about: list[dict[str, str]] = []
+
+    def mention(name: str, kind: str) -> None:
+        if all(known["name"].casefold() != name.casefold() for known in about):
+            about.append({"name": name, "kind": kind})
+
+    named = item.get("about")
+    if named is None:
+        named = []
+    if not isinstance(named, list):
+        raise ContractError("'about' must be a list of {\"name\": ..., \"kind\": ...} objects")
+    if len(named) > LINKS_LIMIT:
+        raise ContractError(f"'about' may name at most {LINKS_LIMIT} entities")
+    for value in named:
+        entity = {"name": value} if isinstance(value, str) else value
+        if not isinstance(entity, Mapping):
+            raise ContractError("each 'about' entity must be an object with a 'name' and a 'kind'")
+        name = entity.get("name")
+        kind = entity.get("kind") or "concept"
+        if not isinstance(name, str) or not name.strip():
+            raise ContractError("each 'about' entity needs a nonempty 'name'")
+        if not isinstance(kind, str) or kind.strip().lower() not in KINDS:
+            raise ContractError(f"an entity 'kind' must be one of {', '.join(sorted(KINDS))}, not {kind!r}")
+        mention(name.strip(), kind.strip().lower())
+    stated = item.get("relations")
+    if stated is None:
+        stated = []
+    if not isinstance(stated, list):
+        raise ContractError(
+            "'relations' must be a list of {\"subject\": ..., \"predicate\": ..., \"object\": ...} objects"
+        )
+    if len(stated) > LINKS_LIMIT:
+        raise ContractError(f"'relations' may hold at most {LINKS_LIMIT} relations")
+    relations: list[dict[str, str]] = []
+    for value in stated:
+        if not isinstance(value, Mapping):
+            raise ContractError("each relation must be an object with 'subject', 'predicate' and 'object'")
+        subject, predicate, object_ = value.get("subject"), value.get("predicate"), value.get("object")
+        if not (isinstance(subject, str) and subject.strip() and isinstance(object_, str) and object_.strip()):
+            raise ContractError("each relation needs a nonempty 'subject' and 'object'")
+        if not isinstance(predicate, str) or predicate.strip().lower() not in PREDICATES:
+            raise ContractError(
+                f"a relation 'predicate' must be one of {', '.join(sorted(PREDICATES))}, not {predicate!r}"
+            )
+        relation = {"subject": subject.strip(), "predicate": predicate.strip().lower(), "object": object_.strip()}
+        if relation not in relations:
+            relations.append(relation)
+        mention(relation["subject"], "concept")
+        mention(relation["object"], "concept")
+    links: dict[str, list[dict[str, str]]] = {}
+    if about:
+        links["about"] = about
+    if relations:
+        links["relations"] = relations
+    return links

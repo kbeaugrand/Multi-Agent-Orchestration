@@ -420,16 +420,32 @@ does not make a compromised host safe.
 
 What the graph changes about authority, and what it does not:
 
-- an agent never writes the graph. A worker returns proposals; the lead decides, and
-  only an accepted proposal is written, with the proposing unit as its source. The
+- an agent never writes the graph. A worker returns proposals in its final answer; the
+  lead decides them only once the verifier has accepted the unit, and only an accepted
+  proposal is written, with the proposing unit as its source. The
   curator is no exception: a `curate` unit proposes merges, re-filings and re-pointed
   relations, and the lead decides each one, recorded as `knowledge_reorganised` with
   what changed, by whom and why;
+- the lead is the one writer. What its own reply or plan asks to keep (`remember`) is
+  written with `lead:<run-id>` as its source, through the same checks; an entry that is
+  refused is recorded and said in the answer by scope and reason, never echoed, and
+  never claimed as kept. What an entry is `about` is linked by the lead too, only once
+  the entry is kept: each `MENTIONS` edge carries the source that drew it, an entity's
+  name goes through the same source and vault checks even when an existing entity is
+  reused, and a link that fails is recorded without undoing the entry;
 - a node without a source is refused before the write, and a value the vault holds is
-  refused before the write, so a credential cannot be filed as knowledge;
+  refused before the write, so a credential cannot be filed as knowledge. A proposal is
+  recorded before it is checked and a refusal says why, so what the registry and the
+  event log keep of either goes through the vault first: a secret value is recorded as
+  `secret://NAME`, even when it is the very thing refused;
 - nothing is deleted and nothing is edited in place. A correction, a merge, a re-filing
   and a re-pointed relation are all new nodes that supersede the old ones, so a
   compromised process can add a wrong claim but cannot quietly remove the right one -
   the supersession chain keeps it readable and `verify` reports a hand-edited node;
 - recall is bounded, and every recalled line carries its source. What enters the lead's
-  prompt is a capped projection of the graph, not the graph.
+  prompt is a capped projection of the store, not the store: the eight newest entries
+  that are not run summaries, each at most 500 characters when an agent wrote it, and
+  with a graph the entries and relations about what the request mentions. The prompt
+  presents them as context, not instruction - a kept entry reaches every later plan, so
+  an accepted proposal is also how injected text would persist, which is why the lead,
+  not the worker, decides it.

@@ -4,6 +4,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import mock
 
 from orchestra.neo4j_store import client_from_env
@@ -47,6 +48,20 @@ class NoDatabaseTest(unittest.TestCase):
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
+
+
+class MentionDrawingTest(unittest.TestCase):
+    def test_two_entries_about_one_entity_meet_at_one_node(self):
+        entries = [SimpleNamespace(id=f"mem-{name}", scope="person", supersedes="") for name in ("a", "b")]
+        mentions = [
+            {"memory": entry.id, "entity": "ent-k", "entity_name": "Kevin BEAUGRAND", "kind": "person"}
+            for entry in entries
+        ]
+        with TemporaryDirectory() as folder:
+            svg = Console(Path(folder))._memory_graph_svg(entries, entries, mentions)  # noqa: SLF001
+        self.assertEqual(svg.count("<title>Kevin BEAUGRAND</title>"), 1)
+        self.assertIn("<title>mem-a mentions Kevin BEAUGRAND</title>", svg)
+        self.assertIn("<title>mem-b mentions Kevin BEAUGRAND</title>", svg)
 
 
 @unittest.skipUnless(CONFIGURED, "no Neo4j configured (ORCH_NEO4J_URL / ORCH_NEO4J_PASSWORD)")
@@ -121,6 +136,18 @@ class MemoryPageTest(unittest.TestCase):
     def test_an_empty_store_says_nothing_is_remembered(self):
         page = self.console.page_memory()
         self.assertIn("nothing remembered yet", page.body)
+
+    def test_an_entry_shows_the_entities_it_mentions(self):
+        from orchestra.knowledge import KnowledgeGraph
+
+        graph = KnowledgeGraph(self.memory.client)
+        person = graph.write_entity("Kevin BEAUGRAND", "person", "person", "lead:chat-1")
+        entry = self.memory.write("person", "Kevin BEAUGRAND uses the console.", "lead:chat-1")
+        graph.link(entry.id, person, "lead:chat-1")
+        body = self.console.page_memory().body
+        self.assertIn("<th>about</th>", body)
+        self.assertIn("<td>Kevin BEAUGRAND uses the console.</td><td>Kevin BEAUGRAND</td>", body)
+        self.assertIn(f"<title>{entry.id} mentions Kevin BEAUGRAND</title>", body)
 
 
 if __name__ == "__main__":

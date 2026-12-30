@@ -846,6 +846,7 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
         superseded = {entry.supersedes for entry in entries if entry.supersedes}
         current = [entry for entry in entries if entry.id not in superseded]
         entities, themes, relations, membership = [], [], [], []
+        mentions: list[dict[str, str]] = []
         try:
             from .knowledge import KnowledgeGraph
 
@@ -854,11 +855,16 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
             themes = knowledge.themes()
             relations = knowledge.relations()
             membership = knowledge.membership()
+            mentions = knowledge.mentions()
         except Exception:  # the page must still show the entries when the graph is empty
-            entities, themes, relations, membership = [], [], [], []
+            entities, themes, relations, membership, mentions = [], [], [], [], []
+        about: dict[str, list[str]] = {}
+        for mention in mentions:
+            about.setdefault(mention["memory"], []).append(mention["entity_name"])
         rows = "".join(
             f"<tr><td><span class=\"mono\">{esc(entry.id)}</span></td><td>{esc(entry.scope)}</td>"
-            f"<td>{esc(entry.text[:160])}</td><td><span class=\"mono\">{esc(entry.source)}</span></td>"
+            f"<td>{esc(entry.text[:160])}</td><td>{esc(', '.join(about.get(entry.id, [])) or '-')}</td>"
+            f"<td><span class=\"mono\">{esc(entry.source)}</span></td>"
             f"<td>{esc(entry.ts)}</td>"
             f"<td>{'superseded' if entry.id in superseded else 'current'}</td></tr>"
             for entry in sorted(entries, key=lambda item: item.ts, reverse=True)
@@ -873,7 +879,7 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
                 for step in trail
             )
             chains += f"<li>{steps}</li>"
-        graph = self._memory_graph_svg(current, entries)
+        graph = self._memory_graph_svg(current, entries, mentions)
         alarm = (
             '<p class="muted">verify: every entry still hashes to what it claims.</p>'
             if intact
@@ -893,11 +899,13 @@ Every entry carries its source; a correction supersedes the entry it replaces an
 old one stays readable.</p>
 {alarm}
 <p class="muted">{refusals} write(s) refused by the memory layer.</p>
-<table><thead><tr><th>id</th><th>scope</th><th>text</th><th>source</th><th>when</th><th>state</th></tr></thead>
-<tbody>{rows or '<tr><td colspan="6" class="muted">nothing remembered yet</td></tr>'}</tbody></table>
+<table><thead><tr><th>id</th><th>scope</th><th>text</th><th>about</th><th>source</th><th>when</th><th>state</th></tr></thead>
+<tbody>{rows or '<tr><td colspan="7" class="muted">nothing remembered yet</td></tr>'}</tbody></table>
 <h2>Correction chains</h2>
 <ul>{chains or '<li class="muted">no corrections yet</li>'}</ul>
 <h2>Graph</h2>
+<p class="muted">Entries, the corrections that replaced them, and the entities they are about
+(dashed): two entries about the same entity meet at it.</p>
 {graph}
 {knowledge_sections}"""
         return Page("Memory", body, "memory")
@@ -1001,8 +1009,12 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             f"{edges}{nodes}</svg>"
         )
 
-    def _memory_graph_svg(self, current: list[Any], entries: list[Any]) -> str:
-        """The current chains, drawn inline: no script, no external asset."""
+    def _memory_graph_svg(self, current: list[Any], entries: list[Any],
+                          mentions: list[dict[str, str]] | None = None) -> str:
+        """The current chains and the entities their entries mention, drawn inline: no script, no external asset.
+
+        An entity two entries mention is drawn once, so the two meet at it.
+        """
         if not entries:
             return '<p class="muted">nothing to draw</p>'
         by_id = {entry.id: entry for entry in entries}
@@ -1025,8 +1037,15 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         for x, _ in positions.values():
             per_column[x] = per_column.get(x, 0) + 1
         rows_needed = max(per_column.values(), default=1)
-        width = max(240, 60 + len(roots) * 220)
-        height = max(100, 50 + rows_needed * 70)
+        drawn = [mention for mention in mentions or [] if mention["memory"] in positions]
+        named: dict[str, tuple[str, str]] = {}
+        for mention in drawn:
+            named.setdefault(mention["entity"], (mention["entity_name"], mention["kind"]))
+        ordered = sorted(named, key=lambda entity_id: (named[entity_id][0].casefold(), entity_id))
+        entity_y = 40 + rows_needed * 70 + 60
+        spots = {entity_id: (60 + index * 220, entity_y) for index, entity_id in enumerate(ordered)}
+        width = max(240, 60 + max(len(roots), len(ordered)) * 220)
+        height = entity_y + 50 if ordered else max(100, 50 + rows_needed * 70)
         edges = ""
         for entry in entries:
             if not entry.supersedes or entry.id not in positions or entry.supersedes not in positions:
@@ -1036,6 +1055,14 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             edges += (
                 f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#3f4757" stroke-width="1.5"'
                 ' marker-end="url(#arrow)"/>'
+            )
+        for mention in drawn:
+            x1, y1 = positions[mention["memory"]]
+            x2, y2 = spots[mention["entity"]]
+            edges += (
+                f'<line x1="{x1 + 30}" y1="{y1 + 16}" x2="{x2 + 30}" y2="{y2 - 18}" stroke="#3fb950"'
+                ' stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#mention)">'
+                f"<title>{esc(mention['memory'])} mentions {esc(mention['entity_name'])}</title></line>"
             )
         nodes = "".join(
             f'<g><rect x="{x - 45}" y="{y - 16}" rx="6" width="150" height="32" fill="#1b1f27"'
@@ -1047,11 +1074,22 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             for x, y in [positions.get(entry.id, (0, 0))]
             if entry.id in positions
         )
+        nodes += "".join(
+            f"<g><title>{esc(name)}</title>"
+            f'<rect x="{x - 45}" y="{y - 16}" rx="16" width="150" height="32" fill="#14261d" stroke="#3fb950"/>'
+            f'<text x="{x - 34}" y="{y + 4}" fill="#e6e8ee" font-size="11">'
+            f"{esc(name) if len(name) <= 22 else esc(name[:21]) + '&hellip;'}</text>"
+            f'<text x="{x - 34}" y="{y + 30}" fill="#a7adba" font-size="10">{esc(kind)}</text></g>'
+            for entity_id, (x, y) in spots.items()
+            for name, kind in [named[entity_id]]
+        )
         return (
             f'<svg viewBox="0 0 {width} {height}" width="100%" height="{height}" role="img"'
             ' aria-label="memory chains">'
             '<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">'
-            '<path d="M0,0 L6,3 L0,6 z" fill="#3f4757"/></marker></defs>'
+            '<path d="M0,0 L6,3 L0,6 z" fill="#3f4757"/></marker>'
+            '<marker id="mention" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">'
+            '<path d="M0,0 L6,3 L0,6 z" fill="#3fb950"/></marker></defs>'
             f"{edges}{nodes}</svg>"
         )
 

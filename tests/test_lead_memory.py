@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from orchestra.agents.lead import Lead
 from orchestra.config import Config
-from orchestra.contracts import TaskContract
+from orchestra.contracts import ContractError, TaskContract, parse_plan_or_reply, parse_remember
+from orchestra.memory import LongTerm
 from orchestra.registry import Registry
 
 
@@ -78,6 +81,155 @@ class LeadMemoryTest(unittest.TestCase):
         self.lead._memory_record("accepted", [self._contract()])  # noqa: SLF001
         self.assertEqual(self._events("memory_written"), [])
         self.assertFalse((self.workspace / "memory").exists())
+
+    def test_the_lead_keeps_what_it_was_asked_to_remember(self) -> None:
+        self.lead.remember = [{"scope": "person", "text": "The person using the assistant is Kevin BEAUGRAND."}]
+        self.assertEqual(self.lead._remember(), [])  # noqa: SLF001
+        written = self._events("memory_written")[0]
+        self.assertEqual(written["source"], "lead:r1")
+        self.assertEqual(written["scope"], "person")
+        store = self.workspace / "memory" / "memory.jsonl"
+        self.assertIn("Kevin BEAUGRAND", store.read_text(encoding="utf-8"))
+
+    def test_an_entry_that_is_not_written_is_said_not_claimed(self) -> None:
+        object.__setattr__(self.lead.config, "memory", False)
+        self.lead.remember = [{"scope": "person", "text": "The person using the assistant is Kevin BEAUGRAND."}]
+        notices = self.lead._remember()  # noqa: SLF001
+        self.assertEqual(len(notices), 1)
+        self.assertIn("Memory not written (person)", notices[0])
+        self.assertNotIn("Kevin", notices[0])
+        self.assertEqual(self._events("memory_refused")[0]["scope"], "person")
+        self.assertFalse((self.workspace / "memory").exists())
+
+    def test_run_summaries_are_counted_but_not_recalled(self) -> None:
+        self.lead._memory_record("accepted", [self._contract()])  # noqa: SLF001
+        self.lead.remember = [{"scope": "person", "text": "The person using the assistant is Kevin BEAUGRAND."}]
+        self.lead._remember()  # noqa: SLF001
+        recalled = self.lead._memory_retrieve()  # noqa: SLF001
+        self.assertEqual([entry.source for entry in recalled], ["lead:r1"])
+        record = self._events("memory_retrieved")[0]
+        self.assertEqual(record["count"], 2)
+        self.assertEqual(record["recalled"], [recalled[0].id])
+        block = self.lead._recall_block(recalled)  # noqa: SLF001
+        self.assertIn("- [entry] The person using the assistant is Kevin BEAUGRAND. (source: lead:r1)", block)
+        self.assertNotIn("finished accepted", block)
+
+
+class RememberContractTest(unittest.TestCase):
+    def test_a_reply_may_carry_what_to_remember(self) -> None:
+        raw = json.dumps({"reply": "Noted.", "remember": [{"scope": "person", "text": " The person is Kevin. "}]})
+        self.assertEqual(parse_plan_or_reply(raw), "Noted.")
+        self.assertEqual(parse_remember(raw), [{"scope": "person", "text": "The person is Kevin."}])
+        self.assertEqual(parse_remember(json.dumps({"reply": "Hello."})), [])
+
+    def test_a_malformed_entry_is_an_error_not_a_silent_drop(self) -> None:
+        for remember in (
+            "The person is Kevin.",
+            ["The person is Kevin."],
+            [{"scope": "gossip", "text": "The person is Kevin."}],
+            [{"scope": ["person"], "text": "The person is Kevin."}],
+            [{"scope": "person", "text": "  "}],
+            [{"scope": "person", "text": "x" * 501}],
+            [{"scope": "person", "text": f"fact {index}"} for index in range(9)],
+        ):
+            with self.subTest(remember=remember), self.assertRaises(ContractError):
+                parse_remember(json.dumps({"reply": "Noted.", "remember": remember}))
+
+    def test_an_entry_may_say_what_it_is_about(self) -> None:
+        raw = json.dumps({"reply": "Noted.", "remember": [{
+            "scope": "person", "text": "Kevin prefers the console.",
+            "about": [{"name": " Kevin ", "kind": "Person"}, "the console", {"name": "kevin", "kind": "person"}],
+            "relations": [{"subject": "Kevin", "predicate": "USES", "object": "French"}],
+        }]})
+        self.assertEqual(parse_remember(raw), [{
+            "scope": "person", "text": "Kevin prefers the console.",
+            "about": [{"name": "Kevin", "kind": "person"}, {"name": "the console", "kind": "concept"},
+                      {"name": "French", "kind": "concept"}],
+            "relations": [{"subject": "Kevin", "predicate": "uses", "object": "French"}],
+        }])
+
+    def test_a_malformed_link_is_an_error_not_a_silent_drop(self) -> None:
+        for links in (
+            {"about": "Kevin"},
+            {"about": [{"kind": "person"}]},
+            {"about": [{"name": "Kevin", "kind": "human"}]},
+            {"about": [f"entity {index}" for index in range(5)]},
+            {"relations": [{"subject": "Kevin", "predicate": "likes", "object": "French"}]},
+            {"relations": [{"subject": "Kevin", "predicate": "uses"}]},
+        ):
+            with self.subTest(links=links), self.assertRaises(ContractError):
+                entry = {"scope": "person", "text": "Kevin.", **links}
+                parse_remember(json.dumps({"reply": "Noted.", "remember": [entry]}))
+
+
+class _Recorder:
+    """Answers each plan with the next scripted reply and keeps the prompts it saw."""
+
+    def __init__(self, *replies: str) -> None:
+        self.replies = list(replies)
+        self.prompts: list[str] = []
+
+    def complete(self, *, tag: str, system: str, user: str, model: str, metadata: object = None):  # noqa: ANN001, ARG002
+        self.prompts.append(user)
+        return SimpleNamespace(text=self.replies.pop(0), model=model, tokens_in=1, tokens_out=1)
+
+
+class RememberAcrossRunsTest(unittest.TestCase):
+    """The reported bug: "remember that I am Kevin" answered "noted" and kept nothing."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _chat(self, run_id: str, task: str, *replies: str, **env: str) -> tuple[dict, _Recorder]:
+        variables = {
+            "ORCH_PROVIDER": "mock",
+            "ORCH_WORKSPACE": self.root,
+            "ORCH_INPUTS": self.root,
+            "ORCH_RUN_ID": run_id,
+            **env,
+        }
+        with mock.patch.dict(os.environ, variables, clear=True):
+            lead = Lead(Config.from_env(), task)
+            provider = _Recorder(*replies)
+            try:
+                with mock.patch.object(lead, "provider", provider):
+                    result = lead.execute()
+            finally:
+                lead.registry.close()
+                lead.catalog.close()
+                if lead._run_lock is not None:  # noqa: SLF001 - Windows keeps a held file open
+                    lead._run_lock.release()  # noqa: SLF001
+        return result, provider
+
+    def test_a_fact_kept_in_one_chat_is_recalled_in_the_next(self) -> None:
+        kept = "The person using the assistant is Kevin BEAUGRAND."
+        result, _ = self._chat(
+            "chat-01",
+            "note dans ta mémoire que je suis Kevin BEAUGRAND",
+            json.dumps({"reply": "C'est noté.", "remember": [{"scope": "person", "text": kept}]}),
+        )
+        self.assertEqual(result["reply"], "C'est noté.")
+        entries = LongTerm(Path(self.root) / "memory").current()
+        self.assertEqual([(entry.text, entry.source) for entry in entries], [(kept, "lead:chat-01")])
+
+        _, provider = self._chat("chat-02", "qui suis-je ?", json.dumps({"reply": "Vous êtes Kevin BEAUGRAND."}))
+        self.assertIn(f"{kept} (source: lead:chat-01)", provider.prompts[0])
+
+    def test_with_memory_off_the_reply_says_nothing_was_kept(self) -> None:
+        result, provider = self._chat(
+            "chat-01",
+            "note dans ta mémoire que je suis Kevin BEAUGRAND",
+            json.dumps({"reply": "C'est noté.", "remember": [{"scope": "person", "text": "The person is Kevin."}]}),
+            ORCH_MEMORY="0",
+        )
+        self.assertIn("Long-term memory is off", provider.prompts[0])
+        self.assertTrue(result["reply"].startswith("C'est noté."))
+        self.assertIn("Memory not written (person): memory is off", result["reply"])
+        self.assertFalse((Path(self.root) / "memory").exists())
 
 
 if __name__ == "__main__":

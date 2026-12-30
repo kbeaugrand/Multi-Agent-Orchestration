@@ -122,6 +122,27 @@ class GenericWorkerTest(unittest.TestCase):
             worker_main(["--contract", "runs/run-1/contracts/answer.json", "--result", "runs/run-1/results/a.json"])
         self.assertEqual(earlier.read_text(encoding="utf-8"), "accepted earlier\n")
 
+    def test_proposals_in_the_final_answer_are_returned_for_the_lead(self) -> None:
+        memory = {"scope": "repository", "text": "notes.txt dates the release to 2027-03-01."}
+        entity = {"name": "the release", "kind": "concept"}
+        provider = _Scripted(
+            {
+                "final": {
+                    "content": "The release is on 2027-03-01.",
+                    "memory_proposals": [memory, memory, "not an object"],
+                    "proposals": {"entity_proposals": [entity]},
+                }
+            }
+        )
+        _, meta = self._run(_contract(), provider)
+        self.assertEqual(meta["proposals"], {"memory_proposals": [memory], "entity_proposals": [entity]})
+
+    def test_a_curator_may_put_its_proposals_in_a_json_deliverable(self) -> None:
+        merge = {"name": "the queue", "kind": "service", "duplicates": ["queue"], "why": "the same service"}
+        provider = _Scripted({"final": {"content": {"proposals": {"merge_proposals": [merge]}}}})
+        _, meta = self._run(_contract("runs/run-1/artifacts/curation.json", kind="curate"), provider)
+        self.assertEqual(meta["proposals"], {"merge_proposals": [merge]})
+
 
 class GenericVerifierCheckTest(unittest.TestCase):
     def test_only_what_holds_for_every_deliverable_is_checked(self) -> None:
