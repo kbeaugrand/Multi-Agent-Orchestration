@@ -134,3 +134,16 @@ class IndexTest(unittest.TestCase):
         script = " ".join(self.playwright["args"])
         self.assertIn("--browser chromium", script)
         self.assertNotIn("--browser chrome", script)
+
+
+class BrowserImageTest(unittest.TestCase):
+    """The browser the server expects has to be in the image (#200)."""
+
+    def test_the_image_installs_the_browser_the_server_asks_for(self) -> None:
+        # The base image ships chromium-1148; the server asks for the build of the playwright
+        # version it depends on, and answered "Browser chrome-for-testing is not installed"
+        # until the image installed it.
+        from pathlib import Path
+
+        dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("install-browser chromium", dockerfile)

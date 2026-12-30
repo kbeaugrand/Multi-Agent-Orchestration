@@ -138,7 +138,13 @@ CMD ["8080", "--directory", "/pages"]
 # internet, which is a chicken and an egg and a supply-chain surprise.
 FROM mcr.microsoft.com/playwright:v1.49.0-noble AS mcp-playwright
 
-RUN npm install -g @playwright/mcp@latest && npm cache clean --force
+RUN npm install -g @playwright/mcp@latest \
+ && node "$(npm root -g)/@playwright/mcp/cli.js" install-browser chromium \
+ && npm cache clean --force
+# The browser build the server expects is its own, not the one the base image ships: the
+# image carries chromium-1148 (Playwright 1.49) and the server asks for the build of the
+# playwright version it depends on. Without this line the first call answers
+# "Browser chrome-for-testing is not installed" (#200).
 
 # The image's own user. A browser does not need root; `--no-sandbox` is what it needs
 # instead, and the manifest's argv carries it. No ENTRYPOINT on purpose: the launcher passes
