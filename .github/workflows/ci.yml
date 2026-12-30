@@ -903,6 +903,9 @@ jobs:
         # same flags the launcher uses, so the next fix is not another guess.
         run: |
           set +e
+          # Build it here: this step must not depend on running after another one.
+          docker build -f docker/Dockerfile --target mcp-playwright -t orchestra-mcp-playwright:local . >/tmp/mcp-probe-build.log 2>&1 \
+            || tail -20 /tmp/mcp-probe-build.log | while IFS= read -r line; do echo "::error::build: ${line//\%/%25}"; done
           out=$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
             --pids-limit 128 --memory 512m --user 10001:10001 --workdir /unit \
             --tmpfs /tmp:rw,noexec,nosuid,size=64m \
