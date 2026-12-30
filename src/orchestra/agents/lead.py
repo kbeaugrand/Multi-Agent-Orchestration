@@ -2209,6 +2209,15 @@ class Lead:
             later = curation_state(self.config.run_dir)
             if later["status"] in {"done", "failed"}:
                 curation = {**curation, **later}
+        # The proposal runs in another container (#195): a run that ends before it does says
+        # so, and the console follows it to done or failed.
+        skill_job = self.skill_job
+        if skill_job and skill_job.get("status") == "queued":
+            from ..skill_job import state as skill_state
+
+            later = skill_state(self.config.run_dir)
+            if later["status"] in {"done", "failed"}:
+                skill_job = {**skill_job, **later}
         report = reply or render_report(
             run_id=self.config.run_id,
             task=self.task,
@@ -2219,6 +2228,7 @@ class Lead:
             metrics=metrics,
             skill=skill,
             curation=curation,
+            skill_job=skill_job,
         )
         self.sandbox.write_text(f"{self.run_dir}/report.md", report)
         self.sandbox.write_text(f"{self.run_dir}/metrics.json", json.dumps(metrics, indent=2) + "\n")
@@ -2260,7 +2270,7 @@ class Lead:
             # proposal that produced nothing is in the report and the log, not in a field a
             # caller reads to know whether there is a new skill (#168).
             "skill": skill if (skill or {}).get("gate") == "passed" else None,
-            "skill_job": self.skill_job,
+            "skill_job": skill_job,
             "report": f"{self.run_dir}/report.md",
             "catalog": chain.as_dict(),
         }

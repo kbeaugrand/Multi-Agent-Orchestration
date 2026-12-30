@@ -55,6 +55,19 @@ def _curation_line(curation: Mapping[str, Any]) -> str:
     return line
 
 
+def _skill_job_line(job: Mapping[str, Any]) -> str:
+    """The skill proposal, in one line: queued, not queued and why, or what it produced."""
+    status = str(job.get("status", "unknown"))
+    line = f"- **Skill proposal**: `{status}`"
+    if job.get("request"):
+        line += f" (container request `{job['request']}`)"
+    if job.get("skill"):
+        line += f" - `{job['skill']}`"
+    if job.get("reason"):
+        line += f" - {job['reason']}"
+    return line
+
+
 def render_report(
     *,
     run_id: str,
@@ -66,6 +79,7 @@ def render_report(
     metrics: Mapping[str, Any],
     skill: Mapping[str, Any] | None,
     curation: Mapping[str, Any] | None = None,
+    skill_job: Mapping[str, Any] | None = None,
 ) -> str:
     """Render the run report that a human actually reads."""
     lines = [
@@ -84,6 +98,7 @@ def render_report(
         f"up to {metrics.get('max_workers', 1)} units in parallel)",
         "",
         *([_curation_line(curation)] if curation else []),
+        *([_skill_job_line(skill_job)] if skill_job else []),
         "",
         "## Units",
         "",
