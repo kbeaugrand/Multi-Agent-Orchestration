@@ -823,7 +823,9 @@ class KnowledgeGraph:
         index = self.semantic
         if index is None:
             return None
-        hits = index.search(query)
+        # Skills live in the same index (#194); this recall is about memory and the graph,
+        # so it narrows rather than letting a procedure take a neighbour slot.
+        hits = index.search(query, kinds=("memory", "relation", "entity"))
         if hits is None:
             return None
         if not hits:

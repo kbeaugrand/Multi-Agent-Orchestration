@@ -55,6 +55,15 @@ def _curation_line(curation: Mapping[str, Any]) -> str:
     return line
 
 
+def _skill_search_line(search: Mapping[str, Any]) -> str:
+    """What the skill index was asked, and what it answered (#194)."""
+    if not search.get("queried"):
+        return f"- **Skill index**: not consulted - {search.get('reason') or 'no vector API'}; the exact lookup ran"
+    if search.get("matched"):
+        return f"- **Skill index**: `{search['matched']}` at {float(search.get('score', 0.0)):.2f} for this task"
+    return f"- **Skill index**: nothing offered - {search.get('reason') or 'no match'}"
+
+
 def _skill_job_line(job: Mapping[str, Any]) -> str:
     """The skill proposal, in one line: queued, not queued and why, or what it produced."""
     status = str(job.get("status", "unknown"))
@@ -80,6 +89,7 @@ def render_report(
     skill: Mapping[str, Any] | None,
     curation: Mapping[str, Any] | None = None,
     skill_job: Mapping[str, Any] | None = None,
+    skill_search: Mapping[str, Any] | None = None,
 ) -> str:
     """Render the run report that a human actually reads."""
     lines = [
@@ -99,6 +109,7 @@ def render_report(
         "",
         *([_curation_line(curation)] if curation else []),
         *([_skill_job_line(skill_job)] if skill_job else []),
+        *([_skill_search_line(skill_search)] if skill_search else []),
         "",
         "## Units",
         "",
