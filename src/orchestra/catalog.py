@@ -112,6 +112,9 @@ CREATE TABLE IF NOT EXISTS agents (
     model        TEXT NOT NULL DEFAULT '',
     tools        TEXT NOT NULL DEFAULT '[]',
     created_at   TEXT NOT NULL,
+    -- 'active' until curation retires it (#198). A retired version keeps its row and its
+    -- words: it stops being offered, it is not erased.
+    gate         TEXT NOT NULL DEFAULT 'active',
     PRIMARY KEY (role, version)
 );
 
@@ -223,11 +226,25 @@ class Catalog:
         self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        self._migrate()
         # Only the process that owns the store may touch it. A reader that does not own the
         # file cannot tighten its mode - the console opens the catalog the lead wrote, as a
         # uid that does not own it - and that is not a reason to fail the read.
         with contextlib.suppress(OSError):
             os.chmod(self.path, 0o600)
+
+    def _migrate(self) -> None:
+        """Bring a catalogue written by an older version up to this schema.
+
+        `CREATE TABLE IF NOT EXISTS` leaves an existing table alone, so a column added to the
+        schema is invisible in a workspace that already has a catalogue - and the retirement
+        of an agent (#198) would silently do nothing there. Checked rather than versioned: the
+        catalogue has one table that has ever gained a column, and a migration framework for
+        one column is a bigger thing than the problem.
+        """
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(agents)").fetchall()}
+        if "gate" not in columns:
+            self._conn.execute("ALTER TABLE agents ADD COLUMN gate TEXT NOT NULL DEFAULT 'active'")
 
     # -- lifecycle ----------------------------------------------------------
     def close(self) -> None:
@@ -439,6 +456,13 @@ class Catalog:
                     json.dumps(data.get("tools", [])),
                     row["ts"],
                 ),
+            )
+        elif kind == "agent_retired":
+            # A retired agent version keeps its row and its words; it stops being offered to a
+            # plan and leaves the index. The log carries the decision, so `rebuild` agrees.
+            self._conn.execute(
+                "UPDATE agents SET gate='retired' WHERE role=? AND version=?",
+                (str(data.get("role", "")), int(data.get("version", 0))),
             )
         elif kind == "skill_retired":
             # A retired version keeps its row and its words; it stops being reusable. The

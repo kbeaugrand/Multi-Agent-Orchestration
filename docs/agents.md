@@ -112,8 +112,22 @@ contract names an agent is never overruled, a `curate` unit keeps its own prompt
 `ORCH_PICK_AGENTS=0` turns the picking off. The report says what the index offered and which
 unit got which agent.
 
+## Curation
+
+The same container that reviews memory and skills at the end of a run reviews the agents
+(#198). It sees the active versions - name, version, description and charter - and may propose
+retiring one: a duplicate specialist, or a version a newer one replaced.
+
+- **A retirement never deletes anything.** The catalogue row and the words stay; the version
+  gets `gate='retired'`, leaves the agent index, and is no longer offered to a plan.
+- **The newest version of a name cannot be retired.** That would empty the shelf rather than
+  curate it, and the review refuses it with that reason.
+- **A proposal that names nothing the catalogue holds is refused** with its reason recorded,
+  like every other curation decision.
+- **Roles are not curated.** The five fixed definitions live in the same table; only the rows
+  whose words live in the agent store are specialists.
+
 ## What is not here yet
 
-Curation over agents - duplicate charters, a version superseded by another, an agent whose
-skills were retired - is the next step, and it reuses the review the memory curation already
-does.
+Deciding who may mint a unit's store credential, which is what keeps `ORCH_SHARED_STORE` off
+(see `docs/security-model.md`).
