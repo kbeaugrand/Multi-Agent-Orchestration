@@ -16,6 +16,10 @@ env:
   ORCH_VAULT_TOKEN: ci-vault-token
   ORCH_S3_ACCESS_KEY: ci-pages-access
   ORCH_S3_SECRET_KEY: ci-pages-secret
+  # The console's own pair, read-only. Separate values on purpose: the stack refuses to start
+  # with one pair in both slots.
+  ORCH_S3_CONSOLE_ACCESS_KEY: ci-console-access
+  ORCH_S3_CONSOLE_SECRET_KEY: ci-console-secret
 
 jobs:
   test:
@@ -470,16 +474,18 @@ jobs:
           # no longer matches the one the application produces.
           PYTHONPATH=src python - <<'PY'
           import json
-          from orchestra.shared_store import Grant, Identity, identities_document, unit_grant
+          from orchestra.shared_store import Identity, bucket_grants, identities_document, unit_grant
           run = "ci-shared"
+          # The orchestrator's own grant, which is the one that administers: it makes the
+          # bucket and mints the unit credentials. Taken from the module, not typed here.
+          orchestrator, console = bucket_grants()
           identities = [
-              Identity("admin", "ci-shared-admin", "ci-shared-admin-secret", Grant()),
+              Identity("admin", "ci-shared-admin", "ci-shared-admin-secret", orchestrator),
               Identity("unit-a", "ci-shared-a", "ci-shared-a-secret", unit_grant(run, "a", [])),
               Identity("unit-b", "ci-shared-b", "ci-shared-b-secret", unit_grant(run, "b", [])),
+              Identity("console", "ci-console-access", "ci-console-secret", console),
           ]
           document = identities_document(identities, "pages")
-          # The admin makes the bucket and nothing else: an identity with Admin on the bucket.
-          document["identities"][0]["actions"] = ["Admin:pages"]
           with open("/tmp/s3-identities.json", "w", encoding="utf-8") as handle:
               json.dump(document, handle)
           print(json.dumps(document, indent=1)[:400])
@@ -509,11 +515,25 @@ jobs:
           ORCH_S3_UNIT_SECRET_KEY: ci-shared-a-secret
           ORCH_S3_OTHER_ACCESS_KEY: ci-shared-b
           ORCH_S3_OTHER_SECRET_KEY: ci-shared-b-secret
+          # The two pairs the stack itself holds. The admin pair under the plain names is what
+          # execution.store_access() reads when it mints a unit's credential.
+          ORCH_S3_ACCESS_KEY: ci-shared-admin
+          ORCH_S3_SECRET_KEY: ci-shared-admin-secret
+          ORCH_S3_CONSOLE_ACCESS_KEY: ci-console-access
+          ORCH_S3_CONSOLE_SECRET_KEY: ci-console-secret
         run: |
           set -o pipefail
           python -m unittest tests.test_shared_store_real -v 2>&1 | tee /tmp/shared.log
           grep -qE "^(OK|FAILED)" /tmp/shared.log || { echo "the test run produced no verdict"; exit 1; }
-          ! grep -q "skipped=6" /tmp/shared.log || { echo "every test skipped: the credentials never arrived"; exit 1; }
+          # A skipped test is not a pass: name the ones that must have run against the store.
+          for name in \
+            test_a_unit_writes_its_own_prefix \
+            test_a_unit_cannot_write_a_sibling_prefix \
+            test_the_console_credential_reads_what_the_orchestrator_published \
+            test_the_console_credential_cannot_replace_a_page \
+            test_the_shared_area_is_written_to_the_store; do
+            grep -q "$name) \.\.\. ok" /tmp/shared.log || { echo "$name did not pass against the store"; exit 1; }
+          done
 
   container:
     name: container isolation
@@ -526,6 +546,13 @@ jobs:
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build
         run: docker compose build
+      - name: the identities file is written before the store starts
+        # Run on its own first: `compose run` prints this container's output, where a
+        # dependency started by `up` only reports "didn't complete successfully".
+        run: |
+          docker compose run --rm --no-TTY store-identities
+          docker compose up -d seaweedfs
+          docker compose logs --no-color seaweedfs | tail -10
       - name: run the demo in the container
         run: docker compose --profile demo run --rm --no-TTY orchestra demo
       - name: prove the isolation from inside

@@ -104,7 +104,7 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
     for token in request.argv:
         if any(token.startswith(prefix) for prefix in FORBIDDEN_PREFIXES):
             raise LaunchRefused(f"argv may not carry container flags: {token!r}")
-    if request.network not in {"none", "model"}:
+    if request.network not in {"none", "model", "store"}:
         raise LaunchRefused(f"network not allowed: {request.network!r}")
     if not 1 <= request.timeout_s <= MAX_TIMEOUT_S:
         raise LaunchRefused(f"timeout out of range: {request.timeout_s}")

@@ -18,7 +18,7 @@ from ..contracts import TaskContract
 from ..demo import audit
 from ..jsonio import JSONExtractionError, extract_json
 from ..providers import build_provider
-from ..sandbox import Sandbox
+from ..sandbox import Sandbox, open_sandbox
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "verifier.md"
 
@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     contract = TaskContract.from_dict(
         json.loads(contract_path.read_text(encoding="utf-8")), installed_mcp=installed
     )
-    sandbox = Sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
+    sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
     provider = build_provider(config)
 
     verdict: dict[str, Any] = {

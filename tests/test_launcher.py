@@ -83,6 +83,11 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(seen["env"]["ORCH_S3_SECRET_KEY"], "MINTEDSECRET")
         self.assertFalse(path.exists(), "a credential outlived the container it was for")
 
+    def test_a_unit_may_join_the_store_network_and_nothing_else(self) -> None:
+        validate(self.request(network="store"), workspace=self.workspace, store=self.store)
+        with self.assertRaises(LaunchRefused):
+            validate(self.request(network="bridge"), workspace=self.workspace, store=self.store)
+
     def test_a_plain_request_is_accepted(self) -> None:
         validate(self.request(), workspace=self.workspace, store=self.store)
 
