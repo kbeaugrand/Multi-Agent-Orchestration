@@ -545,7 +545,27 @@ jobs:
           echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
           echo "ORCH_GID=$(id -g)" >> "$GITHUB_ENV"
       - name: build
-        run: docker compose build
+        # Every profile, because every role has its own image now (#165): a build that
+        # skipped the profiled services would leave the console, the relay and the proxy
+        # to be built on demand, and a stage that cannot build would surface as a broken
+        # step much later.
+        run: docker compose --profile demo --profile llm --profile web build
+      - name: every role has its own image, and the console has no agent runtime
+        # The claim of #165 is about what a container *cannot* do, so it is checked on the
+        # built images: the console image must fail to import the agent package.
+        run: |
+          for image in orchestra-demo orchestra-trigger orchestra-scheduler orchestra-console \
+                       orchestra-relay orchestra-proxy orchestra-pages orchestra-identities; do
+            docker image inspect "${image}:local" >/dev/null || { echo "missing ${image}:local"; exit 1; }
+          done
+          if docker run --rm --entrypoint python orchestra-console:local -c 'import orchestra.agents.lead'; then
+            echo "the console image carries the agent runtime"; exit 1
+          fi
+          echo "console: the agent package is not in the image, as expected"
+          if docker run --rm --entrypoint python orchestra-pages:local -c 'import orchestra'; then
+            echo "the pages image carries the orchestrator"; exit 1
+          fi
+          echo "pages: no orchestrator, as expected"
       - name: the identities file is written before the store starts
         # Run on its own first: `compose run` prints this container's output, where a
         # dependency started by `up` only reports "didn't complete successfully".

@@ -1,10 +1,23 @@
 # syntax=docker/dockerfile:1.7
 #
-# One runtime stage, no build network, no runtime dependency.
-# The image is meant to be run with a read-only root filesystem (see compose.yaml):
-# the only writable place is the /workspace volume.
+# One image per role, from a shared base (#165).
+#
+# Every container used to run the same image and the same `orchestra` command, so the
+# console carried the agent runtime, the pages server carried the orchestrator, and the
+# isolation story rested on what each service was configured to do rather than on what it
+# could do. Each stage below copies the modules its role needs and nothing else: a module
+# that is not copied is not in the container, and `import orchestra.agents.lead` failing in
+# the console is a stronger statement than a comment saying it must not be called.
+#
+# The lists come from the import closure of each entry point (`orchestra.entrypoints`), so
+# a module added to a role's path has to be added here too - and the test that reads this
+# file fails when a stage copies the agent package by accident.
+#
+# The agent image keeps the name `orchestra-demo:local`: it is what the trigger's allowlist
+# names and what the demo's documentation tells a person to run.
+
 ARG PYTHON_VERSION=3.12
-FROM python:${PYTHON_VERSION}-slim AS runtime
+FROM python:${PYTHON_VERSION}-slim AS base
 
 LABEL org.opencontainers.image.title="multi-agent-orchestration-demo" \
       org.opencontainers.image.description="Verifiable multi-agent orchestration stack, isolated in Docker" \
@@ -22,28 +35,15 @@ RUN groupadd --gid 10001 orchestra \
  && useradd --uid 10001 --gid orchestra --no-create-home --shell /usr/sbin/nologin orchestra
 
 WORKDIR /app
-COPY --chown=root:root src ./src
-COPY --chown=root:root pyproject.toml README.md ./
-# The MCP fixture server: a sibling container runs it in the CI proof, so it has to
-# be in the image, root-owned and read-only like the rest.
-COPY --chown=root:root docker/mcp ./docker/mcp
 
 # The only writable directory in the image. Everything else stays root-owned and
 # read-only once the root filesystem is mounted read-only at run time.
 RUN mkdir -p /workspace && chown orchestra:orchestra /workspace
 
-# Runs as root on purpose: dropping the exec child to another uid needs CAP_SETUID.
-# compose.yaml grants SETUID and SETGID and drops everything else.
-WORKDIR /app
-
-ENTRYPOINT ["python", "-m", "orchestra"]
-CMD ["run"]
-
 # The trigger is the only process that talks to the Docker daemon, and it needs the
-# client to do it. A separate stage keeps the CLI out of the image the agents run:
-# a container that can start containers has no business being the one running agent
-# code. The binary is fetched at build time and pinned.
-FROM runtime AS trigger
+# client to do it. This stage is the only one that carries it: a container that can start
+# containers has no business being the one running agent code.
+FROM base AS trigger
 
 ARG DOCKER_CLI_VERSION=27.3.1
 
@@ -55,4 +55,91 @@ RUN python -c "import urllib.request; urllib.request.urlretrieve( \
  && rm -rf /tmp/docker /tmp/docker.tgz \
  && docker --version
 
-CMD ["trigger", "--queue", "/queue"]
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/catalog.py \
+     src/orchestra/config.py src/orchestra/launcher.py src/orchestra/queue.py \
+     src/orchestra/roles.py src/orchestra/
+COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/trigger.py \
+     src/orchestra/entrypoints/
+# Runs as root on purpose: the daemon socket is root-owned and the launcher passes no
+# capability of its own. compose.yaml drops everything except what it needs.
+ENTRYPOINT ["python", "-m", "orchestra.entrypoints.trigger"]
+CMD ["--queue", "/queue"]
+
+# The scheduler writes requests and reads a directory. No socket, no network, and no
+# agent code: it cannot plan, which is the claim the schedule directory's read-only mount
+# is there to make twice.
+FROM base AS scheduler
+
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/catalog.py \
+     src/orchestra/config.py src/orchestra/launcher.py src/orchestra/queue.py \
+     src/orchestra/roles.py src/orchestra/scheduler.py src/orchestra/
+COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/scheduler.py \
+     src/orchestra/entrypoints/
+ENTRYPOINT ["python", "-m", "orchestra.entrypoints.scheduler"]
+CMD ["--dir", "/schedule", "--fired", "/fired", "--queue", "/queue"]
+
+# The console: the catalog, the runs and their pages. It reads them, and it carries no
+# agent runtime, so a console that could plan a task is not a matter of configuration.
+FROM base AS console
+
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/catalog.py \
+     src/orchestra/config.py src/orchestra/knowledge.py src/orchestra/launcher.py \
+     src/orchestra/mcp.py src/orchestra/memory.py src/orchestra/neo4j_store.py \
+     src/orchestra/publish.py src/orchestra/queue.py src/orchestra/roles.py \
+     src/orchestra/scheduler.py src/orchestra/vault.py src/orchestra/vault_client.py \
+     src/orchestra/web.py src/orchestra/
+COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/console.py \
+     src/orchestra/entrypoints/
+ENTRYPOINT ["python", "-m", "orchestra.entrypoints.console"]
+CMD ["--host", "0.0.0.0", "--port", "8080"]
+
+# The model relay: a proxy with one target. Nothing else, and no Python beyond the
+# standard library.
+FROM base AS relay
+
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/modelrelay.py src/orchestra/
+COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/relay.py \
+     src/orchestra/entrypoints/
+ENTRYPOINT ["python", "-m", "orchestra.entrypoints.relay"]
+
+# The allowlist proxy: the only way off the browser network.
+FROM base AS proxy
+
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/webproxy.py src/orchestra/
+COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/proxy.py \
+     src/orchestra/entrypoints/
+ENTRYPOINT ["python", "-m", "orchestra.entrypoints.proxy"]
+CMD ["--listen", "0.0.0.0:3128"]
+
+# The identities file the store authorises from. It mints nothing else and holds no
+# orchestrator: one document, then it exits.
+FROM base AS identities
+
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/publish.py \
+     src/orchestra/sandbox.py src/orchestra/shared_store.py src/orchestra/vault.py src/orchestra/
+COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/identities.py \
+     src/orchestra/entrypoints/
+ENTRYPOINT ["python", "-m", "orchestra.entrypoints.identities"]
+
+# Static files and nothing else: the published pages server carries no Python code of
+# this project at all.
+FROM base AS pages
+
+ENTRYPOINT ["python", "-m", "http.server"]
+CMD ["8080", "--directory", "/pages"]
+
+# The agent runtime: the lead, the workers, the verifier, the memory review, the MCP
+# client, the vault and the store clients. This is the image the trigger starts a lead,
+# a unit and a curator from, so it is the last stage: a plain `docker build` gets it.
+FROM base AS agent
+
+COPY --chown=root:root src ./src
+COPY --chown=root:root pyproject.toml README.md ./
+# The MCP fixture server: a sibling container runs it in the CI proof, so it has to
+# be in the image, root-owned and read-only like the rest.
+COPY --chown=root:root docker/mcp ./docker/mcp
+
+# Runs as root on purpose: dropping the exec child to another uid needs CAP_SETUID.
+# compose.yaml grants SETUID and SETGID and drops everything else.
+ENTRYPOINT ["python", "-m", "orchestra"]
+CMD ["run"]

@@ -33,7 +33,10 @@ class ConsoleServiceTest(unittest.TestCase):
         self.console = block(self.text, "console")
 
     def test_it_serves_the_workspace_on_the_console_port(self) -> None:
-        self.assertIn('command: ["serve", "--host", "0.0.0.0", "--port", "8080"]', self.console)
+        # The console has its own entry point now (#165): the port is the command, and
+        # `serve` is what the image's entrypoint module does.
+        self.assertIn('command: ["--host", "0.0.0.0", "--port", "8080"]', self.console)
+        self.assertIn("target: console", self.console)
         self.assertIn("- ./data:/data:ro", self.console)
 
     def test_the_workspace_mount_is_writable_for_one_reason(self) -> None:

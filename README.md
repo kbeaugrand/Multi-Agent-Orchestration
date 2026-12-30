@@ -632,7 +632,7 @@ the chain, that projections rebuild from the log, and that a second session reus
 the registered skill; the console tests cover every page, HTML escaping, the JSON API
 and the static export.
 
-CI runs lint, types and tests on Python 3.11 and 3.12, then builds the image and
+CI runs lint, types and tests on Python 3.11 and 3.12, then builds the images and
 runs the isolation check inside the container.
 
 ## What this demo does not claim

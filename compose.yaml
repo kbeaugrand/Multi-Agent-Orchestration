@@ -16,6 +16,10 @@ x-orchestra: &orchestra
   build:
     context: .
     dockerfile: docker/Dockerfile
+    # The agent runtime: the lead, the workers, the verifier, the memory review. The
+    # trigger starts its containers from this image, which is why it keeps the name
+    # its allowlist knows (#165).
+    target: agent
   image: orchestra-demo:local
   read_only: true
   tmpfs:
@@ -62,8 +66,9 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: orchestra-demo:local
-    command: ["scheduler", "--dir", "/schedule", "--fired", "/fired", "--queue", "/queue"]
+      target: scheduler
+    image: orchestra-scheduler:local
+    command: ["--dir", "/schedule", "--fired", "/fired", "--queue", "/queue"]
     network_mode: none
     read_only: true
     tmpfs:
@@ -93,8 +98,8 @@ services:
       context: .
       dockerfile: docker/Dockerfile
       target: trigger
-    image: orchestra-demo:local
-    command: ["trigger", "--queue", "/queue"]
+    image: orchestra-trigger:local
+    command: ["--queue", "/queue"]
     environment:
       # The daemon resolves bind sources on the host: the trigger must know the host
       # path of ./workspace or the sibling gets an empty mount.
@@ -212,9 +217,9 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: orchestra-demo:local
+      target: relay
+    image: orchestra-relay:local
     profiles: ["llm"]
-    command: ["model-relay"]
     user: "10001:10001"
     read_only: true
     tmpfs:
@@ -331,9 +336,10 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: orchestra-demo:local
+      target: proxy
+    image: orchestra-proxy:local
     profiles: ["web"]
-    command: ["webproxy", "--listen", "0.0.0.0:3128"]
+    command: ["--listen", "0.0.0.0:3128"]
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
@@ -359,12 +365,11 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: orchestra-demo:local
+      target: pages
+    image: orchestra-pages:local
     profiles: ["web"]
-    # The image entrypoint is `python -m orchestra`, so it has to be replaced here
-    # or the command becomes an argument to the CLI.
-    entrypoint: ["python"]
-    command: ["-m", "http.server", "8080", "--directory", "/pages"]
+    # A static file server: this image carries no Python code of this project at all.
+    command: ["8080", "--directory", "/pages"]
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
@@ -467,8 +472,9 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: orchestra-demo:local
-    command: ["store-identities", "--out", "/keys/s3-identities.json"]
+      target: identities
+    image: orchestra-identities:local
+    command: ["--out", "/keys/s3-identities.json"]
     # One shot: write the file, exit 0, and the store starts on that success.
     restart: "no"
     # Root because the named volume is created root-owned and the image runs as nobody
@@ -569,8 +575,9 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: orchestra-demo:local
-    command: ["serve", "--host", "0.0.0.0", "--port", "8080"]
+      target: console
+    image: orchestra-console:local
+    command: ["--host", "0.0.0.0", "--port", "8080"]
     # The catalog is written 0600 by the orchestrator, which runs as root, and on a
     # bind mount its owner is whatever the host says. Reading it therefore needs the
     # same capability the orchestrator has for the same reason. The console never
