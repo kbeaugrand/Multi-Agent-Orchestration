@@ -272,23 +272,27 @@ jobs:
 
       - name: probe the browser server image (temporary)
         run: |
-          # What is actually in the image the manifest names: the binary, its path, and
-          # whether an unprivileged uid can run it. The MCP call failed with exit 127,
-          # which means "command not found", so this says what the command should be.
+          # The job log does not render for me, so the answer is emitted as annotations:
+          # `::error::` lines are readable through the API. Exit 1 so they are attached.
           docker build -f docker/Dockerfile --target mcp-playwright -t orchestra-mcp-playwright:local .
-          docker run --rm --entrypoint sh orchestra-mcp-playwright:local -c '
-            echo "== PATH: $PATH"
-            echo "== which: $(command -v npx || echo no-npx) $(command -v node || echo no-node) $(command -v mcp-server-playwright || echo no-mcp-bin)"
-            echo "== /usr/local/bin:"; ls /usr/local/bin | head -20
-            echo "== npm root -g: $(npm root -g 2>/dev/null || echo no-npm)"
-            echo "== package bins:"; cat /usr/local/lib/node_modules/@playwright/mcp/package.json 2>/dev/null | grep -A 4 "\"bin\"" || echo none
-          '
-          echo "== as the uid the launcher uses =="
-          docker run --rm --user 10001:10001 --entrypoint sh orchestra-mcp-playwright:local -c '
-            echo "PATH: $PATH"
-            echo "which: $(command -v npx || echo no-npx) $(command -v mcp-server-playwright || echo no-mcp-bin)"
-            mcp-server-playwright --version 2>&1 | head -3 || true
-          ' || echo "the unprivileged run failed"
+          facts=$(docker run --rm --entrypoint sh orchestra-mcp-playwright:local -c '
+            echo "PATH=$PATH"
+            echo "npx=$(command -v npx || echo NONE)"
+            echo "node=$(command -v node || echo NONE)"
+            echo "bin=$(command -v mcp-server-playwright || echo NONE)"
+            echo "usrlocal=$(ls /usr/local/bin 2>/dev/null | tr "\n" "," )"
+            echo "npmroot=$(npm root -g 2>/dev/null || echo NONE)"
+          ' 2>&1)
+          echo "$facts"
+          echo "$facts" | while IFS= read -r line; do echo "::error::$line"; done
+          unpriv=$(docker run --rm --user 10001:10001 --entrypoint sh orchestra-mcp-playwright:local -c '
+            echo "unpriv PATH=$PATH"
+            echo "unpriv npx=$(command -v npx || echo NONE)"
+            echo "unpriv bin=$(command -v mcp-server-playwright || echo NONE)"
+          ' 2>&1)
+          echo "$unpriv"
+          echo "$unpriv" | while IFS= read -r line; do echo "::error::$line"; done
+          exit 1
 
       - name: the registry holds the allowed step and the refusal
         run: |
