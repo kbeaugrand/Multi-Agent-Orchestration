@@ -83,7 +83,8 @@ CMD ["--dir", "/schedule", "--fired", "/fired", "--queue", "/queue"]
 FROM base AS console
 
 COPY --chown=root:root src/orchestra/__init__.py src/orchestra/catalog.py \
-     src/orchestra/config.py src/orchestra/knowledge.py src/orchestra/launcher.py \
+     src/orchestra/config.py src/orchestra/credential_request.py \
+     src/orchestra/knowledge.py src/orchestra/launcher.py \
      src/orchestra/mcp.py src/orchestra/memory.py src/orchestra/neo4j_store.py \
      src/orchestra/publish.py src/orchestra/queue.py src/orchestra/roles.py \
      src/orchestra/scheduler.py src/orchestra/semantic.py src/orchestra/vault.py \

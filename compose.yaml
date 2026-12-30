@@ -887,6 +887,12 @@ services:
         volume:
           subpath: state
       - ./data:/data:ro
+      # The credential requests a run writes (#229). Read-only: the console shows the link,
+      # and the page service is the only thing that answers.
+      - type: volume
+        source: queue
+        target: /queue
+        read_only: true
     networks:
       - console
       # Read-only use of the graph, for the memory page. The console already reads the
@@ -910,6 +916,10 @@ services:
       ORCH_S3_ACCESS_KEY: "${ORCH_S3_CONSOLE_ACCESS_KEY:?set ORCH_S3_CONSOLE_ACCESS_KEY in .env}"
       ORCH_S3_SECRET_KEY: "${ORCH_S3_CONSOLE_SECRET_KEY:?set ORCH_S3_CONSOLE_SECRET_KEY in .env}"
       ORCH_S3_BUCKET: pages
+      # Where the requests are, and where the page that answers them is published: the
+      # console only builds the link a person clicks.
+      ORCH_QUEUE_DIR: /queue
+      ORCH_VAULT_REQUEST_URL: "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
     ports:
       - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
     cap_drop:
