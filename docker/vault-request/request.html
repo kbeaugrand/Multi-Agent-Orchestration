@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>A run needs a credential</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0; min-height: 100vh; display: grid; place-items: center;
+        font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: #0f1115; color: #e8e8ea;
+      }
+      main { width: min(30rem, calc(100% - 2rem)); padding: 2rem; }
+      h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
+      .reason { margin: 0 0 1.5rem; color: #b9bcc4; }
+      dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem 1rem; margin: 0 0 1.5rem;
+           font-size: .9rem; color: #b9bcc4; }
+      dt { font-weight: 600; }
+      dd { margin: 0; overflow-wrap: anywhere; }
+      label { display: block; margin: 0 0 1rem; font-size: .9rem; }
+      input {
+        display: block; width: 100%; margin-top: .35rem; padding: .6rem .7rem;
+        border: 1px solid #3a3f4b; border-radius: .5rem; background: #171a21; color: inherit;
+        font: inherit;
+      }
+      input:focus { outline: 2px solid #6d8cff; outline-offset: 1px; }
+      button {
+        width: 100%; padding: .7rem 1rem; border: 0; border-radius: .5rem;
+        background: #6d8cff; color: #0b0d12; font: inherit; font-weight: 600; cursor: pointer;
+      }
+      .note { margin: 1.25rem 0 0; font-size: .8rem; color: #8b909c; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>A run needs a credential</h1>
+      <p class="reason"><!--reason--></p>
+      <dl>
+        <dt>Site</dt>
+        <dd><!--site--></dd>
+        <dt>Run</dt>
+        <dd><!--run--></dd>
+      </dl>
+      <form method="post" action="<!--action-->" autocomplete="off">
+        <!--fields-->
+        <button type="submit">Save to the vault</button>
+      </form>
+      <p class="note">
+        This form writes straight into the vault. What you type here is never shown to the
+        assistant, never stored in the run, and is deleted with the request.
+      </p>
+    </main>
+  </body>
+</html>

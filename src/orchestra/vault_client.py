@@ -114,6 +114,25 @@ class OpenBaoClient:
         """Write one secret. Used by the tests and by an operator, never by a run."""
         self._request("POST", f"{self.config.mount}/data/{name}", {"data": {"value": value}})
 
+    def put_fields(self, name: str, fields: dict[str, str]) -> None:
+        """Write several keys under one name.
+
+        The page that writes the vault (#229) is the only caller: a credential is a user name
+        and a password, and the run reads it back by name with :meth:`get_fields`. This client
+        holds the token that may read every secret, so the *service* must not use it - it gets
+        its own write-only token, and that token's policy is what bounds this call.
+        """
+        self._request("POST", f"{self.config.mount}/data/{name}", {"data": dict(fields)})
+
+    def get_fields(self, name: str) -> dict[str, str]:
+        """Every key stored under a name. A missing name is a clear error, not a traceback."""
+        body = self._request("GET", f"{self.config.mount}/data/{name}")
+        data = body.get("data") or {}
+        inner = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(inner, dict) or not inner:
+            raise SecretMissing(f"the vault holds no secret named {name!r}")
+        return {str(key): str(value) for key, value in inner.items()}
+
     def names(self) -> list[str]:
         """The names the vault holds, sorted. Never the values."""
         body = self._request("LIST", f"{self.config.mount}/metadata")

@@ -247,9 +247,16 @@ class NoLiteralTokenTests(unittest.TestCase):
         self.assertNotIn("ci-vault-token", text)
         # Every reference to the token is an interpolation, so compose refuses to start
         # without it instead of falling back to a value in the file.
+        # The page that writes the vault (#229) carries its own token, write-only on one
+        # prefix, so a second name is expected here. What the guard is about does not change:
+        # every one of them is an interpolation, and a literal is a failure.
+        allowed = ("${ORCH_VAULT_TOKEN", "${ORCH_VAULT_REQUEST_TOKEN")
         for line in text.splitlines():
             if "ORCH_VAULT_TOKEN" in line or "BAO_DEV_ROOT_TOKEN_ID" in line:
-                self.assertIn("${ORCH_VAULT_TOKEN", line)
+                self.assertTrue(
+                    any(marker in line for marker in allowed),
+                    f"compose carries a token that is not an interpolation: {line.strip()}",
+                )
 
 
 class SealedTests(unittest.TestCase):

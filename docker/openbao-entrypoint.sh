@@ -89,4 +89,16 @@ if [ -n "${ORCH_VAULT_TOKEN:-}" ]; then
     echo "openbao: policy and application token in place" >&2
 fi
 
+# The page that writes the vault gets its own token, write-only on one prefix (#229). It is
+# created the same idempotent way, from the value in .env, and a deployment that sets none
+# simply does not run that service.
+if [ -n "${ORCH_VAULT_REQUEST_TOKEN:-}" ] && [ -f "${ORCH_VAULT_REQUEST_POLICY:-/openbao/config/openbao-request-policy.hcl}" ]; then
+    BAO_TOKEN="$root_token" bao policy write vault-request \
+        "${ORCH_VAULT_REQUEST_POLICY:-/openbao/config/openbao-request-policy.hcl}" > /dev/null
+    BAO_TOKEN="$root_token" bao token create \
+        -id="$ORCH_VAULT_REQUEST_TOKEN" -policy=vault-request -ttl=0 -display-name=vault-request \
+        > /dev/null 2>&1 || true
+    echo "openbao: write-only token for the credential page in place" >&2
+fi
+
 wait "$server_pid"

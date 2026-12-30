@@ -121,6 +121,20 @@ COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entry
      src/orchestra/entrypoints/
 ENTRYPOINT ["python", "-m", "orchestra.entrypoints.identities"]
 
+# The one page that writes the vault (#229). It carries the store client (to read the
+# template from the store), the vault client (to write the credential), and the fixed form -
+# nothing else of the orchestrator, and no capability beyond writing one prefix.
+FROM base AS vault-request
+
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/credential_request.py \
+     src/orchestra/publish.py src/orchestra/sandbox.py src/orchestra/shared_store.py \
+     src/orchestra/vault.py src/orchestra/vault_client.py src/orchestra/vaultrequest.py \
+     src/orchestra/
+COPY --chown=root:root src/orchestra/entrypoints/__init__.py \
+     src/orchestra/entrypoints/vaultrequest.py src/orchestra/entrypoints/
+COPY --chown=root:root docker/vault-request/request.html /vault-request/request.html
+ENTRYPOINT ["python", "-m", "orchestra.entrypoints.vaultrequest"]
+
 # Static files and nothing else: the published pages server carries no Python code of
 # this project at all.
 FROM base AS pages
