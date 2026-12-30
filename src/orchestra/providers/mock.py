@@ -56,6 +56,9 @@ class MockProvider(Provider):
         metadata = metadata or {}
         if tag == "plan":
             text = self._plan(metadata)
+        elif tag == "curate_agents":
+            # A deterministic provider sees no duplicate charters: it proposes nothing.
+            text = '{"agent_proposals": []}'
         elif tag == "curate":
             # A deterministic provider has no semantic evidence beyond the graph.
             text = '{"links": []}'

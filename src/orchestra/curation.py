@@ -147,6 +147,9 @@ def process(config: Config, job: Path) -> tuple[bool, str]:
             # The same container reviews the skills (#194): the catalogue can list them, but
             # only a judgement can say two of them are the same procedure written twice.
             lead.review_skills()
+            # And the agents (#198): the same container, the same rule - a judgement the
+            # catalogue cannot make, recorded with its reason, and nothing erased.
+            lead.review_agents()
             lead.registry.export(config.run_dir / "registry.json")
         finally:
             lead.registry.close()
