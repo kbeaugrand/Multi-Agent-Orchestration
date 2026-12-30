@@ -84,6 +84,17 @@ FORBIDDEN_PREFIXES = (
 )
 
 
+def _carries_container_flag(token: str) -> bool:
+    """Whether an argv token asks docker for something, rather than for the program.
+
+    A flag is the token itself or the token with its value after ``=``: ``--user 0`` and
+    ``--user=0`` are both refused, while a program's own ``--user-data-dir`` is not. A
+    prefix match alone refused the second along with the first, which is the kind of
+    over-refusal that makes a real flag look like a security problem (#200).
+    """
+    return any(token == prefix or token.startswith(f"{prefix}=") for prefix in FORBIDDEN_PREFIXES)
+
+
 class LaunchRefused(PermissionError):
     """Raised when a request asks for something the launcher will not do."""
 
@@ -153,7 +164,7 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
     if len(request.stdin.encode("utf-8")) > STDIN_LIMIT_BYTES:
         raise LaunchRefused(f"stdin is limited to {STDIN_LIMIT_BYTES} bytes")
     for token in request.argv:
-        if any(token.startswith(prefix) for prefix in FORBIDDEN_PREFIXES):
+        if _carries_container_flag(token):
             raise LaunchRefused(f"argv may not carry container flags: {token!r}")
     if request.network not in role.networks:
         raise LaunchRefused(f"network not allowed for a {role.name}: {request.network!r}")

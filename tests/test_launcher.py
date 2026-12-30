@@ -533,3 +533,21 @@ class LauncherSocketTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForbiddenFlagTest(unittest.TestCase):
+    """A flag is refused when it *is* the docker flag, not when it merely starts with it (#200)."""
+
+    def test_a_docker_flag_is_refused_alone_or_with_a_value(self) -> None:
+        from orchestra.launcher import _carries_container_flag
+
+        for token in ("--privileged", "--user", "--user=0", "-v", "-v=/:/host", "--network=host"):
+            self.assertTrue(_carries_container_flag(token), token)
+
+    def test_a_programs_own_flag_that_starts_the_same_way_is_not(self) -> None:
+        from orchestra.launcher import _carries_container_flag
+
+        # `--user-data-dir` is Chromium's own profile flag; refusing it made a browser
+        # server impossible to start for a reason that had nothing to do with security.
+        self.assertFalse(_carries_container_flag("--user-data-dir=/tmp/pw-profile"))
+        self.assertFalse(_carries_container_flag("--version"))
