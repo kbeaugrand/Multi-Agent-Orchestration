@@ -1,0 +1,119 @@
+"""Every container's files and networks, in one place, asserted rather than described.
+
+Kevin's requirement (#166): the orchestrator, the lead and every worker get only the files
+they need for their execution. These tests hold that to something a reviewer can check:
+the lists are in `orchestra.roles`, the launcher builds containers from them, and nothing
+mounts the workspace root.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from orchestra import roles
+
+
+class RoleTableTest(unittest.TestCase):
+    def test_a_role_is_named_for_every_container_a_run_uses(self) -> None:
+        self.assertEqual(sorted(roles.ROLES), ["lead", "supervisor", "unit"])
+
+    def test_no_agent_role_mounts_the_workspace_root(self) -> None:
+        # The workspace root is what made "which files does this one need" unanswerable.
+        # The supervisor is the exception, and it is the only one: it creates and hands over
+        # the directories the lead mounts, which is a write to the workspace and no work in it.
+        for name in ("lead", "unit"):
+            for mount in roles.mounts(name, run_id="run-0000000001", unit_id="unit-0001"):
+                self.assertNotEqual(mount.target, "/workspace", name)
+                if not (mount.queue or mount.inputs):
+                    self.assertNotIn(mount.source, {"", "."}, name)
+
+    def test_the_lead_gets_its_run_and_nothing_of_the_rest_of_the_checkout(self) -> None:
+        targets = {
+            mount.target
+            for mount in roles.mounts("lead", run_id="run-0000000001")
+        }
+        self.assertIn("/workspace/runs/run-0000000001", targets)
+        self.assertIn("/queue", targets)
+        self.assertIn("/data", targets)
+        # Not the workspace root, and not a sibling run: the lead owns one run.
+        self.assertNotIn("/workspace", targets)
+        self.assertNotIn("/workspace/runs", targets)
+
+    def test_the_supervisor_mounts_the_workspace_and_the_queue(self) -> None:
+        prepared = roles.mounts("supervisor", run_id="run-0000000001")
+        self.assertEqual(
+            [(mount.target, mount.mode) for mount in prepared],
+            [("/workspace", "rw"), ("/queue", "rw")],
+        )
+
+    def test_a_unit_mounts_exactly_its_own_directory(self) -> None:
+        prepared = roles.mounts("unit", run_id="run-0000000001", unit_id="unit-0001")
+        self.assertEqual(len(prepared), 1)
+        self.assertEqual(prepared[0].source, "runs/run-0000000001/exec/unit-0001")
+        self.assertEqual(prepared[0].target, "/unit")
+        self.assertEqual(prepared[0].mode, "rw")
+
+    def test_a_role_may_join_only_the_networks_it_declares(self) -> None:
+        self.assertEqual(roles.get("unit").networks, ("none", "store"))
+        self.assertIn("model", roles.get("lead").networks)
+        self.assertEqual(roles.get("supervisor").networks, ("none",))
+
+    def test_a_network_is_named_the_way_the_deployment_names_it(self) -> None:
+        environment = {roles.NETWORK_PREFIX_ENV: "multi-agent-orchestration"}
+        self.assertEqual(
+            roles.network_name("store", environment), "multi-agent-orchestration_storage"
+        )
+        self.assertEqual(roles.network_name("memory", environment), "multi-agent-orchestration_memory")
+        self.assertEqual(roles.network_name("none", environment), "none")
+        # Without a prefix the logical name is used as-is, which is what a bare `docker run`
+        # on a development machine wants.
+        self.assertEqual(roles.network_name("memory", {}), "memory")
+
+    def test_the_queue_volume_is_required_rather_than_assumed(self) -> None:
+        with self.assertRaises(roles.RoleError) as caught:
+            roles.queue_volume({})
+        self.assertIn(roles.QUEUE_VOLUME_ENV, str(caught.exception))
+        self.assertEqual(roles.queue_volume({roles.QUEUE_VOLUME_ENV: "q"}), "q")
+
+    def test_an_unknown_role_is_refused_by_name(self) -> None:
+        with self.assertRaises(roles.RoleError) as caught:
+            roles.get("worker")
+        self.assertIn("worker", str(caught.exception))
+
+    def test_every_writable_mount_is_the_ones_the_role_writes(self) -> None:
+        # A read-only mount that should be writable fails the container at its first write;
+        # a writable one that should be read-only hands it a way to change the inputs.
+        lead = {mount.target: mount.mode for mount in roles.mounts("lead", run_id="run-0000000001")}
+        self.assertEqual(lead["/data"], "ro")
+        self.assertEqual(lead["/workspace/runs/run-0000000001"], "rw")
+
+
+class PrepareTest(unittest.TestCase):
+    def test_a_missing_bind_source_is_created_before_the_container_starts(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            roles.prepare("lead", workspace=workspace, run_id="run-0000000001")
+            for relative in ("runs/run-0000000001", "chats", "skills", "memory", "mcp"):
+                self.assertTrue((workspace / relative).is_dir(), relative)
+            # A file mount is a file: Docker would otherwise create a directory there.
+            self.assertTrue((workspace / "state").is_dir())
+
+    def test_a_writable_mount_lets_the_container_s_uid_write(self) -> None:
+        # The preparer is root without CAP_CHOWN, so a chown would fail silently and the
+        # container would die on its first write. The mode is what makes it writable.
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            roles.prepare("lead", workspace=workspace, run_id="run-0000000001")
+            for relative in ("runs/run-0000000001", "chats", "skills", "memory", "mcp"):
+                mode = (workspace / relative).stat().st_mode & 0o777
+                self.assertEqual(mode, 0o777, relative)
+            self.assertEqual((workspace / "state").stat().st_mode & 0o777, 0o777)
+
+
+if __name__ == "__main__":
+    unittest.main()

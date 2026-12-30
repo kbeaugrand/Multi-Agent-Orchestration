@@ -119,7 +119,7 @@ class WorkflowRunsTheProofTest(unittest.TestCase):
 
     def test_the_job_exists_and_runs_the_three_assertions(self) -> None:
         self.assertIn("name: llm profile", self.text)
-        self.assertIn("orchestra-llm netcheck", self.text)
+        self.assertIn("orchestra-llm-cli netcheck", self.text)
         self.assertIn("the stub is not reachable except through the relay", self.text)
         self.assertIn("-e ORCH_BASE_URL=not-a-url modelrelay", self.text)
         self.assertIn("--profile llm down -v", self.text)

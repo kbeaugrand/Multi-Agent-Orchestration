@@ -117,7 +117,7 @@ compose.yaml          the hardened runtime (offline service + optional llm profi
 
 ## Registry, sessions and the console
 
-Every run writes to one append-only catalog, `workspace/catalog.sqlite`:
+Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
 
 - **exchanges** - the authoritative log. Every prompt and every response, from the
   lead's plan to each worker's classification, each verifier's verdict and the skill
@@ -393,8 +393,8 @@ a log or a command line.
 the vault once, with the token from `.env`:
 
 ```sh
-docker compose --profile demo run --rm -T orchestra vault put ORCH_NEO4J_PASSWORD --from-env
-docker compose --profile demo run --rm -T orchestra vault ls      # names only, never values
+docker compose --profile demo run --rm -T orchestra-cli vault put ORCH_NEO4J_PASSWORD --from-env
+docker compose --profile demo run --rm -T orchestra-cli vault ls      # names only, never values
 ```
 
 Skip it and the stack still works: the memory client reads `ORCH_NEO4J_PASSWORD` from the vault
@@ -456,6 +456,31 @@ make docker-llm           # the demo against the model in .env (LM Studio)
 ORCH_UID=$(id -u) ORCH_GID=$(id -g) ORCH_HOST_WORKSPACE=$PWD/workspace \
   docker compose --profile demo run --rm orchestra demo
 # (on Windows they are skipped: Docker Desktop mounts ignore Unix ownership)
+```
+
+### What a run is
+
+A run is three kinds of container, and each one gets only the files it needs:
+
+| Container | Started by | Mounts | Gone when |
+| --- | --- | --- | --- |
+| supervisor (`orchestra`) | you | the workspace (to create and hand over the lead's directories), the queue | the run ends |
+| lead | the supervisor, through the trigger | its own run directory, chat history, skills, memory, `state/catalog.sqlite`, the queue, the read-only inputs | the run ends |
+| one per unit | the trigger, at the lead's request | its own unit directory | the unit ends |
+
+The list is in `src/orchestra/roles.py` and nowhere else; the launcher builds the container
+from it, and `python -m orchestra roles` prints it. The supervisor is the one role that sees
+the whole workspace, and for ownership rather than work: it creates the directories the lead
+will mount and hands them to the uid that writes them, because a bind source Docker creates
+instead is a root-owned empty directory the lead cannot use. `runs/<run-id>/supervisor.json` records
+the containers a run actually used, and the report has the same table at the bottom.
+
+Commands that are not runs - `catalog`, `skills`, `vault`, `schedule`, `export`, `report`,
+`mcp`, `isolation-check`, `netcheck` - run in the operator container, which is the one with
+the whole workspace mounted:
+
+```sh
+docker compose --profile demo run --rm orchestra-cli catalog
 ```
 
 Local checks, no Docker:

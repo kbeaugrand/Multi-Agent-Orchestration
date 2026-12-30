@@ -81,6 +81,33 @@ def _host(url: str) -> str:
     return (urlparse(url).hostname or "").lower()
 
 
+#: Environment a lead container is told, copied by name from this process. The lead is the
+#: orchestrator, so these are the peers it talks to; none of them is a secret.
+LEAD_FORWARDED_ENV = (
+    "ORCH_NEO4J_URL",
+    "ORCH_VAULT_URL",
+    "ORCH_VAULT_MOUNT",
+    "ORCH_S3_URL",
+    "ORCH_S3_BUCKET",
+    "ORCH_S3_REGION",
+    "ORCH_MCP_REQUIRE_APPROVAL",
+    "ORCH_GENERATE_SKILL",
+    "ORCH_WEB_ENDPOINT",
+    "ORCH_WEB_PROXY",
+    "ORCH_WEB_ALLOWED_HOSTS",
+)
+
+#: Environment a lead container is told, handed over by the launcher so the value never
+#: reaches argv, a request file or `ps`.
+LEAD_SECRET_ENV = (
+    "ORCH_API_KEY",
+    "ORCH_NEO4J_PASSWORD",
+    "ORCH_VAULT_TOKEN",
+    "ORCH_S3_ACCESS_KEY",
+    "ORCH_S3_SECRET_KEY",
+)
+
+
 @dataclass(frozen=True)
 class Config:
     """Immutable run configuration."""
@@ -125,6 +152,9 @@ class Config:
     memory_dir: str
     vault_file: str
     launcher_image: str
+    #: The networks a lead container may join, in the order it joins them. The deployment
+    #: says which ones exist; the role says which it is allowed to use.
+    lead_networks: tuple[str, ...]
     agent_gid: int
     run_id: str
     #: The chat session this run belongs to, when it was started from `orchestra chat`.
@@ -236,6 +266,11 @@ class Config:
             memory_dir=_str("ORCH_MEMORY_DIR", "").strip(),
             vault_file=_str("ORCH_VAULT_FILE", "").strip(),
             launcher_image=_str("ORCH_LAUNCHER_IMAGE", "orchestra-demo:local").strip(),
+            lead_networks=tuple(
+                part.strip()
+                for part in _str("ORCH_LEAD_NETWORKS", "memory,secrets,storage").split(",")
+                if part.strip()
+            ),
             agent_uid=_int("ORCH_AGENT_UID", 10001, minimum=1),
             agent_gid=_int("ORCH_AGENT_GID", 10001, minimum=1),
             run_id=run_id,
@@ -288,3 +323,83 @@ class Config:
         if os.name == "nt" and os.environ.get("SYSTEMROOT"):
             env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
         return env
+
+    def lead_env(self, environment: dict[str, str] | None = None) -> tuple[dict[str, str], dict[str, str]]:
+        """What a lead container is told, split into what is secret and what is not.
+
+        The lead is the orchestrator in a container of its own (#166), so it needs the
+        configuration the orchestrator process used to inherit. It gets it by name: the
+        secret half is handed to the container by the launcher, so a token never appears
+        in argv, in a request file on disk, or in `ps`.
+
+        The store is the one place where inheriting would be wrong: a lead that received
+        the deployment's admin key could mint itself any prefix, so when the shared store
+        is on, the supervisor mints a run-wide credential instead and this method leaves
+        the admin pair out.
+        """
+        env = os.environ if environment is None else environment
+        store_on = str(env.get("ORCH_SHARED_STORE", "")).strip().lower() not in {"", "0", "false", "no"}
+        plain = {
+            "PATH": env.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "LANG": "C.UTF-8",
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "ORCH_WORKSPACE": str(self.workspace),
+            "ORCH_INPUTS": str(self.inputs),
+            "ORCH_RUN_ID": self.run_id,
+            "ORCH_PROVIDER": self.provider,
+            "ORCH_BASE_URL": self.base_url,
+            "ORCH_MODEL_LEAD": self.model_lead,
+            "ORCH_MODEL_WORKER": self.model_worker,
+            "ORCH_LLM_TEMPERATURE": str(self.temperature),
+            "ORCH_LLM_MAX_TOKENS": str(self.max_tokens),
+            "ORCH_HTTP_TIMEOUT_S": str(self.http_timeout_s),
+            "ORCH_REASONING_LEAD": self.reasoning_lead,
+            "ORCH_REASONING_WORKER": self.reasoning_worker,
+            "ORCH_REASONING_VERIFIER": self.reasoning_verifier,
+            "ORCH_REASONING_SKILL": self.reasoning_skill,
+            "ORCH_ALLOWED_HOSTS": ",".join(self.allowed_hosts),
+            "ORCH_MAX_WORKERS": str(self.max_workers),
+            "ORCH_MAX_UNITS": str(self.max_units),
+            "ORCH_MAX_ATTEMPTS": str(self.max_attempts),
+            "ORCH_TOKEN_BUDGET": str(self.token_budget),
+            "ORCH_WALLCLOCK_BUDGET_S": str(self.wallclock_budget_s),
+            "ORCH_WRITE_QUOTA_MB": str(self.write_quota_mb),
+            "ORCH_UNIT_TIMEOUT_S": str(self.unit_timeout_s),
+            "ORCH_EXEC_TIMEOUT_S": str(self.exec_timeout_s),
+            "ORCH_AGENT_UID": str(self.agent_uid),
+            "ORCH_AGENT_GID": str(self.agent_gid),
+            "ORCH_LOG_LEVEL": self.log_level,
+            "ORCH_DEMO_INJECT_FAULT": "1" if self.inject_fault else "0",
+            "ORCH_CONSOLE": "1" if self.console else "0",
+            "ORCH_MEMORY": "1" if self.memory else "0",
+            "ORCH_LAUNCHER_IMAGE": self.launcher_image,
+            "ORCH_SHARED_STORE": "1" if store_on else "0",
+        }
+        if self.chat_session:
+            plain["ORCH_CHAT_SESSION"] = self.chat_session
+        if self.memory_dir:
+            plain["ORCH_MEMORY_DIR"] = self.memory_dir
+        if self.mcp_dir:
+            plain["ORCH_MCP_DIR"] = self.mcp_dir
+        if self.mcp_index:
+            plain["ORCH_MCP_INDEX"] = self.mcp_index
+        if self.vault_file:
+            plain["ORCH_VAULT_FILE"] = self.vault_file
+        if env.get("ORCH_QUEUE_DIR", "").strip():
+            plain["ORCH_QUEUE_DIR"] = env["ORCH_QUEUE_DIR"].strip()
+        if env.get("PYTHONPATH", "").strip():
+            plain["PYTHONPATH"] = env["PYTHONPATH"].strip()
+        for name in LEAD_FORWARDED_ENV:
+            value = str(env.get(name, "")).strip()
+            if value:
+                plain[name] = value
+        secret = {}
+        for name in LEAD_SECRET_ENV:
+            value = str(env.get(name, "")).strip()
+            if not value:
+                continue
+            if store_on and name in {"ORCH_S3_ACCESS_KEY", "ORCH_S3_SECRET_KEY"}:
+                continue  # the supervisor mints a run-wide credential instead
+            secret[name] = value
+        return plain, secret

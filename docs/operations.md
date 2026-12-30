@@ -70,7 +70,7 @@ workspace/
     artifacts/           the deliverables
   skills/<name>/         accepted skills
   skills/_rejected/      refused skills, with the reason
-  catalog.sqlite         the append-only log every run appends to
+  state/catalog.sqlite   the append-only log every run appends to
   console/               static export of the console (make export)
 ```
 
@@ -105,7 +105,7 @@ repair round gives it one second chance.
 
 ## The catalog and the console
 
-Every run appends to `workspace/catalog.sqlite`: prompts, responses, session
+Every run appends to `workspace/state/catalog.sqlite`: prompts, responses, session
 boundaries, agent prompt versions and skill versions, chained by hash. `make catalog`
 prints the summary and the chain head; `make serve` opens the console; `make export`
 writes it as static files, which needs no port at all. What the chain
@@ -122,14 +122,14 @@ guarantees, and what it does not, is spelled out in [registry.md](registry.md).
   bug.
 - **`timeout after Ns`** - the unit was killed at `ORCH_UNIT_TIMEOUT_S`; its partial
   log is in `logs/worker-<unit>.log`.
-- **`Operation not permitted` on `/workspace/catalog.sqlite`** - the orchestrator
+- **`Operation not permitted` on `/workspace/state/catalog.sqlite`** - the orchestrator
   runs as root but cannot `chmod` another uid's file. Stop writers and back up
   `workspace/catalog*` first. Older isolation checks could replace the live
   catalog on a writable mount. If the regular file belongs to the agent (uid
   10001), repair just its ownership once, then check the history:
 
   ```sh
-  docker compose --profile demo run --rm --no-deps --cap-add CHOWN --entrypoint chown orchestra --no-dereference --from=10001 0:0 /workspace/catalog.sqlite
+  docker compose --profile demo run --rm --no-deps --cap-add CHOWN --entrypoint chown orchestra --no-dereference --from=10001 0:0 /workspace/state/catalog.sqlite
   docker compose --profile demo run --rm --no-deps orchestra catalog
   ```
 

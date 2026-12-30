@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 
-from orchestra.catalog import Catalog
+from orchestra.catalog import Catalog, catalog_path
 from orchestra.reconcile import DEAD, LIVE, LOCK_NAME, UNKNOWN, RunLock, liveness, reconcile_runs
 
 
@@ -79,7 +79,7 @@ class ReconcileTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.workspace = Path(self._tmp.name)
         self.runs = self.workspace / "runs"
-        self.catalog = Catalog(self.workspace / "catalog.sqlite")
+        self.catalog = Catalog(catalog_path(self.workspace))
 
     def tearDown(self):
         self.catalog.close()

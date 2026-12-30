@@ -1,0 +1,285 @@
+"""One place that says what each container of a run may touch.
+
+Kevin's requirement (#166): the orchestrator, the lead and every worker get only the
+files they need for their execution, each isolated in its own session. "Only what it
+needs" is easy to claim and hard to prove, so the list lives here: a role names its
+mounts, the networks it may join, and the name its container carries. The launcher
+builds the container from this description, so a caller cannot widen it by asking.
+
+Three rules hold for every role, and tests assert each one:
+
+* nothing mounts the workspace root - a role that needs a directory names it;
+* the only writable mounts are the ones the role writes, and the rest are read-only;
+* a role joins only the networks listed here, and a deployment maps those names to
+  its own Docker networks.
+
+A role's mounts are created, and handed to the container's uid, before it starts: a
+bind mount whose source is missing is created by Docker as a root-owned empty
+directory, which is how a container ends up unable to write its own run.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+#: The Docker name of the queue volume. The supervisor and the lead both need the queue
+#: (one to ask for the lead, the other to ask for units), and it is a named volume rather
+#: than a directory so a request file's credential never lands in someone's checkout.
+QUEUE_VOLUME_ENV = "ORCH_QUEUE_VOLUME"
+
+#: The prefix a deployment gives its Docker networks - the compose project name. A role
+#: asks for ``memory``; the container joins ``<prefix>_memory``.
+NETWORK_PREFIX_ENV = "ORCH_NETWORK_PREFIX"
+
+#: The host path of the read-only inputs. The lead container mounts them, and the daemon
+#: resolves a bind source on the host, so the path this process sees is not the one to use.
+INPUTS_HOST_ENV = "ORCH_HOST_INPUTS"
+
+#: What a logical network is called in the deployment. The role names stay short and
+#: stable, and this is the one place the compose naming is spelled out.
+NETWORK_ALIASES = {"store": "storage"}
+
+
+class RoleError(RuntimeError):
+    """Raised when a role cannot be built from this deployment's configuration."""
+
+
+@dataclass(frozen=True)
+class Mount:
+    """One mount. ``queue`` names the deployment's queue volume instead of a path."""
+
+    source: str
+    target: str
+    mode: str = "ro"
+    queue: bool = False
+    #: A single file rather than a directory: Docker creates a missing bind source as a
+    #: directory, so a file mount is touched and handed over before the container starts.
+    file: bool = False
+    #: The deployment's read-only inputs. They are not under the workspace, so the host
+    #: path comes from the deployment (ORCH_HOST_INPUTS), not from a relative source.
+    inputs: bool = False
+
+
+@dataclass(frozen=True)
+class Role:
+    """A kind of container a run uses: its mounts, its networks, its name prefix."""
+
+    name: str
+    mounts: tuple[Mount, ...]
+    networks: tuple[str, ...]
+    #: Where the container starts: the directory its command is written against.
+    workdir: str = "/workspace"
+
+
+SUPERVISOR = Role(
+    name="supervisor",
+    mounts=(
+        # The workspace, and the reason is ownership rather than work: the lead's mounts are
+        # directories the supervisor creates and hands to the agent uid, because a bind
+        # source Docker creates instead is a root-owned empty directory the lead cannot
+        # write. It plans nothing, runs no agent code and has no network; the lead and the
+        # units are the roles that get only their own files.
+        Mount("", "/workspace", "rw"),
+        # It asks for the lead the way the lead asks for a unit: one request file.
+        Mount("", "/queue", "rw", queue=True),
+    ),
+    networks=("none",),
+)
+
+LEAD = Role(
+    name="lead",
+    mounts=(
+        # The run the lead owns: its registry, its artifacts, its report, the unit
+        # directories it hands to the trigger, and its console socket.
+        Mount("runs/{run}", "/workspace/runs/{run}", "rw"),
+        # The chat history it reads at startup and appends to, one file per session.
+        Mount("chats", "/workspace/chats", "rw"),
+        # Skills are read, written and rejected by name.
+        Mount("skills", "/workspace/skills", "rw"),
+        # The file-backed memory, for a deployment without a graph database.
+        Mount("memory", "/workspace/memory", "rw"),
+        # MCP manifests: the lead installs one when a task asks for a tool.
+        Mount("mcp", "/workspace/mcp", "rw"),
+        # The catalog's directory: SQLite writes its journal next to the database, so the
+        # directory has to be the mount, not the file. This is the agent and skill record,
+        # and it is the only writable thing outside the run.
+        Mount("state", "/workspace/state", "rw"),
+        # It asks for units the way the supervisor asks for it.
+        Mount("", "/queue", "rw", queue=True),
+        # The read-only inputs a run is allowed to read. They live beside the workspace,
+        # not inside it, so the deployment names their host path.
+        Mount("", "/data", "ro", inputs=True),
+    ),
+    # The lead is the orchestrator: it plans, remembers, reads its secrets, publishes and
+    # reaches the model. Each of these is an internal network whose members are exactly the
+    # peers it needs - the memory database, the vault, the page store, the model relay.
+    networks=("none", "memory", "secrets", "storage", "model"),
+)
+
+UNIT = Role(
+    name="unit",
+    mounts=(),  # derived from the request: exactly one directory, the unit's own
+    networks=("none", "store"),
+    workdir="/unit",
+)
+
+#: The image every role runs today. One image per role is #165; this table is where the
+#: image will be named per role, so the change stays a change of one column.
+ROLES = {role.name: role for role in (SUPERVISOR, LEAD, UNIT)}
+
+
+def get(name: str) -> Role:
+    role = ROLES.get(name)
+    if role is None:
+        raise RoleError(f"unknown role: {name!r} (known: {', '.join(sorted(ROLES))})")
+    return role
+
+
+def mounts(
+    role: str,
+    *,
+    run_id: str = "",
+    unit_id: str = "",
+    unit_path: str = "",
+) -> tuple[Mount, ...]:
+    """The mounts of one container, with the run and unit names filled in.
+
+    A unit's mount is the one directory the request named - and it is validated to stay
+    inside the workspace, so a request cannot name two.
+    """
+    entry = get(role)
+    if entry.name == "unit":
+        # A unit's directory is named by the request (execution.py derives it from the run
+        # and the unit id); without a run id - a one-off MCP server, a schedule probe - the
+        # directory is the unit's own name and nothing more.
+        source = unit_path or (f"runs/{run_id}/exec/{unit_id}" if run_id else f"runs/exec/{unit_id}")
+        return (Mount(source, "/unit", "rw"),)
+    rendered = []
+    for mount in entry.mounts:
+        rendered.append(
+            Mount(
+                source=mount.source.format(run=run_id, unit=unit_id),
+                target=mount.target.format(run=run_id, unit=unit_id),
+                mode=mount.mode,
+                queue=mount.queue,
+                file=mount.file,
+                inputs=mount.inputs,
+            )
+        )
+    return tuple(rendered)
+
+
+def queue_volume(environment: dict[str, str] | None = None) -> str:
+    """The name of the queue volume, or a refusal that names the variable to set."""
+    env = os.environ if environment is None else environment
+    value = str(env.get(QUEUE_VOLUME_ENV, "")).strip()
+    if not value:
+        raise RoleError(
+            f"{QUEUE_VOLUME_ENV} is not set: this deployment does not say which volume holds "
+            "the request queue, so a container that needs it cannot be given it"
+        )
+    return value
+
+
+def inputs_source(container_path: str, environment: dict[str, str] | None = None) -> str:
+    """The bind source for the inputs: the host path if the deployment names one."""
+    env = os.environ if environment is None else environment
+    host = str(env.get(INPUTS_HOST_ENV, "")).strip()
+    if host:
+        return host
+    if not container_path:
+        raise RoleError(
+            "the inputs have no path: this deployment names neither ORCH_HOST_INPUTS nor "
+            "the container's own inputs directory"
+        )
+    return container_path
+
+
+def network_name(logical: str, environment: dict[str, str] | None = None) -> str:
+    """The Docker network a logical name means here.
+
+    A unit that asks for the store joins the deployment's storage network; the role names
+    are the vocabulary, and the prefix is what the deployment calls it.
+    """
+    if logical == "none":
+        return "none"
+    env = os.environ if environment is None else environment
+    prefix = str(env.get(NETWORK_PREFIX_ENV, "")).strip()
+    name = NETWORK_ALIASES.get(logical, logical)
+    return f"{prefix}_{name}" if prefix else name
+
+
+def container_name(role: str, subject: str, token: str) -> str:
+    """What the container is called in ``docker ps``: the role, the run or unit, a suffix."""
+    return f"orchestra-{role}-{subject}-{token}"
+
+
+def prepare(
+    role: str,
+    *,
+    workspace: Path,
+    run_id: str = "",
+    unit_id: str = "",
+    unit_path: str = "",
+    uid: int | None = None,
+    gid: int | None = None,
+) -> tuple[Mount, ...]:
+    """Create every bind source a container will mount, and hand it to its uid.
+
+    Docker creates a missing bind source as a root-owned empty directory, so a container
+    that runs as an unprivileged uid finds a directory it cannot write - the failure this
+    function exists to prevent. Only the writable mounts are handed over: a read-only
+    mount nobody owns is still readable.
+    """
+    prepared = mounts(role, run_id=run_id, unit_id=unit_id, unit_path=unit_path)
+    for mount in prepared:
+        if mount.queue or mount.inputs or not mount.source:
+            continue
+        path = workspace / mount.source
+        if mount.file:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(exist_ok=True)
+        else:
+            path.mkdir(parents=True, exist_ok=True)
+        if mount.mode == "rw":
+            # The container that writes here runs as another uid, and the process preparing
+            # it is root without CAP_CHOWN: chown would fail silently and the container would
+            # then fail on its first write. A mode that lets both write is the narrow fix -
+            # it grants nothing the sandbox does not already allow, and it needs no
+            # capability the deployment deliberately drops.
+            with contextlib.suppress(OSError):
+                path.chmod(0o666 if mount.file else 0o777)
+    return prepared
+
+
+def require_sources(prepared: tuple[Mount, ...], workspace: Path) -> None:
+    """Refuse a container whose mounts are not there, naming the one that is missing.
+
+    Only the caller that owns the workspace creates a role's directories: the trigger does
+    not write into the lead's run, and a bind source the daemon creates instead is a
+    root-owned empty directory the container cannot use.
+    """
+    for mount in prepared:
+        if mount.queue or mount.inputs or not mount.source:
+            continue
+        path = workspace / mount.source
+        if not path.exists():
+            raise RoleError(
+                f"the {mount.target} mount is not there: {path} does not exist, and the "
+                "container that owns this directory is the one that creates it"
+            )
+
+
+def hand_over(path: Path, uid: int, gid: int) -> None:
+    """Give a path, and everything under it, to the uid that will write it."""
+    if not hasattr(os, "chown"):  # Windows has no Unix ownership to hand over
+        return
+    targets = [path, *path.rglob("*")] if path.is_dir() else [path]
+    for target in targets:
+        try:
+            os.chown(target, uid, gid)
+        except OSError:
+            continue

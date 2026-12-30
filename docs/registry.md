@@ -1,6 +1,6 @@
 # Registry, sessions and the console
 
-Everything a run does is written to one append-only catalog, `workspace/catalog.sqlite`.
+Everything a run does is written to one append-only catalog, `workspace/state/catalog.sqlite`.
 It holds four things:
 
 | Table | What it is | Authoritative? |
@@ -47,7 +47,7 @@ That single writer is what keeps the chain linear.
 **Not guaranteed:**
 
 - **Rewrite of the whole file.** A process with write access to
-  `workspace/catalog.sqlite` can drop the triggers, rewrite rows and recompute every
+  `workspace/state/catalog.sqlite` can drop the triggers, rewrite rows and recompute every
   hash. The chain would then verify. Detecting that needs an **anchor**: publish the
   head hash somewhere the agents cannot write - a commit, a timestamping service, a
   log on another machine - and compare. The console shows the head hash for exactly

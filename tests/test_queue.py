@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from orchestra.launcher import ContainerRequest
-from orchestra.queue import QueueError, await_result, handle_one, submit
+from orchestra.queue import QueueError, await_result, handle_one, serve, submit
 
 
 class FakeRunner:
@@ -99,6 +99,88 @@ class QueueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConcurrencyTest(unittest.TestCase):
+    """The trigger runs several requests at once, and that is not a detail.
+
+    The lead is a container now (#166), and its own request holds a worker for the whole
+    run. With one worker, the units the lead asks for wait for a trigger that is waiting
+    for the lead: a deadlock that looks like a slow demo.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.queue = root / "queue"
+        self.workspace = root / "workspace"
+        self.workspace.mkdir()
+        self.store = self.workspace / "catalog.sqlite"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_two_requests_are_processed_at_the_same_time(self) -> None:
+        import threading
+
+        together = threading.Barrier(2, timeout=10)
+
+        class Completed:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+
+        def runner(args: list[str], **kwargs: object) -> object:
+            if "run" in args[:2]:
+                together.wait()  # both containers are running at once, or this raises
+            return Completed()
+
+        first = submit(self.queue, ContainerRequest(
+            unit_id="lead-run-1", image="orchestra-demo:local", argv=["python", "-V"], role="unit",
+        ))
+        second = submit(self.queue, ContainerRequest(
+            unit_id="unit-1", image="orchestra-demo:local", argv=["python", "-V"], role="unit",
+        ))
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        thread = threading.Thread(
+            target=serve,
+            args=(self.queue,),
+            kwargs={
+                "workspace": self.workspace,
+                "store": self.store,
+                "runner": runner,
+                "stop": stop,
+            },
+            daemon=True,
+        )
+        thread.start()
+        self.assertTrue(await_result(self.queue, first, timeout=10)["ok"])
+        self.assertTrue(await_result(self.queue, second, timeout=10)["ok"])
+        stop.set()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive(), "the trigger loop did not stop")
+
+    def test_the_two_directories_are_writable_by_both_sides(self) -> None:
+        # The supervisor writes as root and the lead as the agent uid: a 0755 directory
+        # created by the first makes the second unable to ask for a unit at all.
+        from orchestra.queue import _dirs
+
+        requests, results = _dirs(self.queue)
+        for directory in (requests, results):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o777, directory)
+
+    def test_a_claimed_request_is_not_handled_twice(self) -> None:
+        from orchestra.queue import claim
+
+        request_id = submit(self.queue, ContainerRequest(
+            unit_id="u9", image="python:3.12-slim", argv=["python", "-c", "print(1)"],
+        ))
+        requests, _ = self.queue / "requests", self.queue / "results"
+        claimed = claim(requests)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed.name, f"{request_id}.json.claimed")
+        self.assertIsNone(claim(requests))
 
 
 class SecretHandoverTests(unittest.TestCase):

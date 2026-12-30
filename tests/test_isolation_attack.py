@@ -17,8 +17,9 @@ from pathlib import Path
 from unittest import mock
 
 from orchestra.catalog import open_catalog
-from orchestra.cli import _assert_the_store_resists_agent_code, _hand_back_artifacts
+from orchestra.cli import _assert_the_store_resists_agent_code
 from orchestra.config import Config
+from orchestra.supervisor import hand_back_artifacts as _hand_back_artifacts
 
 
 class IsolationAttackTest(unittest.TestCase):

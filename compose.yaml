@@ -99,7 +99,14 @@ services:
       # The daemon resolves bind sources on the host: the trigger must know the host
       # path of ./workspace or the sibling gets an empty mount.
       ORCH_HOST_WORKSPACE: ${ORCH_HOST_WORKSPACE:-}
+      # And the host path of the inputs: the lead container mounts them read-only.
+      ORCH_HOST_INPUTS: ${ORCH_HOST_INPUTS:-}
       ORCH_LAUNCHER_IMAGE: orchestra-demo:local
+      # The lead container needs the queue volume and the deployment's networks, and the
+      # trigger is what creates it. These two names are the compose project's own, which is
+      # why `name:` above and these two lines have to agree: a test asserts that they do.
+      ORCH_QUEUE_VOLUME: multi-agent-orchestration_queue
+      ORCH_NETWORK_PREFIX: multi-agent-orchestration
     network_mode: none
     read_only: true
     tmpfs:
@@ -124,6 +131,14 @@ services:
   orchestra:
     <<: *orchestra
     profiles: ["demo"]
+    # The supervisor is what a person starts: it creates the run, creates and hands over
+    # the directories the lead will mount, starts the lead through the trigger, waits for
+    # it and exits with the run's code (#166). The workspace is mounted for that ownership
+    # step, not for work: it plans nothing and runs no agent code. The lead and the units
+    # get their own lists, in src/orchestra/roles.py.
+    volumes:
+      - ./workspace:/workspace
+      - queue:/queue
     # Long-term memory lives in Neo4j, so this container is no longer on no network at
     # all: it joins `memory`, an internal network whose only other member is the
     # database. No gateway, no route out, one reachable peer. That is a real weakening
@@ -137,7 +152,7 @@ services:
       # to fall back to (#166), and a run that cannot start a unit fails instead.
       trigger:
         condition: service_started
-    environment:
+    environment: &demo-environment
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       ORCH_VAULT_URL: "http://openbao:8200"
@@ -148,6 +163,10 @@ services:
       ORCH_S3_BUCKET: pages
       # The queue the trigger drains: this is what makes a run start one container per unit.
       ORCH_QUEUE_DIR: /queue
+      # The networks the lead container may join, in the order it joins them. The lead is
+      # the orchestrator now, so it is the one that reaches the database, the vault and the
+      # store; the supervisor only holds the configuration that says so.
+      ORCH_LEAD_NETWORKS: memory,secrets,storage
       # Not enabled yet: the store still refuses to mint a unit's credential (#162), and a
       # demo that cannot start a unit is worse than a demo that keeps the directory. Set it to
       # "1" to exercise the store once that issue is closed.
@@ -170,6 +189,20 @@ services:
       ORCH_AGENT_GID: "10001"
       ORCH_UID: "${ORCH_UID:-1000}"
       ORCH_GID: "${ORCH_GID:-1000}"
+
+  # Operator commands, not runs: catalog, skills, vault, schedule, export, report, mcp,
+  # isolation-check. They read and write the whole workspace, so they are a service of their
+  # own - the supervisor above must not have those files, and this one never plans a run.
+  orchestra-cli:
+    <<: *orchestra
+    profiles: ["demo"]
+    networks: [memory, secrets, storage]
+    environment: *demo-environment
+    depends_on:
+      - neo4j
+      - openbao
+      - seaweedfs
+      - trigger
 
   # The model relay. orchestra-llm's network is internal: true, so it has no gateway,
   # and on Docker Desktop host-gateway is an address off that network ("Network is
@@ -208,6 +241,12 @@ services:
   orchestra-llm:
     <<: *orchestra
     profiles: ["llm"]
+    # The same supervisor as the demo profile, with the real model behind it: it creates the
+    # run, hands the lead its directories, starts it and exits with the run's code. Same two
+    # mounts, for the same reason.
+    volumes:
+      - ./workspace:/workspace
+      - queue:/queue
     # No extra_hosts here: host.docker.internal must resolve to the relay on the
     # internal network, not to a host address this container has no route to.
     networks:
@@ -225,8 +264,15 @@ services:
       - neo4j
       - openbao
       - memory-curator
+      # The lead container is started through the trigger, in this profile too.
+      - trigger
     environment: &llm-environment
+      # The supervisor starts the lead container through the trigger, so it needs the queue
+      # in this profile too: the queue is how a container is asked for, not a demo detail.
+      ORCH_QUEUE_DIR: /queue
       ORCH_CURATION_DIR: /workspace/.curation
+      # This profile has a model relay to reach, so the lead joins one more network.
+      ORCH_LEAD_NETWORKS: memory,secrets,storage,model
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       ORCH_VAULT_URL: "http://openbao:8200"
@@ -261,6 +307,20 @@ services:
       ORCH_AGENT_GID: "10001"
       ORCH_UID: ${ORCH_UID:-1000}
       ORCH_GID: ${ORCH_GID:-1000}
+
+  # The llm profile's operator container: the same commands as orchestra-cli, plus the
+  # model network that `netcheck` exists to describe.
+  orchestra-llm-cli:
+    <<: *orchestra
+    profiles: ["llm"]
+    networks: [model, memory, secrets, storage]
+    environment: *llm-environment
+    depends_on:
+      - modelrelay
+      - neo4j
+      - openbao
+      - seaweedfs
+      - trigger
 
   # The run container is disposable. A single consumer finishes queued reviews
   # even after the person leaves the chat, without access to the trigger queue.

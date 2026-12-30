@@ -18,8 +18,10 @@ being executed.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import secrets
+import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -29,6 +31,11 @@ from .launcher import ContainerRequest, LaunchOutcome, LaunchRefused, execute
 
 POLL_INTERVAL_S = 0.1
 DEFAULT_TIMEOUT_S = 900.0
+#: How many requests the trigger runs at once. One is not enough now that the lead is a
+#: container: the lead's own request occupies the trigger for the whole run, and the units
+#: the lead asks for arrive while it is still running. Handled one at a time, the lead waits
+#: for a trigger that is waiting for the lead - a deadlock that looks like a slow demo.
+TRIGGER_WORKERS = 8
 
 
 class QueueError(RuntimeError):
@@ -36,10 +43,20 @@ class QueueError(RuntimeError):
 
 
 def _dirs(queue_dir: Path) -> tuple[Path, Path]:
+    """The two directories both sides of the queue write into.
+
+    They are shared between processes that do not share a uid: the supervisor asks for the
+    lead as root, the lead asks for its units as the agent uid. A directory created 0755 by
+    the first of them is one the other cannot write into, and the failure reads as "the unit
+    never started". So both are world-writable, and the files keep their own modes: a
+    request is 0600 to its writer, a result is readable because its reader is another uid.
+    """
     requests = queue_dir / "requests"
     results = queue_dir / "results"
-    requests.mkdir(parents=True, exist_ok=True)
-    results.mkdir(parents=True, exist_ok=True)
+    for directory in (requests, results):
+        directory.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            directory.chmod(0o777)
     return requests, results
 
 
@@ -85,14 +102,26 @@ def await_result(queue_dir: Path, request_id: str, timeout: float = DEFAULT_TIME
     raise QueueError(f"no answer from the trigger after {timeout}s for request {request_id}")
 
 
+def claim(requests: Path) -> Path | None:
+    """Take the oldest request, atomically, so two workers never run the same one."""
+    for path in sorted(requests.glob("*.json")):
+        claimed = path.with_suffix(".json.claimed")
+        try:
+            path.rename(claimed)
+        except OSError:  # another worker claimed it first
+            continue
+        return claimed
+    return None
+
+
 def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = None) -> str | None:
     """Process the oldest request. Returns the request id, or None when idle."""
     requests, results = _dirs(queue_dir)
-    pending = sorted(path for path in requests.glob("*.json"))
-    if not pending:
+    claimed = claim(requests)
+    if claimed is None:
         return None
-    path = pending[0]
-    request_id = path.stem
+    path = claimed
+    request_id = claimed.name[: -len(".json.claimed")]
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         request = ContainerRequest(
@@ -100,6 +129,10 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
             image=str(payload["image"]),
             argv=[str(part) for part in payload["argv"]],
             unit_path=str(payload.get("unit_path", "")),
+            role=str(payload.get("role", "unit")),
+            run_id=str(payload.get("run_id", "")),
+            inputs=str(payload.get("inputs", "")),
+            extra_networks=tuple(str(name) for name in payload.get("extra_networks", ())),
             timeout_s=int(payload.get("timeout_s", 30)),
             network=str(payload.get("network", "none")),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),
@@ -118,6 +151,11 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
         answer = {"ok": False, "error": f"bad request: {exc}"}
     except LaunchRefused as exc:
         answer = {"ok": False, "refused": str(exc)}
+    except OSError as exc:
+        # A request that cannot be run must still be answered: a caller that gets no answer
+        # waits for its whole timeout and reports nothing a person can act on. This comes
+        # after LaunchRefused, which is an OSError too and must stay a refusal.
+        answer = {"ok": False, "error": str(exc)}
     except QueueError as exc:  # pragma: no cover - defensive
         answer = {"ok": False, "error": str(exc)}
     target = results / f"{request_id}.json"
@@ -128,8 +166,36 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
     return request_id
 
 
-def serve(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = None) -> None:
-    """The trigger loop. The only process that holds the Docker socket."""
-    while True:
-        if handle_one(queue_dir, workspace=workspace, store=store, runner=runner) is None:
-            time.sleep(POLL_INTERVAL_S)
+def serve(
+    queue_dir: Path,
+    *,
+    workspace: Path,
+    store: Path,
+    runner: Any = None,
+    workers: int = TRIGGER_WORKERS,
+    stop: Any = None,
+) -> None:
+    """The trigger loop. The only process that holds the Docker socket.
+
+    Several requests run at once, and the pool is bounded: a trigger that ran one request
+    at a time would be held by the lead's own container for the whole run, and the units
+    that lead asks for would never start.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run_one() -> str | None:
+        try:
+            return handle_one(queue_dir, workspace=workspace, store=store, runner=runner)
+        except Exception as exc:  # noqa: BLE001 - one request must not stop the trigger
+            print(f"trigger: a request failed: {exc}", file=sys.stderr, flush=True)
+            return ""
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        running: set[Any] = set()
+        while stop is None or not stop.is_set():
+            finished = {future for future in running if future.done()}
+            running -= finished
+            if any(future.result() is None for future in finished):
+                time.sleep(POLL_INTERVAL_S)  # nothing to do right now
+            while len(running) < workers:
+                running.add(pool.submit(run_one))

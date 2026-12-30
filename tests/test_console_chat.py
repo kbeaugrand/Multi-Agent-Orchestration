@@ -25,9 +25,9 @@ from orchestra.cli import (
     _cmd_demo,
     _cmd_run,
     _cmd_session,
-    _hand_back_artifacts,
 )
 from orchestra.console_link import ConsoleServer, _lines, discover, probe
+from orchestra.supervisor import hand_back_artifacts as _hand_back_artifacts
 
 
 class DetachTest(unittest.TestCase):
@@ -368,21 +368,24 @@ class DemoAndRequestTest(unittest.TestCase):
     def test_run_without_a_task_refuses_instead_of_running_the_demo(self) -> None:
         err = io.StringIO()
         with redirect_stderr(err), mock.patch("sys.stdin") as stdin, mock.patch(
-            "orchestra.agents.lead.Lead"
-        ) as lead:
+            "orchestra.supervisor.supervise"
+        ) as supervise:
             stdin.isatty.return_value = True
             code = _cmd_run(type("Args", (), {"task": None})())
         self.assertEqual(code, 2)
-        lead.assert_not_called()
+        supervise.assert_not_called()
         self.assertIn("orchestra demo", err.getvalue())
 
     def test_run_takes_the_task_from_stdin(self) -> None:
+        # The task reaches the supervisor, which is the process that starts the lead
+        # container with it: the lead itself is no longer started here.
         stdin = io.StringIO("summarise the sample repo")
-        with mock.patch("sys.stdin", stdin), mock.patch("orchestra.agents.lead.Lead") as lead:
-            lead.return_value.execute.return_value = {"status": "accepted"}
+        with mock.patch("sys.stdin", stdin), mock.patch(
+            "orchestra.supervisor.supervise", return_value=0
+        ) as supervise:
             code = _cmd_run(type("Args", (), {"task": None})())
         self.assertEqual(code, 0)
-        self.assertEqual(lead.call_args.args[1], "summarise the sample repo")
+        self.assertEqual(supervise.call_args.args[1], "summarise the sample repo")
 
     def test_handing_back_artifacts_does_nothing_where_there_is_no_uid(self) -> None:
         # `os.geteuid` does not exist on Windows, and neither does the ownership this

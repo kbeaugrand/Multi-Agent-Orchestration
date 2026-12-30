@@ -25,6 +25,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import roles
+from .roles import Mount, RoleError
+
 IMAGE_ALLOWLIST = frozenset(
     {
         "orchestra-demo:local",
@@ -34,6 +37,9 @@ IMAGE_ALLOWLIST = frozenset(
 
 UNIT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MAX_TIMEOUT_S = 900
+#: Creating a container and attaching a network are one call to the daemon, not a run:
+#: a slow image pull is not what this bounds, and a stuck daemon must not hold the trigger.
+CONNECT_TIMEOUT_S = 120
 TMPFS = "/tmp:rw,noexec,nosuid,size=32m"  # noqa: S108 - a container tmpfs, not the host's
 
 # Matched as prefixes, so ``--network=host`` is caught as well as ``--network host``.
@@ -68,9 +74,21 @@ class ContainerRequest:
     unit_id: str
     image: str
     argv: list[str]
-    unit_path: str = ""  # relative to the workspace; defaults to runs/exec/<unit_id>
+    #: Which role the container plays: a unit, the lead. The role decides the mounts and
+    #: the networks, so a caller chooses a role rather than a shape.
+    role: str = "unit"
+    #: The run the container belongs to. Every role's mounts are relative to it.
+    run_id: str = ""
+    #: The inputs path as this process sees it. A role that mounts the inputs needs it,
+    #: and the deployment's host path (ORCH_HOST_INPUTS) wins when it is set.
+    inputs: str = ""
+    unit_path: str = ""  # relative to the workspace; a unit's own directory
     timeout_s: int = 30
     network: str = "none"
+    #: Networks beyond the first. A Docker container joins one network when it is created
+    #: and the rest afterwards, which is why the launcher creates and starts in two steps
+    #: for a role that needs more than one.
+    extra_networks: tuple[str, ...] = ()
     secrets: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
     #: Environment the container reads but that never appears in argv: `docker run --env NAME`
@@ -91,6 +109,14 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
     """Refuse anything that would give the container a way out."""
     if not UNIT.match(request.unit_id):
         raise LaunchRefused(f"invalid unit id: {request.unit_id!r}")
+    try:
+        role = roles.get(request.role)
+    except RoleError as exc:
+        raise LaunchRefused(str(exc)) from None
+    if request.run_id and not re.match(r"^[a-z0-9][a-z0-9-]{5,40}$", request.run_id):
+        raise LaunchRefused(f"invalid run id: {request.run_id!r}")
+    if role.name != "unit" and not request.run_id:
+        raise LaunchRefused(f"a {role.name} container needs the run it belongs to")
     if request.unit_path:
         candidate = Path(request.unit_path)
         if candidate.is_absolute() or ".." in candidate.parts:
@@ -104,8 +130,13 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
     for token in request.argv:
         if any(token.startswith(prefix) for prefix in FORBIDDEN_PREFIXES):
             raise LaunchRefused(f"argv may not carry container flags: {token!r}")
-    if request.network not in {"none", "model", "store"}:
-        raise LaunchRefused(f"network not allowed: {request.network!r}")
+    if request.network not in role.networks:
+        raise LaunchRefused(f"network not allowed for a {role.name}: {request.network!r}")
+    for extra in request.extra_networks:
+        if extra not in role.networks:
+            raise LaunchRefused(f"network not allowed for a {role.name}: {extra!r}")
+    if len({request.network, *request.extra_networks}) != len([request.network, *request.extra_networks]):
+        raise LaunchRefused("a network is asked for twice")
     if not 1 <= request.timeout_s <= MAX_TIMEOUT_S:
         raise LaunchRefused(f"timeout out of range: {request.timeout_s}")
     for key in request.env:
@@ -137,25 +168,22 @@ def docker_args(
     request: ContainerRequest,
     *,
     workspace: Path,
-    unit_dir: Path,
     name: str,
+    mounts: tuple[Mount, ...],
+    network: str = "none",
     host_workspace: Path | None = None,
+    verb: str = "run",
 ) -> list[str]:
-    """Build the ``docker run`` argv for a validated request.
+    """Build the ``docker`` argv for a validated request.
 
     Everything that keeps the container small is set here and cannot be overridden
-    by the caller: no privileged, no capabilities, no network unless declared, one
-    bind mount, a read-only root, a pids limit, and ``--rm`` so nothing survives.
+    by the caller: no privileged, no capabilities, no network unless the role declares
+    one, only the role's own mounts, a read-only root, a pids limit, and ``--rm`` so
+    nothing survives.
     """
-    # The daemon resolves bind sources on the host, not inside this container. When
-    # the launcher runs in a container with the workspace mounted, the host path of
-    # that same directory must be passed in, or the sibling gets an empty mount.
-    bind_source = unit_dir
-    if host_workspace is not None:
-        bind_source = Path(host_workspace) / unit_dir.relative_to(workspace)
     args = [
         "docker",
-        "run",
+        verb,
         "--rm",
         # -i only when there is something to say: a command with no stdin should not
         # wait on a stream nobody will close.
@@ -163,7 +191,7 @@ def docker_args(
         "--name",
         name,
         "--network",
-        request.network,
+        network,
         "--read-only",
         "--cap-drop",
         "ALL",
@@ -176,16 +204,29 @@ def docker_args(
         "--user",
         "10001:10001",
         "--workdir",
-        "/unit",
+        roles.get(request.role).workdir,
         "--tmpfs",
         TMPFS,  # noexec, nosuid, bounded: a scratch space, not a hiding place
         # The image's own entrypoint would swallow the command, so the first argv
         # element becomes the entrypoint and the rest its arguments.
         "--entrypoint",
         request.argv[0],
-        "-v",
-        f"{bind_source}:/unit:rw",
     ]
+    for mount in mounts:
+        if mount.queue:
+            # A named volume: the daemon resolves it, not this container's filesystem.
+            source = roles.queue_volume()
+        elif mount.inputs:
+            source = roles.inputs_source(request.inputs)
+        elif host_workspace is not None:
+            # The daemon resolves bind sources on the host, not inside this container.
+            # When the launcher runs in a container with the workspace mounted, the host
+            # path of that same directory must be passed in, or the sibling gets an empty
+            # mount.
+            source = str(Path(host_workspace) / mount.source)
+        else:
+            source = str(workspace / mount.source)
+        args += ["-v", f"{source}:{mount.target}:{mount.mode}"]
     for key, value in sorted(request.env.items()):
         args += ["--env", f"{key}={value}"]
     # Name only: the value travels in the docker client's environment, never in argv.
@@ -225,35 +266,117 @@ def execute(
         # vault. Refusing is better than silently dropping them and pretending.
         raise LaunchRefused("secret references are not wired into the launcher yet")
 
-    relative = request.unit_path or f"runs/exec/{request.unit_id}"
-    unit_dir = workspace / relative
-    unit_dir.mkdir(parents=True, exist_ok=True)
-    name = f"orchestra-unit-{request.unit_id}-{_secrets.token_hex(4)}"
+    role = roles.get(request.role)
+    try:
+        if role.name == "unit":
+            # A unit's directory is created here: the request names it and nothing else
+            # owns it. Every other role is prepared by the process that owns the workspace
+            # (the supervisor), and the trigger only checks that it is there - it must not
+            # write into another container's run directory.
+            prepared = roles.prepare(
+                request.role,
+                workspace=workspace,
+                run_id=request.run_id,
+                unit_id=request.unit_id,
+                unit_path=request.unit_path,
+            )
+        else:
+            prepared = roles.mounts(
+                request.role,
+                run_id=request.run_id,
+                unit_id=request.unit_id,
+                unit_path=request.unit_path,
+            )
+            roles.require_sources(prepared, workspace)
+        if any(mount.queue for mount in prepared):
+            # Fail here, as a refusal with a reason, rather than inside the argv builder.
+            roles.queue_volume()
+        if any(mount.inputs for mount in prepared):
+            roles.inputs_source(request.inputs)
+    except (RoleError, OSError) as exc:
+        raise LaunchRefused(str(exc)) from None
+    networks = [roles.network_name(name) for name in (request.network, *request.extra_networks)]
+    name = roles.container_name(role.name, request.unit_id, _secrets.token_hex(4))
     host_workspace = os.environ.get("ORCH_HOST_WORKSPACE", "").strip()
-    args = docker_args(
-        request,
-        workspace=workspace,
-        unit_dir=unit_dir,
-        name=name,
-        host_workspace=Path(host_workspace) if host_workspace else None,
-    )
+    host = Path(host_workspace) if host_workspace else None
+    if host is None and any(not mount.queue and not mount.inputs for mount in prepared):
+        # The daemon resolves a bind source on the host, not inside this container. Without
+        # the host path the sibling gets an empty directory, and the failure surfaces much
+        # later as "no such file" inside a container nobody is looking at. It is a refusal
+        # only where the two differ: on a bare host the paths are the same ones.
+        inside = Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+        if inside:
+            raise LaunchRefused(
+                "ORCH_HOST_WORKSPACE is not set: this trigger runs in a container, and the "
+                "daemon would resolve the bind source on the host, giving the container an "
+                "empty mount"
+            )
     secret_env = dict(request.secret_env)
     for key, path in request.secret_env_files.items():
         secret_env[key] = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
+    # The values of `--env NAME` come from here. The launcher's own environment is
+    # passed through so docker keeps finding its configuration.
+    docker_env = {**os.environ, **secret_env}
     started = clock()
     timed_out = False
     try:
-        completed = runner(
-            args,
-            capture_output=True,
-            timeout=request.timeout_s,
-            check=False,
-            text=True,
-            # The values of `--env NAME` come from here. The launcher's own environment is
-            # passed through so docker keeps finding its configuration.
-            env={**os.environ, **secret_env},
-            **({"input": request.stdin} if request.stdin else {}),
-        )
+        if len(networks) == 1:
+            args = docker_args(
+                request, workspace=workspace, name=name, mounts=prepared,
+                network=networks[0], host_workspace=host,
+            )
+            completed = runner(
+                args,
+                capture_output=True,
+                timeout=request.timeout_s,
+                check=False,
+                text=True,
+                env=docker_env,
+                **({"input": request.stdin} if request.stdin else {}),
+            )
+        else:
+            # A container joins one network when it is created; the rest are attached
+            # before it starts. The lead needs the memory database, the vault, the store
+            # and the model relay, and merging those into one network would make each of
+            # them reachable from the others - which is what the split prevents.
+            created = runner(
+                docker_args(
+                    request, workspace=workspace, name=name, mounts=prepared,
+                    network=networks[0], host_workspace=host, verb="create",
+                ),
+                capture_output=True,
+                timeout=CONNECT_TIMEOUT_S,
+                check=False,
+                text=True,
+                env=docker_env,
+            )
+            if int(created.returncode) != 0:
+                raise LaunchRefused(
+                    f"docker create failed: {(created.stderr or created.stdout or '').strip()[:400]}"
+                )
+            for extra in networks[1:]:
+                attached = runner(
+                    ["docker", "network", "connect", extra, name],
+                    capture_output=True,
+                    timeout=CONNECT_TIMEOUT_S,
+                    check=False,
+                    text=True,
+                    env=docker_env,
+                )
+                if int(attached.returncode) != 0:
+                    runner(["docker", "rm", "-f", name], capture_output=True, check=False)
+                    raise LaunchRefused(
+                        f"the container could not join {extra}: "
+                        f"{(attached.stderr or attached.stdout or '').strip()[:400]}"
+                    )
+            completed = runner(
+                ["docker", "start", "-a", name],
+                capture_output=True,
+                timeout=request.timeout_s,
+                check=False,
+                text=True,
+                env=docker_env,
+            )
         code = int(completed.returncode)
         out, err = completed.stdout or "", completed.stderr or ""
     except subprocess.TimeoutExpired as exc:
@@ -291,6 +414,9 @@ def handle(line: str, *, workspace: Path, store: Path, runner: Any = subprocess.
             unit_id=str(payload["unit_id"]),
             image=str(payload["image"]),
             argv=[str(part) for part in payload["argv"]],
+            role=str(payload.get("role", "unit")),
+            run_id=str(payload.get("run_id", "")),
+            extra_networks=tuple(str(name) for name in payload.get("extra_networks", ())),
             timeout_s=int(payload.get("timeout_s", 30)),
             network=str(payload.get("network", "none")),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),
