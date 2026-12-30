@@ -208,3 +208,63 @@ class SecretHandoverTests(unittest.TestCase):
             path = Path(payload["secret_env_files"]["ORCH_S3_SECRET_KEY"])
             self.assertEqual(path.read_text(encoding="utf-8"), "MINTEDSECRET")
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_the_secrets_directory_is_shared_but_not_readable_or_listable(self) -> None:
+        """Two uids write to the queue volume; the credentials directory serves both (#211).
+
+        `0700` made the first uid the owner and refused every other one, which is what a run
+        crashed on. Write and execute without read lets the other uid create its own file and
+        still list nothing; the sticky bit keeps it from removing a file it does not own.
+        """
+        import stat
+
+        with tempfile.TemporaryDirectory() as folder:
+            queue_dir = Path(folder)
+            request = ContainerRequest(
+                unit_id="u1", image="python:3.12-slim", argv=["python", "-c", "print(1)"],
+                secret_env={"ORCH_API_KEY": "MINTEDSECRET"},
+            )
+            submit(queue_dir, request)
+            mode = stat.S_IMODE((queue_dir / "secrets").stat().st_mode)
+            self.assertEqual(mode, 0o1733)
+            self.assertTrue(mode & stat.S_ISVTX, "the sticky bit is what protects a pending file")
+
+    def test_a_legacy_secrets_directory_is_made_shared_again(self) -> None:
+        """A directory an older version created with 0700 is fixed on the next write."""
+        import stat
+
+        with tempfile.TemporaryDirectory() as folder:
+            queue_dir = Path(folder)
+            legacy = queue_dir / "secrets"
+            legacy.mkdir(mode=0o700)
+            legacy.chmod(0o700)
+            submit(
+                queue_dir,
+                ContainerRequest(
+                    unit_id="u1", image="python:3.12-slim", argv=["python", "-c", "print(1)"],
+                    secret_env={"ORCH_API_KEY": "MINTEDSECRET"},
+                ),
+            )
+            self.assertEqual(stat.S_IMODE(legacy.stat().st_mode), 0o1733)
+
+    def test_an_unwritable_secrets_directory_says_what_to_do(self) -> None:
+        """A write refused by the filesystem fails with a sentence, not a bare PermissionError."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as folder:
+            queue_dir = Path(folder)
+            (queue_dir / "secrets").mkdir()
+            refused = PermissionError(13, "Permission denied")
+            with mock.patch.object(Path, "chmod", side_effect=OSError(1, "not owner")), \
+                    mock.patch.object(Path, "write_text", side_effect=refused), self.assertRaises(QueueError) as caught:
+                submit(
+                    queue_dir,
+                    ContainerRequest(
+                        unit_id="u1", image="python:3.12-slim", argv=["python", "-c", "print(1)"],
+                        secret_env={"ORCH_API_KEY": "MINTEDSECRET"},
+                    ),
+                )
+            message = str(caught.exception)
+            self.assertIn("cannot be written", message)
+            self.assertIn("another user", message)
+            self.assertIn("removed", message)

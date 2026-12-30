@@ -60,6 +60,27 @@ def _dirs(queue_dir: Path) -> tuple[Path, Path]:
     return requests, results
 
 
+#: A directory more than one uid writes to: `requests/` and `results/` are made `0777`, and the
+#: credentials directory cannot be, because a readable directory is a listable one. Write and
+#: execute without read lets any uid create its own file and none list or read another's; the
+#: sticky bit keeps a uid from removing a file it does not own, which the launcher's cleanup
+#: relies on (#211).
+SECRETS_DIR_MODE = 0o1733
+
+
+def _secrets_dir(queue_dir: Path) -> Path:
+    """The credentials directory, shared between the uids that write to the queue.
+
+    `mkdir(mode=...)` is masked by the process umask, so the mode is set again afterwards; only
+    the owner can, and a directory another uid owns is left as it is and fails loudly on write.
+    """
+    secrets_dir = Path(queue_dir) / "secrets"
+    secrets_dir.mkdir(mode=SECRETS_DIR_MODE, parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        secrets_dir.chmod(SECRETS_DIR_MODE)
+    return secrets_dir
+
+
 def submit(queue_dir: Path, request: ContainerRequest) -> str:
     """Write one request. Returns its id; the answer lands in results/<id>.json."""
     requests, _ = _dirs(queue_dir)
@@ -71,12 +92,19 @@ def submit(queue_dir: Path, request: ContainerRequest) -> str:
     # owner only, and the launcher deletes it once the container is gone.
     secret_env = payload.pop("secret_env", {}) or {}
     if secret_env:
-        secrets_dir = Path(queue_dir) / "secrets"
-        secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        secrets_dir = _secrets_dir(queue_dir)
         files = {}
         for name, value in secret_env.items():
             path = secrets_dir / f"{request_id}-{name}"
-            path.write_text(str(value), encoding="utf-8")
+            try:
+                path.write_text(str(value), encoding="utf-8")
+            except PermissionError as exc:
+                raise QueueError(
+                    f"the credential for {name} cannot be written to {secrets_dir}: the directory "
+                    f"belongs to another user ({exc}). The queue volume is shared between the "
+                    "orchestrator and the trigger, so that directory is created writable by both; "
+                    "one left over from an older version has to be removed."
+                ) from exc
             path.chmod(0o600)
             files[name] = str(path)
         payload["secret_env_files"] = files
