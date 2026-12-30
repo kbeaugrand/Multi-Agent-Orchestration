@@ -261,7 +261,9 @@ jobs:
           # has no route of its own - the only way out is the proxy, and it decides per host.
           code=$'from orchestra.config import Config\nfrom orchestra.webfetch import FetchRefused, fetch\ncfg = Config.from_env()\npage = fetch("http://pages:8080/", allowlist=cfg.web_allowed_hosts, proxy=cfg.web_proxy)\nprint("fetched", page["status"], page["rule"], len(page["text"]))\nassert "orchestra web fixture" in page["text"], "the page did not load"\ntry:\n    fetch("http://example.com/", allowlist=cfg.web_allowed_hosts, proxy=cfg.web_proxy)\nexcept FetchRefused as exc:\n    print("refused:", exc)\nelse:\n    raise SystemExit("example.com was not refused")'
           set +e
-          out=$(docker compose --profile web run --rm --no-TTY orchestra-web python -c "$code" 2>&1)
+          # --entrypoint: the service's own entrypoint is the orchestra CLI, so a bare
+          # `python -c` would be passed to it as arguments.
+          out=$(docker compose --profile web run --rm --no-TTY --entrypoint python orchestra-web -c "$code" 2>&1)
           status=$?
           echo "$out"
           test $status -eq 0 || { echo "the fetch failed"; exit 1; }
