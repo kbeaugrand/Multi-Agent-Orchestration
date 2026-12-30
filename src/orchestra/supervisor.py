@@ -150,8 +150,11 @@ def _store_env(config: Config) -> dict[str, str]:
     if store is None:
         return {}
     try:
-        credential = IamAdmin(store).mint(
-            f"lead-{config.run_id}", lead_grant(config.run_id), store.bucket
+        # The store may be up but not yet serving: `depends_on` waits for a container, not for
+        # an API, and a run that died on the first connection would look like a broken run
+        # rather than a slow store. Bounded, and the last reason is what a person reads.
+        credential = _mint_with_patience(
+            IamAdmin(store), f"lead-{config.run_id}", lead_grant(config.run_id), store.bucket
         )
     except CredentialError as exc:
         raise SupervisorError(
@@ -386,6 +389,30 @@ def _mint_for_unit(config: Config, request: Any) -> dict[str, Any]:
         access_key=credential.access_key,
     )
     return {"access_key": credential.access_key, "secret_key": credential.secret_key}
+
+
+def _mint_with_patience(
+    admin: Any, name: str, grant: Any, bucket: str, *, attempts: int = 30
+) -> Any:
+    """Mint a credential, waiting out a store that is still coming up.
+
+    A compose `depends_on` guarantees a container was created, not that its API answers. A run
+    that failed in the seconds between the store's container starting and its gateway listening
+    reported it as a refused credential, which sends the reader to the wrong place (#162).
+    """
+    from .shared_store import CredentialError
+
+    last: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return admin.mint(name, grant, bucket)
+        except CredentialError as exc:
+            last = exc
+            if "403" in str(exc):
+                raise  # a refusal is a refusal: waiting will not change it
+            if attempt + 1 < attempts:
+                time.sleep(1)
+    raise CredentialError(f"the store did not answer in time: {last}")
 
 
 def _taken(queue_dir: Path, request_id: str) -> bool:
