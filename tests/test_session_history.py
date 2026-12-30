@@ -134,7 +134,9 @@ class LeadReadsTheHistoryTest(unittest.TestCase):
         lead = Lead.__new__(Lead)
         lead.task = "now summarise it"
         lead.log = mock.Mock()
-        lead.catalog = mock.Mock()
+        # MagicMock: a model call is a context manager now, so the catalog records the
+        # prompt in flight (#157).
+        lead.catalog = mock.MagicMock()
         lead.budget = mock.Mock()
         lead.sandbox = mock.Mock()
         lead.sandbox.listdir.return_value = ["mod_01_config.py"]

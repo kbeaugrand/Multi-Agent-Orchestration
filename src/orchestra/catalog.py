@@ -27,7 +27,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,6 +55,23 @@ CREATE TABLE IF NOT EXISTS exchanges (
 );
 
 CREATE INDEX IF NOT EXISTS exchanges_session ON exchanges(session_id, seq);
+
+-- What is running right now. An exchange row cannot hold it: that table is append-only,
+-- enforced by the triggers below, so a row cannot be opened before the answer and completed
+-- after it. This one is deliberately not append-only - a call that ends removes its row -
+-- and it is never part of the chain: the console reads it to show the prompt that is in
+-- flight, and nothing else does.
+CREATE TABLE IF NOT EXISTS inflight (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    ts         TEXT NOT NULL,
+    actor      TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    model      TEXT NOT NULL DEFAULT '',
+    prompt     TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS inflight_session ON inflight(session_id, id);
 
 -- Append-only, enforced by the database rather than by convention.
 CREATE TRIGGER IF NOT EXISTS exchanges_no_update
@@ -296,6 +313,82 @@ class Catalog:
             prev_hash=prev_hash,
             hash=row_hash,
         )
+
+    # -- what is running right now -----------------------------------------
+    def start_inflight(
+        self,
+        *,
+        session_id: str,
+        actor: str,
+        kind: str,
+        model: str = "",
+        prompt: str = "",
+    ) -> int:
+        """Record a call before it is sent, so the console can show it while it runs.
+
+        The prompt is stored as it will be appended: the caller redacts it first, so the
+        rule the finished row obeys is the rule this one obeys.
+        """
+        cursor = self._conn.execute(
+            "INSERT INTO inflight (session_id, ts, actor, kind, model, prompt) VALUES (?,?,?,?,?,?)",
+            (session_id, _now(), actor, kind, model, prompt),
+        )
+        return int(cursor.lastrowid or 0)
+
+    def clear_inflight(self, inflight_id: int) -> None:
+        with contextlib.suppress(sqlite3.Error):
+            self._conn.execute("DELETE FROM inflight WHERE id = ?", (inflight_id,))
+
+    def inflight(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        """The calls in flight, oldest first, each with how long it has been running."""
+        query = "SELECT * FROM inflight"
+        params: tuple[Any, ...] = ()
+        if session_id is not None:
+            query += " WHERE session_id = ?"
+            params = (session_id,)
+        rows = self._conn.execute(query + " ORDER BY id", params).fetchall()
+        now = datetime.now(timezone.utc).timestamp()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                started = datetime.fromisoformat(row["ts"]).timestamp()
+            except ValueError:
+                started = now
+            out.append({**dict(row), "running_s": round(max(0.0, now - started), 1)})
+        return out
+
+    @contextlib.contextmanager
+    def call(
+        self,
+        *,
+        session_id: str,
+        actor: str,
+        kind: str,
+        model: str = "",
+        prompt: str = "",
+    ) -> Iterator[None]:
+        """One model call: visible while it runs, and recorded if it fails.
+
+        A failed call leaves a row with the error and its class, so a run that dies on a
+        provider does not lose the prompt it was asking about.
+        """
+        inflight_id = self.start_inflight(
+            session_id=session_id, actor=actor, kind=kind, model=model, prompt=prompt
+        )
+        try:
+            yield
+        except BaseException as exc:
+            self.append(
+                session_id=session_id,
+                actor=actor,
+                kind=kind,
+                model=model,
+                prompt=prompt,
+                data={"error": str(exc), "error_class": type(exc).__name__},
+            )
+            raise
+        finally:
+            self.clear_inflight(inflight_id)
 
     # -- projections --------------------------------------------------------
     def _apply(self, session_id: str, actor: str, kind: str, data: Mapping[str, Any], row: Mapping[str, Any]) -> None:

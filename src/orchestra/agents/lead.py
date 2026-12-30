@@ -379,13 +379,22 @@ class Lead:
         prompt = user + self._runtime_context(modules, installed)
         raw = ""
         for attempt in (0, 1):
-            completion = self.provider.complete(
-                tag="plan",
-                system=system,
-                user=prompt,
+            # Visible while it runs (#157): a plan call can take a minute, and a console
+            # that only shows finished exchanges cannot tell a slow model from a hung one.
+            with self.catalog.call(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="plan" if attempt == 0 else "plan_after_question",
                 model=self.config.model_lead,
-                metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
-            )
+                prompt=system + "\n\n---\n\n" + prompt,
+            ):
+                completion = self.provider.complete(
+                    tag="plan",
+                    system=system,
+                    user=prompt,
+                    model=self.config.model_lead,
+                    metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
+                )
             self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
             self.catalog.append(
                 session_id=self.config.run_id,
@@ -442,13 +451,20 @@ class Lead:
                 + tool_catalogue(self._installed_mcp())
                 + ".\nReturn a corrected plan or direct reply. Do not ask another question."
             )
-            repair = self.provider.complete(
-                tag="plan",
-                system=system,
-                user=repair_user,
+            with self.catalog.call(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="plan_repair",
                 model=self.config.model_lead,
-                metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
-            )
+                prompt=system + "\n\n---\n\n" + repair_user,
+            ):
+                repair = self.provider.complete(
+                    tag="plan",
+                    system=system,
+                    user=repair_user,
+                    model=self.config.model_lead,
+                    metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
+                )
             self.budget.charge_tokens(repair.tokens_in, repair.tokens_out)
             self.catalog.append(
                 session_id=self.config.run_id,
@@ -910,7 +926,16 @@ class Lead:
             user = json.dumps({"candidates": _redact_all(redact, evidence)}, ensure_ascii=False)
             self.budget.check_wallclock()
             self.budget.check_tokens()
-            answer = self.provider.complete(tag="curate", system=system, user=user, model=self.config.model_lead)
+            with self.catalog.call(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="curate",
+                model=self.config.model_lead,
+                prompt=system + "\n\n---\n\n" + user,
+            ):
+                answer = self.provider.complete(
+                    tag="curate", system=system, user=user, model=self.config.model_lead
+                )
             self.budget.charge_tokens(answer.tokens_in, answer.tokens_out)
             self.catalog.append(
                 session_id=self.config.run_id, actor="lead", kind="curate", model=answer.model,
