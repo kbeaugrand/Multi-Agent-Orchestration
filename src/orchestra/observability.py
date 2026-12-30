@@ -116,8 +116,13 @@ def render_report(
                 lines.append(f"  - [{defect.get('severity', 'minor')}] {defect.get('detail', '')}")
 
     if skill:
+        # Always say what happened to the skill (#168): a run that produced none used to show
+        # a dash and nothing else, which is indistinguishable from a run that forgot to try.
         lines += ["", "## Generated skill", ""]
-        lines.append(f"- Name: `{skill.get('name')}`")
+        status = str(skill.get("status") or ("produced" if skill.get("gate") == "passed" else "rejected"))
+        lines.append(f"- Outcome: **{status}**")
+        if skill.get("name"):
+            lines.append(f"- Name: `{skill['name']}`")
         lines.append(f"- Gate: **{skill.get('gate', 'not run')}**")
         if skill.get("reason"):
             lines.append(f"- Reason: {skill['reason']}")

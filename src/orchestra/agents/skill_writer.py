@@ -7,6 +7,7 @@ the gate; otherwise it is moved to ``skills/_rejected`` with the reason.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import json
@@ -50,6 +51,92 @@ def _references(rules: dict[str, dict[str, str]]) -> str:
         lines.append(rule["detail"])
         lines.append("")
     return "\n".join(lines)
+
+
+PROPOSAL_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "skill_proposal.md"
+#: How much of a skill's body a unit is shown when a run reuses it.
+SKILL_PROCEDURE_CHARS = 4000
+
+
+def _proposal_reason(markdown: str, evidence: dict[str, Any]) -> str:
+    """Why this proposal cannot be registered, or "" when it can (#168).
+
+    The audit skill is gated by running its scanner against held-out cases. A skill for any
+    other kind is a document, so the gate is what can be checked on a document: it parses,
+    its description is a trigger, it carries an ordered procedure, and its evidence names the
+    run and a unit that was accepted - the proof that the procedure was actually used.
+    """
+    steps = [line for line in markdown.splitlines() if line.strip()[:2].rstrip(".").isdigit()]
+    if len(steps) < 2:
+        return "no ordered procedure: at least two numbered steps are required"
+    if "## Evidence" not in markdown:
+        return "no Evidence section: a skill must say which run proved it"
+    tail = markdown.split("## Evidence", 1)[1]
+    if str(evidence.get("run_id", "")) not in tail:
+        return "the Evidence section does not name the run"
+    accepted = [str(unit) for unit in evidence.get("units", [])]
+    if accepted and not any(unit in tail for unit in accepted):
+        return "the Evidence section names no accepted unit"
+    return ""
+
+
+def propose(
+    *,
+    store: SkillStore,
+    kind: str,
+    evidence: dict[str, Any],
+    provider: Any,
+) -> dict[str, Any]:
+    """Ask the lead for a skill for this kind of run, and gate what it proposes (#168).
+
+    Returns a record shaped like ``generate``'s, with ``status`` saying what happened:
+    ``produced``, ``rejected`` (with the reason), or ``none`` when the model declined.
+    """
+    system = PROPOSAL_PROMPT_PATH.read_text(encoding="utf-8")
+    user = json.dumps({"task_kind": kind, "evidence": evidence}, indent=2, ensure_ascii=False)
+    completion = provider.complete(tag="skill", system=system, user=user, metadata={"task_kind": kind})
+    markdown = str(completion.text or "").strip()
+    record: dict[str, Any] = {
+        "name": "",
+        "status": "none",
+        "gate": "not run",
+        "reason": "the model proposed nothing reusable",
+        "task_kind": kind,
+        "path": "",
+        "description": "",
+        "digest": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
+        "tokens_in": completion.tokens_in,
+        "tokens_out": completion.tokens_out,
+        "exchange": {
+            "actor": "skill-writer",
+            "kind": "skill",
+            "model": completion.model,
+            "prompt": user,
+            "response": markdown,
+            "tokens_in": completion.tokens_in,
+            "tokens_out": completion.tokens_out,
+        },
+    }
+    if markdown.startswith("{") and "skip" in markdown:
+        with contextlib.suppress(ValueError):
+            record["reason"] = str(json.loads(markdown).get("skip", record["reason"]))
+        return record
+    try:
+        meta = store.validate_markdown(markdown)
+    except Exception as exc:
+        record.update({"status": "rejected", "gate": "rejected", "reason": str(exc)})
+        return record
+    record["name"] = meta["name"]
+    record["description"] = meta.get("description", "")
+    reason = _proposal_reason(markdown, evidence)
+    if reason:
+        record.update({"status": "rejected", "gate": "rejected", "reason": reason})
+        rejected = store.move_to_rejected(meta["name"], reason)
+        record["path"] = f"skills/_rejected/{rejected.name}"
+        return record
+    store.write(meta["name"], {"SKILL.md": markdown})
+    record.update({"status": "produced", "gate": "passed", "reason": "", "path": f"skills/{meta['name']}"})
+    return record
 
 
 def generate(

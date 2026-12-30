@@ -599,11 +599,57 @@ class Lead:
         self.agents = definitions.register(self.catalog, self.config, self.config.run_id)
         self.log.emit("session", "session opened in the catalog", session=self.config.run_id)
 
+    def _record_skill(self, skill: dict[str, Any]) -> None:
+        """Register, confirm or reject a proposal, with the reason either way (#168)."""
+        status = skill.get("status", "produced")
+        name = skill.get("name", "")
+        if status == "produced" and name:
+            known = {row["digest"]: row for row in self.catalog.skills() if row["name"] == name}
+            same = known.get(skill.get("digest", ""))
+            if same:
+                self.catalog.append(
+                    session_id=self.config.run_id,
+                    actor="skill-writer",
+                    kind="skill_confirmed",
+                    data={"name": name, "version": same["version"], "digest": same["digest"]},
+                )
+            else:
+                self.catalog.append(
+                    session_id=self.config.run_id,
+                    actor="skill-writer",
+                    kind="skill_registered",
+                    data={
+                        "name": name,
+                        "version": self.catalog.next_skill_version(name),
+                        "task_kind": skill.get("task_kind", "generic"),
+                        "description": skill.get("description", ""),
+                        "path": skill.get("path", ""),
+                        "digest": skill.get("digest", ""),
+                        "gate": skill.get("gate", "passed"),
+                    },
+                )
+            self.log.emit("skill", f"skill {name}: {skill.get('gate', 'passed')}", path=skill.get("path", ""))
+            return
+        if status in {"rejected", "error"}:
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="skill-writer",
+                kind="skill_rejected",
+                data={"name": name, "task_kind": skill.get("task_kind", "generic"), "reason": skill.get("reason", "")},
+            )
+            self.log.emit("warn", f"skill rejected: {skill.get('reason', '')}")
+            return
+        self.log.emit("info", f"no skill produced: {skill.get('reason', '')}")
+
     def _attach_skill(self, plan: list[TaskContract]) -> list[TaskContract]:
-        """Reuse the newest validated skill for this kind of task, if the catalog has one."""
-        if not any(contract.kind == "audit" for contract in plan):
-            return plan
-        skill = self.catalog.usable_skill("audit")
+        """Reuse the newest validated skill for this kind of task, if the catalog has one (#168).
+
+        The kind is the run's, not the audit's: a skill a previous run produced for this kind
+        of work is offered to the units that do it. An audit skill brings its scanner; any
+        other brings its procedure, which the unit reads in its contract.
+        """
+        kind = self._task_kind(plan)
+        skill = self.catalog.usable_skill(kind)
         if not skill:
             return plan
         self.reused_skill = skill
@@ -619,12 +665,29 @@ class Lead:
             },
         )
         self.log.emit("session", f"reusing skill {skill['name']} v{skill['version']}")
+        procedure = "" if kind == "audit" else self._skill_procedure(skill.get("path", ""))
+        carried = {"skill_path": skill["path"]}
+        if procedure:
+            carried["skill_procedure"] = procedure
         return [
-            replace(contract, payload={**contract.payload, "skill_path": skill["path"]})
-            if contract.kind == "audit"
-            else contract
+            replace(contract, payload={**contract.payload, **carried}) if contract.kind == kind else contract
             for contract in plan
         ]
+
+    @staticmethod
+    def _task_kind(plan: list[TaskContract]) -> str:
+        """What kind of run this is, for skills: the audit is its own, everything else generic."""
+        return "audit" if any(contract.kind == "audit" for contract in plan) else "generic"
+
+    def _skill_procedure(self, path: str) -> str:
+        """The reusable part of a document skill: what a unit is shown when it reuses one."""
+        if not path:
+            return ""
+        try:
+            text = (self.config.workspace / path / "SKILL.md").read_text(encoding="utf-8")
+        except OSError:
+            return ""
+        return text[: skill_writer.SKILL_PROCEDURE_CHARS]
 
     # -- memory -------------------------------------------------------------
     def _long_term(self) -> Any:
@@ -2021,10 +2084,15 @@ class Lead:
         )
 
         skill: dict[str, Any] | None = None
-        # The skill writer packages and gates the audit scanner: a run without audit
-        # units has nothing it could validate, so it records no skill.
         modules = [str(c.payload["module"]) for c in plan if c.kind == "audit" and c.payload.get("module")]
-        if modules and os.environ.get("ORCH_GENERATE_SKILL", "1") not in {"0", "false", "no"}:
+        skills_on = os.environ.get("ORCH_GENERATE_SKILL", "1") not in {"0", "false", "no"}
+        accepted = [task.id for task in tasks if task.status == ACCEPTED]
+        if not skills_on:
+            # Silence about skills was the defect (#168): say it, once, in the report.
+            skill = {"status": "disabled", "reason": "skills are disabled (ORCH_GENERATE_SKILL)"}
+        elif not modules and not accepted:
+            skill = {"status": "none", "reason": "no unit was accepted, so nothing proved a procedure"}
+        elif modules:
             defects = [
                 defect["detail"]
                 for verdict in verdicts
@@ -2070,8 +2138,35 @@ class Lead:
                     )
                 self.log.emit("skill", f"skill {skill['name']}: {skill['gate']}", path=skill["path"])
             except Exception as exc:  # a failed skill must not fail the run
-                skill = {"name": "repository-static-audit", "gate": "error", "reason": f"{type(exc).__name__}: {exc}"}
+                skill = {
+                    "name": "repository-static-audit",
+                    "status": "error",
+                    "gate": "error",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                }
                 self.log.emit("error", "skill generation failed", error=str(exc))
+        else:
+            # Any other kind of run proposes a skill too (#168): the lead writes down the
+            # procedure it just followed, and the runtime decides whether it is reusable.
+            evidence = {
+                "run_id": self.config.run_id,
+                "task": self.task,
+                "task_kind": "generic",
+                "units": accepted,
+                "deliverables": {task.id: task.deliverable for task in tasks if task.status == ACCEPTED},
+                "kinds": sorted({contract.kind for contract in plan}),
+            }
+            try:
+                skill = skill_writer.propose(
+                    store=self.skill_store, kind="generic", evidence=evidence, provider=self.provider
+                )
+                self.budget.charge_tokens(skill.get("tokens_in", 0), skill.get("tokens_out", 0))
+                if skill.get("exchange"):
+                    self._record_exchanges([skill["exchange"]])
+                self._record_skill(skill)
+            except Exception as exc:  # a failed skill must not fail the run
+                skill = {"status": "error", "reason": f"{type(exc).__name__}: {exc}"}
+                self.log.emit("error", "skill proposal failed", error=str(exc))
 
         metrics = {
             **metrics,
