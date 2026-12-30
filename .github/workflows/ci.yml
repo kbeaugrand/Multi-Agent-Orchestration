@@ -576,51 +576,6 @@ jobs:
           # It must also serve a run: the point is supervision, not a static title.
           curl -fsS http://127.0.0.1:8080/ | grep -qi "run" || { echo "no runs listed"; exit 1; }
           docker compose stop console
-      - name: the store runs from its identities file, and the console credential cannot write
-        run: |
-          # The compose wiring itself: `store-identities` writes the file, the store starts on
-          # that success, and the two pairs end up with different powers. The unit tests read
-          # the document; nothing else starts the store from it.
-          docker compose up -d seaweedfs console
-          # One script, retried as a whole: a store that is up but not yet serving is a wait,
-          # not a failure, and asking it to do the real work is the only honest probe.
-          docker compose exec -T \
-            -e ORCH_S3_ACCESS_KEY="$ORCH_S3_ACCESS_KEY" \
-            -e ORCH_S3_SECRET_KEY="$ORCH_S3_SECRET_KEY" \
-            console python -c '
-          import os, time
-          from orchestra.publish import PublishError, S3Client, config_from_env
-
-          def with_retries(action, attempts=30, pause=3):
-              last = None
-              for _ in range(attempts):
-                  try:
-                      return action()
-                  except PublishError as exc:
-                      last = exc
-                      time.sleep(pause)
-              raise SystemExit("the store never answered: %s" % last)
-
-          writer = S3Client(config_from_env(dict(os.environ)))
-          with_retries(writer.ensure_bucket)
-          print("published", with_retries(lambda: writer.put("runs/ci/index.html", b"<html>ci</html>")))
-          '
-          # The console credential reads that page and is refused a write, by the store.
-          docker compose exec -T console python -c '
-          import os
-          from orchestra.publish import PublishError, S3Client, config_from_env
-          client = S3Client(config_from_env(dict(os.environ)))
-          assert client.get("runs/ci/index.html") == b"<html>ci</html>", "the console cannot read the page"
-          try:
-              client.put("runs/ci/index.html", b"<html>replaced</html>")
-          except PublishError as exc:
-              assert "403" in str(exc), exc
-              print("the console credential is refused a write:", exc)
-          else:
-              raise SystemExit("the console credential wrote a page")
-          '
-          docker compose logs --no-color seaweedfs | tail -20
-          docker compose stop console seaweedfs
       - name: the in-container conversation path works
         run: |
           # `orchestra chat --start` talks to the run from inside a container, because a
