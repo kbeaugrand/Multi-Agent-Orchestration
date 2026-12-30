@@ -46,6 +46,12 @@ CONTROL_FILE = "control.json"
 RESULT_FILE = "lead/result.json"
 SUPERVISOR_FILE = "supervisor.json"
 
+#: How long the supervisor waits for the trigger to take its request off the queue. A
+#: trigger that is not running is the one failure the queue channel cannot report by itself:
+#: nobody writes the answer, so a run would otherwise wait for its whole wallclock budget
+#: before saying anything.
+CLAIM_TIMEOUT_S = 60
+
 EXIT_ACCEPTED = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2
@@ -208,7 +214,18 @@ def supervise(config: Config, task: str) -> int:
         return EXIT_FAILED
 
     queue_dir = Path(config.queue_dir)
+    print(f"run: {config.run_id} - asking the trigger for the lead container", flush=True)
     request_id = submit(queue_dir, request)
+    if not _taken(queue_dir, request_id):
+        print(
+            f"run: the trigger did not take the request within {CLAIM_TIMEOUT_S}s, so nothing "
+            "will start the lead. Is the trigger container running? It is the only process "
+            "that may start a container, and there is no in-process mode to fall back to.",
+            file=sys.stderr,
+        )
+        return EXIT_FAILED
+    networks = len(request.extra_networks) + 1
+    print(f"run: the lead container is running ({networks} networks)", flush=True)
     answer = await_result(queue_dir, request_id, timeout=request.timeout_s + 120)
     if not answer.get("ok"):
         print(
@@ -227,6 +244,20 @@ def supervise(config: Config, task: str) -> int:
         timed_out=bool(outcome["timed_out"]),
     )
     return _record(config, prepared, lead, request)
+
+
+def _taken(queue_dir: Path, request_id: str) -> bool:
+    """True once the trigger has claimed the request, or answered it."""
+    requests = queue_dir / "requests"
+    results = queue_dir / "results"
+    deadline = time.monotonic() + CLAIM_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if (requests / f"{request_id}.json.claimed").exists():
+            return True
+        if not (requests / f"{request_id}.json").exists() and (results / f"{request_id}.json").exists():
+            return True
+        time.sleep(0.2)
+    return False
 
 
 def supervise_locally(config: Config, task: str) -> LeadOutcome:
