@@ -2251,7 +2251,10 @@ class Lead:
             "status": status,
             "counts": counts,
             "metrics": metrics,
-            "skill": skill,
+            # The run's answer says what was produced, and nothing else: the outcome of a
+            # proposal that produced nothing is in the report and the log, not in a field a
+            # caller reads to know whether there is a new skill (#168).
+            "skill": skill if (skill or {}).get("gate") == "passed" else None,
             "report": f"{self.run_dir}/report.md",
             "catalog": chain.as_dict(),
         }
