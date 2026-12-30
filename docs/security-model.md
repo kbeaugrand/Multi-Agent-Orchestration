@@ -271,6 +271,14 @@ How it is arranged:
   writes one JSON file per request (atomically, via rename); the trigger validates
   every field against the schema, builds the container itself, and writes the answer.
   A request is data that must match a schema, never a command.
+- **A credential in the queue** - never inside the request file: each value is written
+  to its own file under `secrets/`, mode `0600`, and the request carries the path. The
+  trigger reads it, hands it to the container as one `--env NAME`, and deletes the file
+  when the container is gone. The directory itself is `01733`: more than one uid writes
+  to that volume, so write-and-execute without read lets another uid create its own file
+  while listing nothing, and the sticky bit keeps it from removing a file it does not
+  own. A file that grants group or other access is refused by the launcher before any
+  container is created.
 - **`orchestra`, the supervisor** - what a person starts. It creates the run, writes the
   control file the lead reads, creates and hands over the directories the lead will mount,
   asks the trigger for the lead container, waits, records the exit code and exits with it.
