@@ -39,7 +39,9 @@ class MakefilePlatformTest(unittest.TestCase):
         for target in ("serve:", "export:", "demo:", "catalog:", "isolation:", "netcheck:"):
             self.assertIn(target, self.text)
         self.assertIn("\t$(ENV) $(PYTHON) -m orchestra serve --port 8080", self.text)
-        self.assertIn("\t$(ENV) $(RUN_ENV) $(PYTHON) -m orchestra demo", self.text)
+        # A run needs a container runtime: `demo` is the container demo, not a local one.
+        self.assertIn("demo: docker-demo", self.text)
+        self.assertNotIn("$(PYTHON) -m orchestra demo", self.text)
 
     def test_the_posix_command_is_unchanged(self) -> None:
         # `make -n` prints the recipe without running it: the console command must
