@@ -615,7 +615,10 @@ services:
       # read anywhere. The token that reads secrets stays with the orchestrator; handing it
       # to the one container a person's browser reaches would make a filled form a way to
       # read the whole vault.
-      ORCH_VAULT_TOKEN: "${ORCH_VAULT_REQUEST_TOKEN:?set ORCH_VAULT_REQUEST_TOKEN in .env}"
+      # Not `:?`: a deployment that has not set this simply does not want the page, and
+      # compose refusing to parse the file would take the whole stack down for an optional
+      # service. The service itself refuses to start without it, with a named reason.
+      ORCH_VAULT_TOKEN: "${ORCH_VAULT_REQUEST_TOKEN:-}"
       ORCH_VAULT_REQUEST_URL: "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
     ports:
       - "127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}:8099"

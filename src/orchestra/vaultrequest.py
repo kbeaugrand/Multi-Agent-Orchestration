@@ -271,7 +271,13 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
 
     template = Template.load(fetch, Path(args.template))
 
-    config = vault_config(environ)
+    try:
+        config = vault_config(environ)
+    except VaultError_ as exc:
+        # A URL without a token is a configuration mistake, not "no vault": say which one
+        # instead of serving a page that could never save anything.
+        sys.stderr.write(f"vault-request: {exc}\n")
+        return 2
     if config is None:
         sys.stderr.write("vault-request: ORCH_VAULT_URL is not set, so no credential could be saved\n")
         return 2

@@ -14,6 +14,9 @@ permissions:
 env:
   ORCH_NEO4J_PASSWORD: ci-memory-password
   ORCH_VAULT_TOKEN: ci-vault-token
+  # The credential page's own token (#229): write-only on ORCH_CREDENTIAL_*, so the service
+  # that a person's browser reaches never holds the token that reads every secret.
+  ORCH_VAULT_REQUEST_TOKEN: ci-vault-request-token
   ORCH_S3_ACCESS_KEY: ci-pages-access
   ORCH_S3_SECRET_KEY: ci-pages-secret
   # The console's own pair, read-only. Separate values on purpose: the stack refuses to start
