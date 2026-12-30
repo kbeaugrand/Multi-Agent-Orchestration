@@ -12,11 +12,11 @@
 | `make docker-demo` | Run the demo in the container (`--profile demo`; `docker compose up` runs no task) |
 | `make docker-check` | Prove the container isolation from inside |
 | `make docker-llm` | Run against the model configured in `.env` (LM Studio profile) |
-| `make docker-netcheck` | Show what the container can actually reach |
+| `docker compose --profile llm run --rm orchestra-llm-cli netcheck` | Show what the container can actually reach |
 | `make netcheck` | Same probe, without Docker |
-| `make catalog` | Sessions, agents, skills and the chain head |
-| `make serve` | Read-only console on http://127.0.0.1:8080 |
-| `make export` | The console as static HTML (`workspace/console/`) |
+| `docker compose --profile demo run --rm orchestra-cli catalog` | Sessions, agents, skills and the chain head |
+| `make docker-up` | The stack, with the read-only console on http://127.0.0.1:8080 |
+| `docker compose --profile demo run --rm orchestra-cli export --out /workspace/console` | The console as static HTML |
 | `make docker-export` | Same, from inside the isolated container |
 | `python -m orchestra report --run-id <id>` | Print a finished run's report |
 | `python -m orchestra skills` | List generated skills and rejected candidates |
@@ -127,7 +127,7 @@ workspace/
   skills/<name>/         accepted skills
   skills/_rejected/      refused skills, with the reason
   state/catalog.sqlite   the append-only log every run appends to
-  console/               static export of the console (make export)
+  console/               static export of the console (orchestra-cli export)
 ```
 
 Nothing above is in git: `workspace/runs/` and `workspace/skills/` are ignored, so a
@@ -146,7 +146,7 @@ Two services share the image and the hardening:
 ```sh
 cp .env.example .env     # set the model id LM Studio shows
 make docker-llm
-make docker-netcheck     # model endpoint reachable, external endpoints refused
+docker compose --profile llm run --rm orchestra-llm-cli netcheck   # endpoints
 ```
 
 `ORCH_ALLOWED_HOSTS` defaults to the host of `ORCH_BASE_URL`; the client refuses any
@@ -162,8 +162,8 @@ repair round gives it one second chance.
 ## The catalog and the console
 
 Every run appends to `workspace/state/catalog.sqlite`: prompts, responses, session
-boundaries, agent prompt versions and skill versions, chained by hash. `make catalog`
-prints the summary and the chain head; `make serve` opens the console; `make export`
+boundaries, agent prompt versions and skill versions, chained by hash. `orchestra-cli catalog`
+prints the summary and the chain head; `make docker-up` opens the console; `orchestra-cli export`
 writes it as static files, which needs no port at all. What the chain
 guarantees, and what it does not, is spelled out in [registry.md](registry.md).
 
@@ -195,7 +195,7 @@ guarantees, and what it does not, is spelled out in [registry.md](registry.md).
   on the workspace directory itself, or it can replace files regardless of mode.
 - **`connection refused` to the model** - LM Studio's server is not started, or it
   is bound to `127.0.0.1` only. Start it in the Developer tab and allow local
-  network access, then run `make docker-netcheck`.
+  network access, then run the `netcheck` command.
 - **`Network is unreachable` to the model** - the container is on the internal
   network without the relay in front of it (an old `compose.yaml`, or `run
   --no-deps`). `docker compose --profile llm logs modelrelay` shows each relayed

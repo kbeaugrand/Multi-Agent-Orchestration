@@ -139,7 +139,7 @@ Changed: the port binding is `127.0.0.1:8080`, so only the machine can reach it,
 ordinary bridge network, so this container does have a route off the host in
 principle. Nothing in it needs one, and nothing stops it from using one except that
 its process is a static file server. Anyone who wants the old posture - no published
-port at all - should keep using `make serve` on the host or `make export`, which
+port at all - should keep using the console service or `orchestra-cli export`, which
 write the same pages without a port.
 
 One capability is granted for a specific reason: `DAC_OVERRIDE`, because the catalog
