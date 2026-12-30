@@ -130,7 +130,7 @@ def process(config: Config, job: Path) -> tuple[bool, str]:
             raise ValueError("invalid curation run id")
         config = replace(config, run_id=run_id)
         entries = payload.get("entries")
-        if not isinstance(entries, list) or not entries:
+        if not isinstance(entries, list):
             raise ValueError("invalid curation job")
         if not all(isinstance(key, str) and ID.fullmatch(key) for key in entries):
             raise ValueError("invalid memory ids")
@@ -142,7 +142,11 @@ def process(config: Config, job: Path) -> tuple[bool, str]:
         lead = Lead(config, "")
         try:
             lead.budget.token_limit = tokens
-            lead.review_links(set(entries))
+            if entries:
+                lead.review_links(set(entries))
+            # The same container reviews the skills (#194): the catalogue can list them, but
+            # only a judgement can say two of them are the same procedure written twice.
+            lead.review_skills()
             lead.registry.export(config.run_dir / "registry.json")
         finally:
             lead.registry.close()

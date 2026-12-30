@@ -128,7 +128,6 @@ class ProcessTest(unittest.TestCase):
     def test_a_malformed_job_is_a_reason_not_a_crash(self) -> None:
         for payload in (
             {"run_id": "../etc", "entries": [ENTRY], "tokens": 10},
-            {"run_id": RUN_ID, "entries": [], "tokens": 10},
             {"run_id": RUN_ID, "entries": ["not-an-id"], "tokens": 10},
             {"run_id": RUN_ID, "entries": [ENTRY], "tokens": 0},
             {"run_id": RUN_ID, "entries": [ENTRY], "tokens": "10"},
@@ -138,6 +137,18 @@ class ProcessTest(unittest.TestCase):
                 ok, reason = curation.process(self.config, self.job)
                 self.assertFalse(ok)
                 self.assertTrue(reason)
+
+    def test_a_job_with_no_memory_entry_reviews_the_skills_instead(self) -> None:
+        """Empty entries means "no memory to review", not "nothing to do" (#194)."""
+        self._write({"run_id": RUN_ID, "entries": [], "tokens": 500})
+        with (
+            mock.patch.object(Lead, "review_links") as links,
+            mock.patch.object(Lead, "review_skills") as skills,
+        ):
+            ok, reason = curation.process(self.config, self.job)
+        self.assertTrue(ok, reason)
+        self.assertFalse(links.called)
+        self.assertTrue(skills.called)
 
     def test_a_job_with_no_entry_left_to_review_succeeds_without_a_model_call(self) -> None:
         self._write({"run_id": RUN_ID, "entries": [ENTRY], "tokens": 500})
