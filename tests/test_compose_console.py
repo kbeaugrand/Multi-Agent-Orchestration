@@ -292,6 +292,33 @@ class EnvironmentExampleTests(unittest.TestCase):
             )
 
 
+class VaultVolumeOwnershipTests(unittest.TestCase):
+    """The vault owns its volumes, and asks for nothing more than the right to.
+
+    On Docker Desktop the named volumes are not owned by root as the container sees it, and
+    this container drops every capability, so root without DAC_OVERRIDE cannot write a
+    directory owned by someone else: pebbledb answered "open /openbao/data/LOCK: permission
+    denied" and the vault never started.
+    """
+
+    def test_the_entrypoint_takes_ownership_of_both_volumes(self) -> None:
+        script = (Path(__file__).resolve().parents[1] / "docker" / "openbao-entrypoint.sh").read_text()
+        line = [row for row in script.splitlines() if row.startswith("chown -R 0:0")]
+        self.assertEqual(len(line), 1, "the entrypoint no longer takes ownership of its volumes")
+        self.assertIn("/openbao/data", line[0])
+        self.assertIn("KEYS_DIR", line[0])
+        # Best effort: a host where the volumes are already root-owned must not fail here.
+        self.assertTrue(line[0].rstrip().endswith("|| true"), line[0])
+
+    def test_the_container_is_granted_chown_and_not_dac_override(self) -> None:
+        compose = Path("compose.yaml").read_text(encoding="utf-8")
+        block = compose[compose.index("\n  openbao:"):]
+        block = block[: block.index("\n  console:")]
+        self.assertIn("- CHOWN", block)
+        self.assertNotIn("DAC_OVERRIDE", block)
+        self.assertIn("- IPC_LOCK", block)
+
+
 class VaultEntrypointTests(unittest.TestCase):
     """The entrypoint reads its own key file: that parse is a bug this repository has had."""
 

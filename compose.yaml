@@ -442,7 +442,11 @@ services:
       - ./docker/openbao-entrypoint.sh:/openbao/config/openbao-entrypoint.sh:ro
     networks: [secrets]
     cap_add:
+      # IPC_LOCK for the vault's own mlock; CHOWN so the entrypoint can take ownership of the
+      # two volumes Docker creates, whose owner does not match root on Docker Desktop (see the
+      # entrypoint). Nothing else is granted, and both are needed for the vault to start at all.
       - IPC_LOCK
+      - CHOWN
     cap_drop:
       - ALL
     security_opt:
