@@ -963,8 +963,12 @@ jobs:
             done
             exit $status
           fi
+          # What the server answered, whatever happens: the job log needs admin rights.
+          printf '%s' "$out" | tr '\n' ' ' | tail -c 900 | while IFS= read -r line; do
+            echo "::error::mcp-out: ${line//\%/%25}"
+          done
           echo "$out" | grep -q '"server": "playwright"' || { echo "::error::the answer came from another server"; exit 1; }
-          echo "$out" | grep -q 'pages' || { echo "::error::the browser did not load the page"; exit 1; }
+          echo "$out" | grep -qi 'pages' || { echo "::error::the browser did not load the page"; exit 1; }
 
       - name: the scheduler cannot plan, and has no way out
         run: |

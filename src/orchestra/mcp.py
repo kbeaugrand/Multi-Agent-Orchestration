@@ -365,6 +365,9 @@ def session(
             # for a while after the last message instead of closing at once (#200).
             stdin_linger_s=min(float(timeout_s), 30.0),
             stdin_expect_lines=len(messages),
+            # Chromium crashes on the default 64 MB /dev/shm, and the crash reads as a closed
+            # browser rather than as a missing mount option (#200).
+            shm_size="256m",
         ),
     )
     answer = await_result(queue_dir, request_id, timeout=timeout_s + 60)

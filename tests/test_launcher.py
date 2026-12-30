@@ -617,3 +617,17 @@ class LingeringStdinTest(unittest.TestCase):
         source = inspect.getsource(mcp.session)
         self.assertIn("stdin_linger_s=", source)
         self.assertIn("stdin_expect_lines=", source)
+
+
+class SharedMemoryTest(unittest.TestCase):
+    """A browser needs more than the 64 MB default /dev/shm (#200)."""
+
+    def test_shm_size_is_only_passed_when_asked_for(self) -> None:
+        plain = ContainerRequest(unit_id="u1", image="img", argv=["sh"])
+        args = docker_args(plain, workspace=Path("/w"), name="c", mounts=())
+        self.assertNotIn("--shm-size", args)
+
+        browser = ContainerRequest(unit_id="u1", image="img", argv=["sh"], shm_size="256m")
+        args = docker_args(browser, workspace=Path("/w"), name="c", mounts=())
+        self.assertIn("--shm-size", args)
+        self.assertIn("256m", args)

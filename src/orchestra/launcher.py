@@ -146,6 +146,10 @@ class ContainerRequest:
     #: made the server see end-of-input while the call was still running, and it exited
     #: cleanly with no answer - which looked like a broken server.
     stdin_linger_s: float = 0.0
+    #: `/dev/shm` for the container, when the process needs a real one (#200). Chromium
+    #: crashes on the 64 MB default, and the crash reads as "the browser closed" rather than
+    #: as a missing mount option.
+    shm_size: str = ""
     #: How many answer lines to wait for before closing the stream (#200). A session knows
     #: how many requests it sent; a server that has answered them all is done, and waiting
     #: for the linger would only make the container sit idle until its timeout.
@@ -285,6 +289,8 @@ def docker_args(
         # element becomes the entrypoint and the rest its arguments.
         "--entrypoint",
         request.argv[0],
+        # A browser needs more than the 64 MB default, and only asks for it (#200).
+        *(["--shm-size", request.shm_size] if request.shm_size else []),
     ]
     for mount in mounts:
         if mount.queue:
@@ -585,6 +591,7 @@ def handle(line: str, *, workspace: Path, store: Path, runner: Any = subprocess.
             network=str(payload.get("network", "none")),
             stdin_linger_s=float(payload.get("stdin_linger_s", 0.0)),
             stdin_expect_lines=int(payload.get("stdin_expect_lines", 0)),
+            shm_size=str(payload.get("shm_size", "")),
             secrets=tuple(str(name) for name in payload.get("secrets", ())),
             env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
         )
