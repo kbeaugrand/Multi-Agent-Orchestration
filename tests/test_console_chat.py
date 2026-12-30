@@ -634,16 +634,11 @@ class OneOffRunTest(unittest.TestCase):
 
         err = io.StringIO()
 
-        def _call(args, **kwargs):
-            # Only the run itself hangs; anything else the command does still works, which is
-            # what a real timeout looks like.
-            if "run" in args:
-                raise subprocess.TimeoutExpired(args, kwargs.get("timeout", 0))
-            return 0
-
         with mock.patch.object(console_link, "probe", return_value=False), mock.patch(
             "orchestra.cli._compose", return_value=0
-        ), mock.patch("subprocess.call", side_effect=_call), redirect_stderr(err):
+        ), mock.patch(
+            "orchestra.cli._run_child", side_effect=subprocess.TimeoutExpired("docker", 3600)
+        ), redirect_stderr(err):
             code = _cmd_chat(_args(start=True, mock=True))
         self.assertEqual(code, 124)
         message = err.getvalue()

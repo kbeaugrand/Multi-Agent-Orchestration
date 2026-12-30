@@ -1092,7 +1092,7 @@ def _start_and_attach(args: argparse.Namespace) -> int:
     budget = _run_timeout_s()
     try:
         # `run` starts the trigger too when it is not up, so it needs the same host paths.
-        return subprocess.call(command, env=_compose_env(), timeout=budget)
+        return _run_child(command, env=_compose_env(), timeout_s=budget)
     except subprocess.TimeoutExpired:
         print(
             f"chat: the run {run_id} was still going after {budget}s, so it was stopped. "
@@ -1102,6 +1102,17 @@ def _start_and_attach(args: argparse.Namespace) -> int:
             flush=True,
         )
         return 124
+
+
+def _run_child(command: list[str], *, env: dict[str, str], timeout_s: int) -> int:
+    """Run the conversation container, bounded by its wall clock (#160).
+
+    One function so a test can hang the child without patching `subprocess` globally: a
+    global patch made every call in the command raise, which is not what a timeout looks like.
+    """
+    import subprocess
+
+    return subprocess.call(command, env=env, timeout=timeout_s)
 
 
 def _compose_project() -> str:
