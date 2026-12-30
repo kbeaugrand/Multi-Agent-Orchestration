@@ -897,6 +897,31 @@ jobs:
           echo "== registry row =="
           docker compose --profile demo run --rm --no-TTY --entrypoint sh orchestra -c 'ls /workspace/runs/*/registry.sqlite >/dev/null && echo registry present'
 
+      - name: what the browser image looks like from inside
+        # #200: the server exits 127 with "npm: not found" and "node: not found" through the
+        # trigger, while the same command works by hand. This asks the image itself, with the
+        # same flags the launcher uses, so the next fix is not another guess.
+        run: |
+          set +e
+          out=$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --pids-limit 128 --memory 512m --user 10001:10001 --workdir /unit \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            -e HOME=/tmp --entrypoint sh orchestra-mcp-playwright:local -c '
+              echo "PATH=$PATH"
+              echo "sh=$(command -v sh)"
+              echo "node=$(command -v node)"
+              echo "npm=$(command -v npm)"
+              echo "npx=$(command -v npx)"
+              echo "usrbin=$(ls /usr/bin/node /usr/bin/npm 2>&1 | tr "\n" " ")"
+              echo "usrlocal=$(ls /usr/local/bin/node /usr/local/bin/npm 2>&1 | tr "\n" " ")"
+              echo "ms-playwright=$(ls /ms-playwright 2>&1 | head -3 | tr "\n" " ")"
+              echo "run=$(node -e "console.log(process.version)" 2>&1)"
+            ' 2>&1)
+          echo "$out"
+          printf '%s\n' "$out" > "$GITHUB_WORKSPACE/mcp-browser.log"
+          printf '%s\n' "$out" | while IFS= read -r line; do echo "::error::image: ${line//\%/%25}"; done
+          exit 0
+
       - name: a worker drives the browser through the MCP
         # #200: the browser server is the one MCP allowed a network, and the proof is a real
         # page opened through it. The step is deliberately loud on failure: the job log needs
