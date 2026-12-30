@@ -410,6 +410,7 @@ class Lead:
                     model=self.config.model_lead,
                     metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
                 )
+            self._note_truncation(completion, "plan")
             self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
             self.catalog.append(
                 session_id=self.config.run_id,
@@ -834,6 +835,16 @@ class Lead:
             "memory_written", None, {"id": entry.id, "scope": entry.scope, "sha256": entry.sha256,
                                      "source": entry.source}
         )
+
+    def _note_truncation(self, completion: Any, what: str) -> None:
+        """Say it when the server read less of the prompt than we sent (#191)."""
+        warning = getattr(completion, "truncation_warning", "")
+        # A completion from another provider - or from a test double - may carry nothing, and
+        # only a sentence is worth recording.
+        if not isinstance(warning, str) or not warning.strip():
+            return
+        self.log.emit("warn", f"{what}: {warning}")
+        self.registry.log("prompt_truncated", None, {"what": what, "detail": warning})
 
     def _profile_block(self) -> str:
         """The person's files, read on every run; opened lazily so a lead built by hand has them."""

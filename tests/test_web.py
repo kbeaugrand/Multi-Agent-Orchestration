@@ -197,3 +197,37 @@ class ServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PromptIsShownWholeTest(unittest.TestCase):
+    """#191: the console is a view of the catalogue, not a shortened copy of it."""
+
+    def test_a_long_prompt_is_rendered_whole_and_its_size_is_given(self) -> None:
+        from orchestra.web import full_block
+
+        text = "x" * 20_000 + "THE-END-OF-THE-PROMPT"
+        rendered = full_block(text, "prompt")
+        # Every character the catalogue holds reaches the page.
+        self.assertIn("THE-END-OF-THE-PROMPT", rendered)
+        self.assertIn(f"{len(text):,} characters", rendered)
+        self.assertIn(f"about {len(text) // 4:,} tokens", rendered)
+        # And the block scrolls rather than growing without limit.
+        self.assertIn("max-height", rendered)
+
+    def test_an_empty_prompt_says_so_instead_of_vanishing(self) -> None:
+        from orchestra.web import full_block
+
+        rendered = full_block("", "prompt")
+        self.assertIn("0 characters", rendered)
+
+    def test_the_console_has_no_silent_cut_left(self) -> None:
+        import inspect
+
+        from orchestra import web
+
+        source = inspect.getsource(web)
+        # A four-digit slice of a prompt, a response or a report was the bug: it showed the
+        # beginning and said nothing about the rest.
+        for pattern in ("prompt[:", "response[:", "report[:"):
+            with self.subTest(pattern=pattern):
+                self.assertNotIn(pattern, source)

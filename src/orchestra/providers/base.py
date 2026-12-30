@@ -16,6 +16,9 @@ class Completion:
     model: str
     tokens_in: int = 0
     tokens_out: int = 0
+    #: Set when the server says it read far less than we sent: a local model silently
+    #: truncates a prompt to its context window, and the answer then looks merely bad (#191).
+    truncation_warning: str = ""
 
 
 @runtime_checkable

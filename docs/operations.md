@@ -222,3 +222,11 @@ units, which a model works with the granted tools. A task that needs determinist
 ground truth, as the audit does, adds a worker handler for its `kind` and a
 deterministic check in the verifier. Nothing in the scheduler, the registry, the
 sandbox or the skill gate has to change.
+
+## Reading a prompt in full
+
+The console is a view of the catalogue, not a second copy: the prompt it shows is the text
+the catalogue recorded, which is the text the model was handed. Every prompt, response and
+report is rendered whole in a scrolling block with its size in characters and estimated
+tokens - nothing is cut silently. If a local server reports far fewer prompt tokens than we
+sent, the call is marked as truncated: that is the model's context window, not our prompt.
