@@ -16,7 +16,8 @@ purpose, and only for one container:
 
 | Container | Network | Reaches |
 | --- | --- | --- |
-| `orchestra` (default) | `memory` (`internal: true`) | the Neo4j database, nothing else |
+| `orchestra` (default) | `memory` + `secrets` + `storage` (`internal: true`) | the Neo4j database, the vault and the page store, and nothing else |
+| the lead container of a run | `memory` + `secrets` + `storage` | the same three, one container, started by the supervisor and gone when the run ends |
 | `neo4j` | `memory` (`internal: true`) | nothing - no route out, and no host port is bound to it |
 | `orchestra-web` | `weblan` (`internal: true`) | the browser and the proxy |
 | `browser` | `weblan` (`internal: true`) | the proxy only - no route off the host |
@@ -176,7 +177,7 @@ supposed to reach anything else. Whether it can is a property of your Docker ver
 and firewall, so the claim is tested instead of asserted:
 
 ```sh
-docker compose --profile llm run --rm orchestra-llm netcheck
+docker compose --profile llm run --rm orchestra-llm-cli netcheck
 ```
 
 It probes the model endpoint (must be reachable) and three external endpoints (must
@@ -254,15 +255,27 @@ How it is arranged:
   writes one JSON file per request (atomically, via rename); the trigger validates
   every field against the schema, builds the container itself, and writes the answer.
   A request is data that must match a schema, never a command.
-- **`orchestra`** - its own container, no socket, `network_mode: none`, with the queue
-  volume and the workspace. It cannot reach the trigger over any network because
-  there is no network between them: the only channel is the queue directory.
-- **Agent containers** - created by the trigger, with one bind mount (their unit
-  directory), no socket, no queue, no store, no network unless the request declares
-  the model network. Nothing in them points at the orchestrator, so "the orchestrator
-  is not reachable from an agent" is a topology fact, not a policy.
+- **`orchestra`, the supervisor** - what a person starts. It creates the run, writes the
+  control file the lead reads, asks the trigger for the lead container, waits, records
+  the exit code and exits with it. It mounts the run directory it creates and the queue
+  volume, and nothing else: not the workspace root, not the inputs, not the store. It
+  cannot reach the trigger over any network because there is no network between them:
+  the only channel is the queue directory.
+- **The lead container** - the orchestrator itself, started by the supervisor through the
+  trigger, gone when the run ends. It mounts its own run directory, the chat history,
+  the skills, the memory directory, the MCP manifests, `catalog.sqlite`, the queue and
+  the read-only inputs, and joins the three internal networks above. It holds no socket.
+- **Unit containers** - created by the trigger on the lead's request, with one bind
+  mount (their unit directory), no socket, no queue, no store, no network unless the
+  request declares the store network. Nothing in them points at the lead, so "the
+  orchestrator is not reachable from an agent" is a topology fact, not a policy.
 - **The store and the history** - `catalog.sqlite` and `registry.sqlite` live in the
-  workspace, mounted into the orchestrator only. No sibling container ever sees them.
+  workspace: the catalog is one file mounted into the lead, the registry is inside the
+  run directory. No unit container ever sees either.
+- **One place decides all of it** - the mounts and networks of every role are in
+  `src/orchestra/roles.py`, the launcher builds the container from that table, and a
+  test asserts it. `python -m orchestra roles` prints the same table, so what a
+  container gets can be read without starting one.
 
 What this reduces, and what it does not:
 

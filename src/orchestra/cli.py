@@ -31,24 +31,6 @@ DEMO_TASK = (
 )
 
 
-def _record_chat_request(config: Config, task: str, result: dict) -> None:
-    """Add this request to its chat session, so the next one can build on it."""
-    path = config.chat_history_path
-    if path is None:
-        return
-    from .session_history import Entry, SessionHistory
-
-    SessionHistory(path).append(
-        Entry(
-            at=time.time(),
-            run_id=str(result.get("run_id") or config.run_id),
-            task=task,
-            status=str(result.get("status") or "unknown"),
-            report=str(result.get("report") or ""),
-        )
-    )
-
-
 def _task_from_stdin() -> str:
     """The task on stdin when there is one: `echo "..." | orchestra run`."""
     try:
@@ -60,7 +42,14 @@ def _task_from_stdin() -> str:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    from .agents.lead import Lead
+    """Start a run: the supervisor's whole job.
+
+    A run is a supervisor container and a lead container (#166). This process creates the
+    run, writes its control file, starts the lead through the trigger, waits for it,
+    records the exit code and exits with it. It plans nothing, holds no Docker socket and
+    has no network.
+    """
+    from .supervisor import hand_back_artifacts, supervise
 
     task = str(getattr(args, "task", "") or "").strip() or _task_from_stdin()
     if not task:
@@ -70,18 +59,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         return 2
     config = Config.from_env()
-    lead = Lead(config, task)
-    try:
-        result = lead.execute()
-    finally:
-        lead.registry.close()
-        lead.catalog.close()
-    _record_chat_request(config, task, result)
-    _hand_back_artifacts(config)
-    # Keep a direct answer on one line so a session can recover it even if
-    # the child finished before the console connected.
-    print(json.dumps(result, indent=None if "reply" in result else 2))
-    return 0 if result["status"] == "accepted" else 1
+    code = supervise(config, task)
+    hand_back_artifacts(config)
+    return code
+
+
+def _cmd_lead(args: argparse.Namespace) -> int:
+    """Run the lead of one run. The supervisor starts this, in a container of its own."""
+    from .supervisor import run_lead
+
+    return run_lead(Config.from_env())
 
 
 def _cmd_demo(args: argparse.Namespace) -> int:
@@ -94,24 +81,30 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return _cmd_run(argparse.Namespace(task=DEMO_TASK))
 
 
-def _hand_back_artifacts(config: Config) -> None:
-    """Give the run directory back to the host user when we ran as root.
+def _cmd_roles(args: argparse.Namespace) -> int:
+    """Print what each container role mounts and which networks it may join.
 
-    The orchestrator writes as root because it must hold CAP_SETUID; without this
-    the artifacts would land root-owned in the user's checkout.
+    It is the same table the launcher builds a container from, so a test, a person and a CI
+    job all read one answer to "what does this container get".
     """
-    owner = os.environ.get("ORCH_UID", "").strip()
-    # Windows has no geteuid and no Unix ownership to hand back; the guard is the point.
-    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not owner.isdigit():
-        return
-    uid = int(owner)
-    gid = int(os.environ.get("ORCH_GID", owner) or uid)
-    root = config.workspace / "runs" / config.run_id
-    for path in [root, *root.rglob("*")]:
-        try:
-            os.chown(path, uid, gid)
-        except OSError:
-            continue
+    from . import roles as roles_module
+
+    table = {}
+    for name in sorted(roles_module.ROLES):
+        table[name] = {
+            "mounts": [
+                {
+                    "source": "queue" if mount.queue else mount.source,
+                    "target": mount.target,
+                    "mode": mount.mode,
+                }
+                for mount in roles_module.mounts(name, run_id="run-0000000000", unit_id="unit-0000")
+            ],
+            "networks": list(roles_module.get(name).networks),
+            "workdir": roles_module.get(name).workdir,
+        }
+    print(json.dumps(table, indent=2))
+    return 0
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -1537,6 +1530,12 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="plan and execute the demo task")
     run.add_argument("--task", default=None, help='the task to run; omit to read it from stdin')
     run.set_defaults(func=_cmd_run)
+
+    lead = sub.add_parser("lead", help="run the lead of an existing run, in its own container")
+    lead.set_defaults(func=_cmd_lead)
+
+    roles_parser = sub.add_parser("roles", help="print what each container role mounts and may join")
+    roles_parser.set_defaults(func=_cmd_roles)
 
     report = sub.add_parser("report", help="print the report of a finished run")
     report.add_argument("--run-id", required=True)

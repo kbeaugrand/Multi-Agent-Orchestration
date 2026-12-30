@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from orchestra import roles
 from orchestra.launcher import (
     ContainerRequest,
     LaunchRefused,
@@ -48,7 +51,10 @@ class LauncherTest(unittest.TestCase):
         path = self.credential_file()
         request = self.request(secret_env_files={"ORCH_S3_SECRET_KEY": str(path)})
         validate(request, workspace=self.workspace, store=self.store)
-        args = docker_args(request, workspace=self.workspace, unit_dir=self.unit, name="n")
+        args = docker_args(
+            request, workspace=self.workspace, name="n",
+            mounts=roles.mounts("unit", unit_id="u1"),
+        )
         self.assertIn("ORCH_S3_SECRET_KEY", args)
         self.assertNotIn("MINTEDSECRET", " ".join(args))
 
@@ -127,7 +133,10 @@ class LauncherTest(unittest.TestCase):
             )
 
     def test_the_built_args_keep_every_restriction(self) -> None:
-        args = docker_args(self.request(), workspace=self.workspace, unit_dir=self.unit, name="c1")
+        args = docker_args(
+            self.request(), workspace=self.workspace, name="c1",
+            mounts=roles.mounts("unit", unit_id="u1"),
+        )
         joined = " ".join(args)
         for expected in ("--rm", "--read-only", "--cap-drop ALL", "--network none", "--pids-limit"):
             self.assertIn(expected, joined)
@@ -139,7 +148,10 @@ class LauncherTest(unittest.TestCase):
         self.assertIn(f"{self.unit}:/unit:rw", joined)
 
     def test_the_store_is_never_mounted(self) -> None:
-        args = docker_args(self.request(), workspace=self.workspace, unit_dir=self.unit, name="c1")
+        args = docker_args(
+            self.request(), workspace=self.workspace, name="c1",
+            mounts=roles.mounts("unit", unit_id="u1"),
+        )
         self.assertNotIn(str(self.store), " ".join(args))
 
 
@@ -205,6 +217,89 @@ class LauncherExecuteTest(unittest.TestCase):
                 store=self.store,
                 runner=runner,
             )
+        self.assertEqual(runner.calls, [])
+
+    def lead_request(self, **overrides: object) -> ContainerRequest:
+        base = {
+            "unit_id": "run-lead-0001",
+            "image": "orchestra-demo:local",
+            "argv": ["python", "-m", "orchestra", "lead"],
+            "role": "lead",
+            "run_id": "run-lead-0001",
+            "network": "memory",
+            "extra_networks": ("secrets", "storage"),
+        }
+        base.update(overrides)
+        return ContainerRequest(**base)  # type: ignore[arg-type]
+
+    def test_a_container_that_needs_several_networks_is_created_then_attached(self) -> None:
+        # A container joins one network when it is created. Merging the lead's four networks
+        # into one would make the vault and the database reachable from each other, which is
+        # the isolation the split exists for.
+        runner = FakeRunner(returncode=0, stdout="done")
+        with mock.patch.dict(
+            os.environ,
+            {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_NETWORK_PREFIX": "proj"},
+        ):
+            outcome = execute(
+                self.lead_request(), workspace=self.workspace, store=self.store, runner=runner
+            )
+        self.assertEqual(outcome.exit_code, 0)
+        verbs = [call[:2] for call in runner.calls]
+        self.assertEqual(verbs[0], ["docker", "create"])
+        self.assertEqual(verbs[1], ["docker", "network"])
+        self.assertEqual(verbs[2], ["docker", "network"])
+        self.assertEqual(verbs[3], ["docker", "start"])
+        self.assertIn("proj_memory", runner.calls[0])
+        self.assertEqual(runner.calls[1][-2:], ["proj_secrets", outcome.container])
+        self.assertEqual(runner.calls[2][-2:], ["proj_storage", outcome.container])
+
+    def test_the_lead_mounts_its_run_and_never_the_workspace_root(self) -> None:
+        runner = FakeRunner(returncode=0)
+        with mock.patch.dict(
+            os.environ,
+            {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_NETWORK_PREFIX": "proj"},
+        ):
+            execute(self.lead_request(), workspace=self.workspace, store=self.store, runner=runner)
+        joined = " ".join(runner.calls[0])
+        self.assertIn(f"{self.workspace / 'runs' / 'run-lead-0001'}:/workspace/runs/run-lead-0001:rw", joined)
+        self.assertIn("proj_queue:/queue:rw", joined)
+        self.assertNotIn(f"{self.workspace}:/workspace", joined)
+        self.assertIn("--workdir /workspace", joined)
+
+    def test_a_unit_may_not_ask_for_a_network_the_lead_uses(self) -> None:
+        with self.assertRaises(LaunchRefused):
+            validate(
+                self.request(network="memory"), workspace=self.workspace, store=self.store
+            )
+
+    def test_a_role_that_is_not_a_unit_needs_the_run_it_belongs_to(self) -> None:
+        with self.assertRaises(LaunchRefused) as caught:
+            validate(
+                self.lead_request(run_id=""), workspace=self.workspace, store=self.store
+            )
+        self.assertIn("run", str(caught.exception))
+
+    def test_the_container_is_named_after_its_role(self) -> None:
+        runner = FakeRunner(returncode=0)
+        with mock.patch.dict(
+            os.environ,
+            {"ORCH_QUEUE_VOLUME": "proj_queue", "ORCH_NETWORK_PREFIX": "proj"},
+        ):
+            outcome = execute(
+                self.lead_request(), workspace=self.workspace, store=self.store, runner=runner
+            )
+        self.assertTrue(outcome.container.startswith("orchestra-lead-run-lead-0001-"))
+
+    def test_a_queue_volume_the_deployment_never_named_is_refused_by_name(self) -> None:
+        runner = FakeRunner()
+        with mock.patch.dict(os.environ, {"ORCH_QUEUE_VOLUME": ""}, clear=False), self.assertRaises(
+            LaunchRefused
+        ) as caught:
+            execute(
+                self.lead_request(), workspace=self.workspace, store=self.store, runner=runner
+            )
+        self.assertIn("ORCH_QUEUE_VOLUME", str(caught.exception))
         self.assertEqual(runner.calls, [])
 
     def test_a_timeout_removes_the_container(self) -> None:

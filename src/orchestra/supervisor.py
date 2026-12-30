@@ -1,0 +1,389 @@
+"""The supervisor: what a person starts, and the lead container it starts.
+
+Kevin's scope change (#166): the lead is an ephemeral container too. A run is therefore
+no longer one process. What a person starts - ``docker compose --profile demo run --rm
+orchestra demo`` - is a supervisor container with one job: create the run, write its
+control file, start the lead container through the trigger, wait for it, record what
+happened, and exit with the run's code. It never plans anything itself, holds no Docker
+socket, and needs no network at all.
+
+This module holds both ends of that contract:
+
+* :func:`supervise` runs in the supervisor container and starts the lead;
+* :func:`run_lead` runs in the lead container, reads the task from the run directory it
+  owns, and writes the result back.
+
+They share the control file and the result file, and nothing else. The supervisor is
+deliberately unable to do the lead's work, and the lead never sees the queue volume's
+request files except the ones it writes itself.
+
+Exit codes are the run's, and a person reads them from ``docker compose run``:
+
+* ``0`` the run finished and the verifier accepted;
+* ``2`` the lead refused the run: a contract it cannot satisfy, or a configuration it
+  cannot work with, and it said why;
+* ``3`` the lead was stopped (a person pressed Ctrl-C, or the console closed);
+* anything else is a failure, and the reason is in the report.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import roles
+from .config import Config
+from .launcher import ContainerRequest
+
+CONTROL_FILE = "control.json"
+RESULT_FILE = "lead/result.json"
+SUPERVISOR_FILE = "supervisor.json"
+
+EXIT_ACCEPTED = 0
+EXIT_FAILED = 1
+EXIT_REFUSED = 2
+EXIT_STOPPED = 3
+
+#: Set only by the test harness (tests/support/local_runtime.py), exactly like the one in
+#: ``execution``: the suite cannot start containers, so the lead runs as a subprocess with
+#: the same argv, the same environment and the same exit code. Nothing in the configuration
+#: reaches this flag, and a test asserts that a run without a queue fails instead.
+_HARNESS = False
+
+
+@dataclass(frozen=True)
+class LeadOutcome:
+    """What the lead container did, in the same terms for both paths."""
+
+    exit_code: int
+    stdout: str
+    stderr: str
+    container: str
+    duration_s: float
+    timed_out: bool = False
+
+
+class SupervisorError(RuntimeError):
+    """Raised when the run cannot be started at all, with the reason to show a person."""
+
+
+def write_control(config: Config, task: str) -> Path:
+    """The one thing the lead reads: what to do, and which conversation it belongs to."""
+    run_dir = config.run_dir
+    run_dir.mkdir(parents=True, exist_ok=True)
+    path = run_dir / CONTROL_FILE
+    path.write_text(
+        json.dumps(
+            {"task": task, "run_id": config.run_id, "chat_session": config.chat_session},
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def read_control(config: Config) -> dict[str, Any]:
+    path = config.run_dir / CONTROL_FILE
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SupervisorError(f"this run has no control file ({path}): {exc}") from None
+    except ValueError as exc:
+        raise SupervisorError(f"the run's control file is not valid JSON: {exc}") from None
+    if not isinstance(payload, dict) or not str(payload.get("task", "")).strip():
+        raise SupervisorError("the run's control file names no task")
+    return payload
+
+
+def lead_request(config: Config, *, image: str = "") -> ContainerRequest:
+    """The request that starts the lead, built from the role rather than by hand.
+
+    The store is the one thing minted here: a lead that inherited the deployment's admin
+    key could grant itself any prefix, so a run-wide credential is minted instead and the
+    admin pair never reaches the container.
+    """
+    plain, secret = config.lead_env()
+    plain.update(_store_env(config))
+    networks = [name for name in config.lead_networks if name != "none"]
+    if not networks:
+        raise SupervisorError("the lead has no network to join: set ORCH_LEAD_NETWORKS")
+    return ContainerRequest(
+        unit_id=config.run_id,
+        image=image or config.launcher_image,
+        argv=["python", "-m", "orchestra", "lead"],
+        role="lead",
+        run_id=config.run_id,
+        timeout_s=max(config.wallclock_budget_s + 120, 60),
+        network=networks[0],
+        extra_networks=tuple(networks[1:]),
+        env=plain,
+        secret_env=secret,
+    )
+
+
+def _store_env(config: Config) -> dict[str, str]:
+    """A run-wide store credential for the lead, when the deployment asked for a store."""
+    from .publish import config_from_env
+    from .sandbox import _truthy
+    from .shared_store import CredentialError, IamAdmin, lead_grant
+
+    if not _truthy(os.environ.get("ORCH_SHARED_STORE")):
+        return {}
+    store = config_from_env(dict(os.environ))
+    if store is None:
+        return {}
+    try:
+        credential = IamAdmin(store).mint(
+            f"lead-{config.run_id}", lead_grant(config.run_id), store.bucket
+        )
+    except CredentialError as exc:
+        raise SupervisorError(
+            f"the store refused to mint a credential for this run's lead: {exc}"
+        ) from None
+    return {
+        "ORCH_S3_URL": store.endpoint,
+        "ORCH_S3_BUCKET": store.bucket,
+        "ORCH_S3_ACCESS_KEY": credential.access_key,
+        "ORCH_S3_SECRET_KEY": credential.secret_key,
+        "ORCH_SHARED_STORE": "1",
+    }
+
+
+def supervise(config: Config, task: str) -> int:
+    """Create the run, start its lead, wait, record, and exit with the run's code."""
+    from .queue import await_result, submit
+
+    if _HARNESS:
+        # The suite cannot start containers: the same argv, environment and exit code, run
+        # as a subprocess. Nothing in the configuration reaches this branch.
+        local = supervise_locally(config, task)
+        return _record(config, roles.mounts("supervisor", run_id=config.run_id), local)
+
+    if not config.queue_dir:
+        print(
+            "run: no container runtime is configured. A run is a supervisor and a lead "
+            "container, so set ORCH_QUEUE_DIR (the trigger starts the lead) - there is no "
+            "in-process mode left to fall back to.",
+            file=sys.stderr,
+        )
+        return 2
+
+    prepared = roles.prepare(
+        "supervisor",
+        workspace=config.workspace,
+        run_id=config.run_id,
+        uid=config.agent_uid if os.geteuid() == 0 else None,
+        gid=config.agent_gid if os.geteuid() == 0 else None,
+    )
+    write_control(config, task)
+    # The lead writes the run directory as its own uid, so the directory and everything the
+    # supervisor created for it are handed over before it starts.
+    if os.geteuid() == 0:
+        roles.hand_over(config.run_dir, config.agent_uid, config.agent_gid)
+
+    try:
+        request = lead_request(config)
+    except SupervisorError as exc:
+        print(f"run: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+    queue_dir = Path(config.queue_dir)
+    request_id = submit(queue_dir, request)
+    answer = await_result(queue_dir, request_id, timeout=request.timeout_s + 120)
+    if not answer.get("ok"):
+        print(
+            f"run: the trigger refused the lead container: "
+            f"{answer.get('refused') or answer.get('error')}",
+            file=sys.stderr,
+        )
+        return EXIT_FAILED
+    outcome = answer["outcome"]
+    lead = LeadOutcome(
+        exit_code=int(outcome["exit_code"]),
+        stdout=str(outcome["stdout"]),
+        stderr=str(outcome["stderr"]),
+        container=str(outcome["container"]),
+        duration_s=float(outcome["duration_s"]),
+        timed_out=bool(outcome["timed_out"]),
+    )
+    return _record(config, prepared, lead, request)
+
+
+def supervise_locally(config: Config, task: str) -> LeadOutcome:
+    """The harness's stand-in for the lead container: same argv, same environment.
+
+    Only ``tests/support/local_runtime.py`` sets the flag that reaches this function.
+    """
+    roles.prepare("supervisor", workspace=config.workspace, run_id=config.run_id)
+    write_control(config, task)
+    plain, secret = config.lead_env()
+    env = {**os.environ, **plain, **secret}
+    started = time.monotonic()
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [sys.executable, "-m", "orchestra", "lead"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=max(config.wallclock_budget_s + 120, 60),
+            check=False,
+        )
+        code, out, err, timed_out = completed.returncode, completed.stdout or "", completed.stderr or "", False
+    except subprocess.TimeoutExpired as exc:
+        code = 124
+        out = exc.stdout if isinstance(exc.stdout, str) else ""
+        err = "timeout"
+        timed_out = True
+    return LeadOutcome(
+        exit_code=code,
+        stdout=out,
+        stderr=err,
+        container=f"local-lead-{config.run_id}",
+        duration_s=round(time.monotonic() - started, 3),
+        timed_out=timed_out,
+    )
+
+
+def _record(
+    config: Config,
+    prepared: tuple[roles.Mount, ...],
+    lead: LeadOutcome,
+    request: ContainerRequest | None = None,
+) -> int:
+    """Write what the supervisor saw, say it, and turn it into the run's exit code.
+
+    The mount and network lists are written from the same table the launcher built the
+    container from, so a person reading this file is reading what the container actually
+    got, not what the compose file says it should have got.
+    """
+    lead_mounts = roles.mounts("lead", run_id=config.run_id)
+    supervisor = {
+        "run_id": config.run_id,
+        "containers": [{"role": "lead", "name": lead.container, "exit_code": lead.exit_code}],
+        "mounts": {
+            "supervisor": [_mount_row(mount) for mount in prepared],
+            "lead": [_mount_row(mount) for mount in lead_mounts],
+        },
+        "networks": {
+            "lead": [request.network, *request.extra_networks] if request else [],
+        },
+        "duration_s": lead.duration_s,
+        "timed_out": lead.timed_out,
+    }
+    run_dir = config.run_dir
+    with contextlib.suppress(OSError, ValueError):
+        (run_dir / SUPERVISOR_FILE).write_text(json.dumps(supervisor, indent=2), encoding="utf-8")
+    if lead.stderr.strip():
+        print(lead.stderr.rstrip("\n"), file=sys.stderr)
+    if lead.stdout:
+        sys.stdout.write(lead.stdout if lead.stdout.endswith("\n") else lead.stdout + "\n")
+    if lead.timed_out:
+        print(
+            f"run: the lead container hit its wallclock limit and was removed "
+            f"({lead.container})",
+            file=sys.stderr,
+        )
+        return EXIT_FAILED
+    _name_containers_in_report(config, lead)
+    if lead.exit_code in {EXIT_ACCEPTED, EXIT_REFUSED, EXIT_STOPPED}:
+        return lead.exit_code
+    return EXIT_FAILED
+
+
+def _mount_row(mount: roles.Mount) -> dict[str, str]:
+    source = "queue" if mount.queue else mount.source
+    return {"source": source, "target": mount.target, "mode": mount.mode}
+
+
+def _name_containers_in_report(config: Config, lead: LeadOutcome) -> None:
+    """A person reading the report and a person watching Docker Desktop see the same thing."""
+    report = config.run_dir / "report.md"
+    with contextlib.suppress(OSError, ValueError):
+        if not report.is_file():
+            return
+        text = report.read_text(encoding="utf-8")
+        marker = "## Containers\n"
+        if marker in text:
+            return
+        block = (
+            f"\n{marker}\n"
+            "| Role | Container | Exit code |\n"
+            "| --- | --- | --- |\n"
+            f"| lead | `{lead.container}` | {lead.exit_code} |\n"
+        )
+        report.write_text(text.rstrip("\n") + "\n" + block, encoding="utf-8")
+
+
+def run_lead(config: Config) -> int:
+    """Run the lead of one run, inside its own container. This is the whole of it."""
+    from .agents.lead import Lead, RunStopped
+
+    try:
+        control = read_control(config)
+    except SupervisorError as exc:
+        print(f"lead: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    task = str(control["task"])
+    lead = Lead(config, task)
+    try:
+        result = lead.execute()
+    except RunStopped as exc:
+        print(f"lead: the run was stopped: {exc}", file=sys.stderr)
+        return EXIT_STOPPED
+    finally:
+        lead.registry.close()
+        lead.catalog.close()
+    record_chat_request(config, task, result)
+    with contextlib.suppress(OSError, ValueError):
+        result_path = config.run_dir / RESULT_FILE
+        result_path.parent.mkdir(parents=True, exist_ok=True)
+        result_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    # Keep a direct answer on one line so a session can recover it even if the child
+    # finished before the console connected.
+    print(json.dumps(result, indent=None if "reply" in result else 2))
+    return EXIT_ACCEPTED if result["status"] == "accepted" else EXIT_FAILED
+
+
+def record_chat_request(config: Config, task: str, result: dict[str, Any]) -> None:
+    """Add this request to its chat session, so the next one can build on it."""
+    path = config.chat_history_path
+    if path is None:
+        return
+    from .session_history import Entry, SessionHistory
+
+    with contextlib.suppress(OSError, ValueError):
+        SessionHistory(path).append(
+            Entry(
+                at=time.time(),
+                run_id=str(result.get("run_id") or config.run_id),
+                task=task,
+                status=str(result.get("status") or "unknown"),
+                report=str(result.get("report") or ""),
+            )
+        )
+
+
+def hand_back_artifacts(config: Config) -> None:
+    """Give the run directory back to the host user when we ran as root.
+
+    The supervisor writes as root because it must hold CAP_SETUID; without this the
+    artifacts would land root-owned in the user's checkout.
+    """
+    owner = os.environ.get("ORCH_UID", "").strip()
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not owner.isdigit():
+        return
+    uid = int(owner)
+    gid = int(os.environ.get("ORCH_GID", owner) or uid)
+    root = config.run_dir
+    for path in [root, *root.rglob("*")]:
+        try:
+            os.chown(path, uid, gid)
+        except OSError:
+            continue

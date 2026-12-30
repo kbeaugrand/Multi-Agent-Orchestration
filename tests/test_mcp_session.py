@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from orchestra import mcp as mcpmod
+from orchestra import roles
 from orchestra.launcher import ContainerRequest, LaunchRefused, docker_args, execute, validate
 
 
@@ -84,7 +85,11 @@ class SessionTest(unittest.TestCase):
                 [json.loads(line)["method"] for line in sent.stdin.splitlines()],
                 ["initialize", "tools/list", "tools/call"],
             )
-            self.assertIn("-i", docker_args(sent, workspace=Path(tmp), unit_dir=Path(tmp), name="c"))
+            self.assertIn(
+                "-i",
+                docker_args(sent, workspace=Path(tmp), name="c",
+                            mounts=roles.mounts("unit", unit_id="u1")),
+            )
             self.assertEqual(result["tool"], "echo")
             self.assertEqual(result["requests"], 3)
             self.assertEqual(result["result"]["content"][0]["text"], "hello from the sibling")
@@ -124,7 +129,8 @@ class SessionTest(unittest.TestCase):
 class StdinTest(unittest.TestCase):
     def test_no_stdin_means_no_i_flag(self) -> None:
         request = ContainerRequest(unit_id="u1", image="orchestra-demo:local", argv=["python", "-V"])
-        args = docker_args(request, workspace=Path("/w"), unit_dir=Path("/w/u"), name="c")
+        args = docker_args(request, workspace=Path("/w"), name="c",
+                           mounts=roles.mounts("unit", unit_id="u1"))
         self.assertNotIn("-i", args)
 
     def test_stdin_is_handed_to_the_runner(self) -> None:

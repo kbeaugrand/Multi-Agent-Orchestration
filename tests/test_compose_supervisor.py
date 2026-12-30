@@ -1,0 +1,113 @@
+"""The supervisor is what a person starts, and the operator container is not it.
+
+Kevin's requirement (#166): the orchestrator, the lead and every worker get only the files
+they need. The lead's list is in `orchestra.roles`; the supervisor's is its compose service,
+which is why this file asserts the compose side of the same claim.
+
+CI has no PyYAML, so these tests read the file the way the other compose tests do.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+
+def block(text: str, name: str) -> str:
+    """One top-level service's lines, without a YAML parser (CI has no PyYAML)."""
+    lines = text.splitlines()
+    start = next(index for index, line in enumerate(lines) if line == f"  {name}:")
+    out = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("    ") and not line.startswith("  #"):
+            break
+        out.append(line)
+    return "\n".join(out)
+
+
+def volumes(service: str) -> list[str]:
+    lines = service.splitlines()
+    out: list[str] = []
+    inside = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("volumes:"):
+            inside = True
+            continue
+        if inside:
+            if stripped.startswith("- "):
+                out.append(stripped[2:])
+            elif stripped and not stripped.startswith("#"):
+                break
+    return out
+
+
+class SupervisorServiceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_the_supervisor_mounts_the_run_it_creates_and_the_queue(self) -> None:
+        for name in ("orchestra", "orchestra-llm"):
+            with self.subTest(service=name):
+                self.assertEqual(
+                    volumes(block(self.text, name)),
+                    ["./workspace/runs:/workspace/runs", "queue:/queue"],
+                )
+
+    def test_the_operator_container_keeps_the_workspace_it_needs(self) -> None:
+        # catalog, skills, vault, schedule, export, report, mcp and isolation-check all read
+        # or write the checkout. They are commands, not runs, so they get their own service,
+        # and they take the shared runtime's mounts rather than a list of their own.
+        shared = self.text[self.text.index("x-orchestra: &orchestra") : self.text.index("\nservices:")]
+        self.assertIn("- ./workspace:/workspace", shared)
+        self.assertIn("- ./data:/data:ro", shared)
+        for name in ("orchestra-cli", "orchestra-llm-cli"):
+            with self.subTest(service=name):
+                service = block(self.text, name)
+                self.assertIn("<<: *orchestra", service)
+                self.assertNotIn("volumes:", service)
+
+    def test_the_supervisor_is_what_the_readme_tells_a_person_to_run(self) -> None:
+        readme = Path("README.md").read_text(encoding="utf-8")
+        self.assertIn("docker compose --profile demo run --rm orchestra demo", readme)
+
+    def test_a_run_starts_its_lead_through_the_trigger(self) -> None:
+        for name in ("orchestra", "orchestra-llm"):
+            with self.subTest(service=name):
+                service = block(self.text, name)
+                self.assertIn("ORCH_QUEUE_DIR: /queue", service)
+                self.assertTrue(
+                    "trigger:" in service or "- trigger" in service,
+                    "the supervisor does not wait for the trigger",
+                )
+
+
+class TriggerNamesTest(unittest.TestCase):
+    """The trigger creates the lead container, so it needs the names compose invents."""
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.trigger = block(self.text, "trigger")
+        self.project = next(
+            line.split(":", 1)[1].strip()
+            for line in self.text.splitlines()
+            if line.startswith("name:")
+        )
+
+    def test_the_queue_volume_is_the_project_s_own(self) -> None:
+        self.assertIn(f"ORCH_QUEUE_VOLUME: {self.project}_queue", self.trigger)
+
+    def test_the_network_prefix_is_the_project_name(self) -> None:
+        # A lead that asks for `memory` joins `<project>_memory`; if these two disagree the
+        # container is created and cannot reach the database, and the reason is a name.
+        self.assertIn(f"ORCH_NETWORK_PREFIX: {self.project}", self.trigger)
+
+    def test_the_lead_is_told_which_networks_it_may_join(self) -> None:
+        demo = block(self.text, "orchestra")
+        llm = block(self.text, "orchestra-llm")
+        self.assertIn("ORCH_LEAD_NETWORKS: memory,secrets,storage", demo)
+        self.assertIn("ORCH_LEAD_NETWORKS: memory,secrets,storage,model", llm)
+
+
+if __name__ == "__main__":
+    unittest.main()

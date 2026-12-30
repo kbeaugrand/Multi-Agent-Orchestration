@@ -146,13 +146,24 @@ class FailureIsTerminalTest(unittest.TestCase):
         self.assertIn("unknown tools", str(statuses["failed"]))
 
     def test_the_cli_reports_a_refused_run_instead_of_a_traceback(self) -> None:
+        # The lead is the process that runs a contract, and it is the one that has to say
+        # "refused" rather than print a traceback: the supervisor only carries its code.
+        from orchestra.config import Config
+        from orchestra.supervisor import write_control
+
         with mock.patch("orchestra.agents.lead.Lead") as lead:
             lead.return_value.execute.side_effect = ContractError("unknown tools: mcp:x")
             with mock.patch.dict(
                 os.environ,
-                {"ORCH_WORKSPACE": tempfile.mkdtemp(), "ORCH_INPUTS": tempfile.mkdtemp(), "ORCH_PROVIDER": "mock"},
+                {
+                    "ORCH_WORKSPACE": tempfile.mkdtemp(),
+                    "ORCH_INPUTS": tempfile.mkdtemp(),
+                    "ORCH_PROVIDER": "mock",
+                    "ORCH_RUN_ID": "run-refused-01",
+                },
             ):
-                code = main(["run", "--task", "audit the sample repo"])
+                write_control(Config.from_env(), "audit the sample repo")
+                code = main(["lead"])
         self.assertEqual(code, 2)
 
 
@@ -213,8 +224,12 @@ class StoppedRunTest(unittest.TestCase):
         def stop(*_args: object, **_kwargs: object) -> dict:
             raise RunStopped("stopped by signal 15")
 
+        from orchestra.config import Config
+        from orchestra.supervisor import write_control
+
+        write_control(Config.from_env(), "audit the sample repo")
         with mock.patch.object(Lead, "_spawn", side_effect=stop):
-            code = main(["demo"])
+            code = main(["lead"])
         self.assertEqual(code, 3)
 
         run_dir = self.workspace / "runs" / "run-stop-0001"

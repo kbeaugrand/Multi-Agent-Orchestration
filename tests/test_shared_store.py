@@ -386,9 +386,11 @@ class LauncherCredentialTests(unittest.TestCase):
     def test_the_value_never_appears_in_the_docker_arguments(self):
         from pathlib import Path
 
+        from orchestra import roles
         from orchestra.launcher import docker_args
 
-        args = docker_args(self.request(), workspace=Path("/w"), unit_dir=Path("/w/runs/exec/a"), name="n")
+        args = docker_args(self.request(), workspace=Path("/w"), name="n",
+                           mounts=roles.mounts("unit", unit_id="a"))
         joined = " ".join(args)
         self.assertNotIn("MINTEDSECRET", joined)
         self.assertIn("ORCH_S3_SECRET_KEY", args)

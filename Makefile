@@ -39,9 +39,9 @@ help:
 	@echo "make docker-check  prove the container isolation from inside"
 	@echo "make docker-llm    run the demo against the model in .env (LM Studio)"
 	@echo "make docker-netcheck  show what the container can actually reach"
-	@echo "make docker-isolated      run with agent code in throwaway sibling containers"
-	@echo "make docker-llm-isolated  the same, with the llm profile (real model)"
-	@echo "make docker-isolated-down stop the trigger and the scheduler"
+	@echo "make docker-isolated      kept for compatibility: same as docker-demo"
+	@echo "make docker-llm-isolated  kept for compatibility: same as docker-llm"
+	@echo "make docker-isolated-down stop the stack the profiles started"
 	@echo "make clean         remove run artifacts and caches"
 
 # A run needs a container runtime (#166): there is no in-process mode left to fall back to, so
@@ -91,35 +91,29 @@ docker-up:
 	$(DOCKER_ENV) docker compose up -d --build
 	@echo "console: http://127.0.0.1:$${ORCH_CONSOLE_PORT:-8080}  (docker compose logs -f console)"
 
+# A run is a supervisor container that starts a lead container, which starts one container
+# per unit. ORCH_HOST_WORKSPACE is the HOST path of the workspace: the daemon resolves bind
+# sources on the host, so a sibling gets an empty mount without it.
 docker-demo:
-	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra demo
+	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile demo run --rm orchestra demo
 
 docker-check:
-	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra isolation-check --container
+	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra-cli isolation-check --container
 
 # Real model on the host (LM Studio). Reads .env; see .env.example.
 docker-llm:
-	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm demo
+	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile llm run --rm orchestra-llm demo
 
 docker-netcheck:
-	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm netcheck
+	$(DOCKER_ENV) docker compose --profile llm run --rm orchestra-llm-cli netcheck
 
-# The sibling-container mode. `docker-demo` and `docker-llm` run the orchestrator as
-# a one-off container: agent code then runs inside it, under the uid barrier and the
-# sandbox, but not in a throwaway sibling - the queue volume is mounted and nobody
-# drains it. Here the trigger (the only container holding the Docker socket) starts
-# first, and the run is pointed at the queue it drains.
-# ORCH_HOST_WORKSPACE is the HOST path of the workspace: the daemon resolves bind
-# sources on the host, so a sibling gets an empty mount without it.
-ISOLATED_ENV := ORCH_QUEUE_DIR=/queue ORCH_LAUNCHER_IMAGE=orchestra-demo:local
+# There is one way to run a run: the supervisor starts the lead container, the lead starts
+# one container per unit, and the trigger - the only container holding the Docker socket -
+# starts with the supervisor. These two targets are therefore the same as the two above; they
+# are kept so a script written before #166 keeps working.
+docker-isolated: docker-demo
 
-docker-isolated:
-	$(DOCKER_ENV) $(HOST_ENV) docker compose up -d trigger
-	$(DOCKER_ENV) docker compose --profile demo run --rm $(addprefix -e ,$(ISOLATED_ENV)) orchestra demo
-
-docker-llm-isolated:
-	$(DOCKER_ENV) $(HOST_ENV) docker compose --profile llm up -d trigger
-	$(DOCKER_ENV) docker compose --profile llm run --rm $(addprefix -e ,$(ISOLATED_ENV)) orchestra-llm demo
+docker-llm-isolated: docker-llm
 
 docker-isolated-down:
 	$(DOCKER_ENV) docker compose --profile llm down
@@ -128,7 +122,7 @@ docker-isolated-down:
 # only). This target writes the same pages as files instead, for a machine where
 # publishing a port is not wanted.
 docker-export:
-	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra export --out /workspace/console
+	$(DOCKER_ENV) docker compose --profile demo run --rm orchestra-cli export --out /workspace/console
 
 clean:
 	rm -rf workspace/runs workspace/skills .ruff_cache .mypy_cache

@@ -95,7 +95,7 @@ jobs:
         run: |
           set +e
           out=$(docker compose -f compose.yaml -f compose.llm-ci.yaml --profile llm \
-            run --rm --no-TTY --no-deps orchestra-llm netcheck 2>&1)
+            run --rm --no-TTY --no-deps orchestra-llm-cli netcheck 2>&1)
           status=$?
           echo "$out"
           test $status -eq 0 || { echo "netcheck contradicted the security model"; exit 1; }
@@ -560,10 +560,62 @@ jobs:
         env:
           ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
         run: docker compose --profile demo run --rm --no-TTY orchestra demo
+      - name: a run is a lead container, and it gets only its own run
+        # The claim of #166 is that a run is a supervisor and a lead container, and that the
+        # lead gets only the files it needs. Both are checked on a real run, from outside:
+        # the containers are observed by the daemon, and the mounts are the ones the role
+        # table declares - not the ones this file says it declares.
+        env:
+          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+        run: |
+          docker compose up -d trigger
+          docker events --filter type=container \
+            --format '{{.Action}} {{.Actor.Attributes.name}}' > /tmp/events.log 2>&1 &
+          echo $! > /tmp/events.pid
+          sleep 3
+          docker compose --profile demo run --rm --no-TTY orchestra demo
+          sleep 2
+          kill "$(cat /tmp/events.pid)" || true
+          echo "== containers the run created =="
+          grep -E 'orchestra-(lead|unit)-' /tmp/events.log | sort -u | head -20
+          grep -q 'orchestra-lead-' /tmp/events.log || {
+            echo "no lead container was created"; cat /tmp/events.log; exit 1; }
+          grep -q 'orchestra-unit-' /tmp/events.log || {
+            echo "no unit container was created"; exit 1; }
+          PYTHONPATH=src python3 - <<'PY'
+          import glob, json, os, subprocess, sys
+
+          newest = max(glob.glob("workspace/runs/*/supervisor.json"), key=os.path.getmtime)
+          recorded = json.load(open(newest, encoding="utf-8"))
+          run_id = recorded["run_id"]
+          print("supervisor:", json.dumps(recorded["containers"]))
+
+          table = json.loads(
+              subprocess.check_output([sys.executable, "-m", "orchestra", "roles"], text=True)
+          )
+          def normalise(rows):
+              return [
+                  (
+                      row["source"].replace(run_id, "run-0000000000"),
+                      row["target"].replace(run_id, "run-0000000000"),
+                      row["mode"],
+                  )
+                  for row in rows
+              ]
+
+          lead = normalise(recorded["mounts"]["lead"])
+          assert lead == normalise(table["lead"]["mounts"]), (lead, table["lead"]["mounts"])
+          supervisor = normalise(recorded["mounts"]["supervisor"])
+          assert supervisor == normalise(table["supervisor"]["mounts"]), supervisor
+          for source, target, _ in lead:
+              assert source != "", "a lead mount has no source"
+          print("lead mounts:", lead)
+          PY
+
       - name: prove the isolation from inside
         env:
           ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
-        run: docker compose --profile demo run --rm --no-TTY orchestra isolation-check --container
+        run: docker compose --profile demo run --rm --no-TTY orchestra-cli isolation-check --container
 
       - name: the console serves the workspace on the loopback port
         run: |
@@ -611,7 +663,7 @@ jobs:
           set +e
           docker compose run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_LAUNCHER_IMAGE=orchestra-demo:local \
-            orchestra isolation-check --container
+            orchestra-cli isolation-check --container
           status=$?
           echo "== trigger log =="
           docker compose logs --no-color trigger | tail -40
@@ -625,10 +677,10 @@ jobs:
           docker compose up -d trigger
           printf 'y\n' | docker compose run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
-            orchestra mcp install --name echo-local --dir /workspace/mcp --index /data/mcp/index.json
+            orchestra-cli mcp install --name echo-local --dir /workspace/mcp --index /data/mcp/index.json
           out=$(docker compose run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
-            orchestra mcp call --name echo-local --dir /workspace/mcp --unit ci-mcp --agent lead \
+            orchestra-cli mcp call --name echo-local --dir /workspace/mcp --unit ci-mcp --agent lead \
               --tool echo --arguments '{"text":"hello from the sibling"}' 2>&1) || true
           echo "$out"
           docker compose logs --no-color trigger | tail -20

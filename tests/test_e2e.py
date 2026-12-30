@@ -8,8 +8,6 @@ import contextlib
 import io
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -111,12 +109,21 @@ class EndToEndTests(unittest.TestCase):
         from orchestra.catalog import open_catalog
 
         os.environ["ORCH_CHAT_SESSION"] = "chat-test"
-        command = [sys.executable, "-m", "orchestra", "run", "--task"]
-        first = json.loads(subprocess.check_output([*command, "Audite sample_repo"]))
+
+        def run(task: str) -> dict:
+            # A run is a supervisor and a lead container (#166), so the subprocess form is
+            # gone: this is the same entry point, with the harness standing in for the lead.
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = main(["run", "--task", task])
+            self.assertEqual(code, 0, out.getvalue()[-2000:])
+            return json.loads(out.getvalue())
+
+        first = run("Audite sample_repo")
         self.assertEqual(first["skill"]["gate"], "passed")
 
         os.environ["ORCH_RUN_ID"] = "run-e2e-0002"
-        result = json.loads(subprocess.check_output([*command, "tu sais faire quoi ?"]))
+        result = run("tu sais faire quoi ?")
         self.assertEqual(result["metrics"]["units_total"], 1)
         self.assertIn("tu sais faire quoi ?", result["answer"])
         self.assertIsNone(result["skill"])
