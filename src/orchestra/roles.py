@@ -281,6 +281,43 @@ def prepare(
     return prepared
 
 
+#: Directories a role mounts at the workspace root. An image can add one (``profile`` in
+#: #180), and an existing workspace then has a mount whose source was never created: the
+#: trigger may create these empty, because they are scaffolding the workspace owns, and a
+#: run that cannot start after an upgrade is the worst failure this stack can have.
+#: Anything under ``runs/`` is not in this list on purpose: that directory belongs to the run.
+WORKSPACE_SCAFFOLDING = frozenset({"chats", "skills", "memory", "mcp", "state", "profile"})
+
+
+def ensure_scaffolding(prepared: tuple[Mount, ...], workspace: Path) -> list[Path]:
+    """Create the missing workspace-level directories a role mounts, and only those.
+
+    Returns what it created, so the caller can say so. A path under ``runs/`` is never
+    created here: the trigger does not write into another container's run directory.
+    """
+    created: list[Path] = []
+    for mount in prepared:
+        if mount.queue or mount.inputs or not mount.source:
+            continue
+        head = mount.source.split("/", 1)[0]
+        if head not in WORKSPACE_SCAFFOLDING:
+            continue
+        path = workspace / mount.source
+        if path.exists():
+            continue
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if mount.mode == "rw":
+                # The container that writes here runs as another uid, and the deployment
+                # drops CAP_CHOWN: a mode is the only lever, and it is the same one
+                # `prepare` uses for the directories the supervisor creates.
+                path.chmod(0o777)
+        except OSError as exc:
+            raise RoleError(f"the {mount.target} mount cannot be created at {path}: {exc}") from None
+        created.append(path)
+    return created
+
+
 def require_sources(prepared: tuple[Mount, ...], workspace: Path) -> None:
     """Refuse a container whose mounts are not there, naming the one that is missing.
 
