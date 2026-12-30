@@ -16,13 +16,13 @@ from orchestra import roles
 
 class RoleTableTest(unittest.TestCase):
     def test_a_role_is_named_for_every_container_a_run_uses(self) -> None:
-        self.assertEqual(sorted(roles.ROLES), ["lead", "supervisor", "unit"])
+        self.assertEqual(sorted(roles.ROLES), ["curator", "lead", "supervisor", "unit"])
 
     def test_no_agent_role_mounts_the_workspace_root(self) -> None:
         # The workspace root is what made "which files does this one need" unanswerable.
         # The supervisor is the exception, and it is the only one: it creates and hands over
         # the directories the lead mounts, which is a write to the workspace and no work in it.
-        for name in ("lead", "unit"):
+        for name in ("lead", "curator", "unit"):
             for mount in roles.mounts(name, run_id="run-0000000001", unit_id="unit-0001"):
                 self.assertNotEqual(mount.target, "/workspace", name)
                 if not (mount.queue or mount.inputs):

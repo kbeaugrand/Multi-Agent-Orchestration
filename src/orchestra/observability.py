@@ -44,6 +44,17 @@ class EventLog:
         return f"{head} {record['message']}{tail}"
 
 
+def _curation_line(curation: Mapping[str, Any]) -> str:
+    """The memory review, in one line a person can act on."""
+    status = str(curation.get("status", "unknown"))
+    line = f"- **Memory review**: `{status}`"
+    if curation.get("request"):
+        line += f" (container request `{curation['request']}`)"
+    if curation.get("reason"):
+        line += f" - {curation['reason']}"
+    return line
+
+
 def render_report(
     *,
     run_id: str,
@@ -54,6 +65,7 @@ def render_report(
     verdicts: Sequence[Mapping[str, Any]],
     metrics: Mapping[str, Any],
     skill: Mapping[str, Any] | None,
+    curation: Mapping[str, Any] | None = None,
 ) -> str:
     """Render the run report that a human actually reads."""
     lines = [
@@ -70,6 +82,8 @@ def render_report(
         f"- **Wall clock**: {metrics.get('elapsed_s', 0)} s over {metrics.get('waves_count', 0)} waves "
         f"({metrics.get('wave_seconds', 0)} s of wave time for {metrics.get('unit_seconds', 0)} s of unit work, "
         f"up to {metrics.get('max_workers', 1)} units in parallel)",
+        "",
+        *([_curation_line(curation)] if curation else []),
         "",
         "## Units",
         "",

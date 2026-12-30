@@ -119,6 +119,12 @@ class TriggerNamesTest(unittest.TestCase):
         # container is created and cannot reach the database, and the reason is a name.
         self.assertIn(f"ORCH_NETWORK_PREFIX: {self.project}", self.trigger)
 
+    def test_no_profile_keeps_a_memory_curator_waiting(self) -> None:
+        # #171: the review is a container the trigger starts, not a service that polls. A
+        # service here would be a second, always-on curator and a queue nobody drains.
+        self.assertNotIn("\n  memory-curator:", self.text)
+        self.assertNotIn("ORCH_CURATION_DIR", self.text)
+
     def test_the_lead_is_told_which_networks_it_may_join(self) -> None:
         demo = block(self.text, "orchestra")
         llm = block(self.text, "orchestra-llm")
