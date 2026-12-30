@@ -144,8 +144,12 @@ class ComposeWebProfileTest(unittest.TestCase):
         self.assertNotIn("NEO4J_AUTH: neo4j/neo4j", self.text)
 
     def test_the_web_profile_declares_a_browser_and_a_proxy(self) -> None:
-        for name in ("browser", "webproxy", "orchestra-web"):
+        # The browser and the browser-facing supervisor stay behind the profile: they are
+        # the optional part. The proxy does not, because the web a lead reaches must not
+        # need a flag (#210) - the default stack carries it.
+        for name in ("browser", "orchestra-web"):
             self.assertIn('profiles: ["web"]', _block(self.text, name))
+        self.assertNotIn("profiles:", _block(self.text, "webproxy"))
 
     def test_the_browser_has_no_route_out_except_the_internal_network(self) -> None:
         browser = _block(self.text, "browser")

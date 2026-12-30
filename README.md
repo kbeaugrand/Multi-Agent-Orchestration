@@ -653,12 +653,15 @@ get one. `web.fetch` gives it one, and the route is the proxy:
 - every method is sent, which makes the allowlist the boundary for writes as well;
 - the model host is excluded from the proxy (`NO_PROXY`), so a model call never
   depends on the allowlist;
-- a contract may narrow the list with `payload.web_hosts`, and can never widen it.
+- a contract may narrow the list with `payload.web_hosts`, and can never widen it;
+- the default stack wires the route: `orchestra chat --start` starts the proxy and points
+  the lead at it, so `ORCH_WEB_ALLOWED_HOSTS` is the only setting a person fills. An empty
+  allowlist is a closed door, not a broken one (#210).
 
 ```sh
-ORCH_WEB_PROXY=webproxy:3128 \
+# The allowlist is the only thing to set: the proxy comes up with the stack.
 ORCH_WEB_ALLOWED_HOSTS=arxiv.org,.arxiv.org,github.com,.github.com \
-  docker compose --profile web run --rm orchestra run
+  orchestra chat --start
 ```
 
 #### A browser for the workers (Playwright MCP)

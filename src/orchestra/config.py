@@ -456,6 +456,10 @@ class Config:
             value = str(env.get(name, "")).strip()
             if value:
                 plain[name] = value
+        # The web route, computed rather than forwarded: the proxy address, the allowlist, and
+        # the model host excluded from it. Without this the lead never learns the proxy, which
+        # is why a configured stack still answered "no proxy is configured" (#210).
+        plain.update(self.web_env())
         secret = {}
         for name in LEAD_SECRET_ENV:
             value = str(env.get(name, "")).strip()

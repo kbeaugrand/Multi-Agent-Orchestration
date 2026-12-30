@@ -263,6 +263,8 @@ services:
       # to fall back to (#166), and a run that cannot start a unit fails instead.
       trigger:
         condition: service_started
+      # The proxy carries the web for this run's lead, so it comes up with the run (#210).
+      webproxy: {condition: service_started}
     environment: &demo-environment
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
@@ -277,7 +279,13 @@ services:
       # The networks the lead container may join, in the order it joins them. The lead is
       # the orchestrator now, so it is the one that reaches the database, the vault and the
       # store; the supervisor only holds the configuration that says so.
-      ORCH_LEAD_NETWORKS: memory,secrets,storage
+      # `weblan` is the proxy's network: the lead reaches the web through it and nothing else.
+      ORCH_LEAD_NETWORKS: memory,secrets,storage,weblan
+      # The web is reachable only through the proxy, which decides per host (#200). The
+      # address is wired here so the allowlist is the only thing a person fills: a fetch that
+      # refused because nobody had set the proxy was a feature that did not work (#210).
+      ORCH_WEB_PROXY: ${ORCH_WEB_PROXY:-webproxy:3128}
+      ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
       # Not enabled yet: the store still refuses to mint a unit's credential (#162), and a
       # demo that cannot start a unit is worse than a demo that keeps the directory. Set it to
       # "1" to exercise the store once that issue is closed.
@@ -393,6 +401,8 @@ services:
       openbao: {condition: service_started}
       # The lead container is started through the trigger, in this profile too.
       trigger: {condition: service_started}
+      # Same reason as the demo profile: the web route comes up with the run (#210).
+      webproxy: {condition: service_started}
       # Not required: a store that is down leaves memory to Neo4j alone, with a warning.
       seaweedfs: {condition: service_started, required: false}
     environment: &llm-environment
@@ -400,7 +410,7 @@ services:
       # in this profile too: the queue is how a container is asked for, not a demo detail.
       ORCH_QUEUE_DIR: /queue
       # This profile has a model relay to reach, so the lead joins one more network.
-      ORCH_LEAD_NETWORKS: memory,secrets,storage,model
+      ORCH_LEAD_NETWORKS: memory,secrets,storage,model,weblan
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
       ORCH_VAULT_URL: "http://openbao:8200"
@@ -442,8 +452,10 @@ services:
       ORCH_LLM_MAX_TOKENS: ${ORCH_LLM_MAX_TOKENS:-32768}
       ORCH_HTTP_TIMEOUT_S: ${ORCH_HTTP_TIMEOUT_S:-600}
       ORCH_ALLOWED_HOSTS: ${ORCH_ALLOWED_HOSTS:-host.docker.internal}
-      # The web is reachable only through the proxy, which decides per host (#200).
-      ORCH_WEB_PROXY: ${ORCH_WEB_PROXY:-}
+      # The web is reachable only through the proxy, which decides per host (#200). The
+      # address is wired here so the allowlist is the only thing a person fills: a fetch that
+      # refused because nobody had set the proxy was a feature that did not work (#210).
+      ORCH_WEB_PROXY: ${ORCH_WEB_PROXY:-webproxy:3128}
       ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
       ORCH_MAX_WORKERS: ${ORCH_MAX_WORKERS:-2}
       ORCH_MAX_ATTEMPTS: ${ORCH_MAX_ATTEMPTS:-2}
@@ -488,7 +500,9 @@ services:
       dockerfile: docker/Dockerfile
       target: proxy
     image: orchestra-proxy:local
-    profiles: ["web"]
+    # No profile on purpose: the default stack carries the proxy, because a web fetch that
+    # only works after `--profile web` is a web that does not work (#210). It reaches the
+    # internet on `webnet` and decides per host; every other container meets it on `weblan`.
     command: ["--listen", "0.0.0.0:3128"]
     read_only: true
     tmpfs:
