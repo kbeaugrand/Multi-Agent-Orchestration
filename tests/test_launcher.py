@@ -311,6 +311,17 @@ class LauncherExecuteTest(unittest.TestCase):
             )
         self.assertEqual(runner.calls, [])
 
+    def test_a_trigger_in_a_container_without_the_host_path_refuses(self) -> None:
+        # The bind source is resolved by the daemon on the host; without ORCH_HOST_WORKSPACE
+        # the sibling gets an empty directory and fails much later.
+        runner = FakeRunner()
+        with mock.patch.dict(os.environ, {"ORCH_HOST_WORKSPACE": ""}, clear=False), mock.patch(
+            "orchestra.launcher.Path.exists", return_value=True
+        ), self.assertRaises(LaunchRefused) as caught:
+            execute(self.request(), workspace=self.workspace, store=self.store, runner=runner)
+        self.assertIn("ORCH_HOST_WORKSPACE", str(caught.exception))
+        self.assertEqual(runner.calls, [])
+
     def test_a_unit_may_not_ask_for_a_network_the_lead_uses(self) -> None:
         with self.assertRaises(LaunchRefused):
             validate(

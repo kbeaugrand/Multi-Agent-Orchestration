@@ -650,6 +650,11 @@ jobs:
           curl -fsS http://127.0.0.1:8080/ | grep -qi "run" || { echo "no runs listed"; exit 1; }
           docker compose stop console
       - name: the in-container conversation path works
+        env:
+          # A run starts a lead container now, and the daemon resolves its bind sources on
+          # the host: without these two the lead gets empty mounts.
+          ORCH_HOST_WORKSPACE: ${{ github.workspace }}/workspace
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
         run: |
           # `orchestra chat --start` talks to the run from inside a container, because a
           # Unix socket in a bind mount is not reliable on Docker Desktop. No CI job had
