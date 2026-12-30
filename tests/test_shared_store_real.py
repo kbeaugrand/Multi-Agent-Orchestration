@@ -9,7 +9,9 @@ granted the same for its own - and then tries, with ``a``'s credential, to touch
 """
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 from orchestra.publish import PublishError, S3Client, S3Config
 from orchestra.shared_store import SharedArea
@@ -103,41 +105,38 @@ class PrefixPolicyTests(unittest.TestCase):
             area.write("more.txt", b"5")
 
 
-class MintedCredentialTests(unittest.TestCase):
-    """The credential the orchestrator mints, against a real store.
+class SandboxStoreTests(unittest.TestCase):
+    """The sandbox writes the run's shared area to the store, with a real credential.
 
-    This is the path a unit actually takes: the orchestrator holds the admin key, mints a
-    narrow credential through the store's IAM API, and hands it to the container. A stub can
-    prove the request we send; only a store can prove the credential it hands back reaches the
-    unit's own prefix and nothing else.
+    This is the half that works today: the orchestrator's own credential, a real store, and a
+    path under `runs/<run>/shared/` that lands in the bucket instead of the workspace mount.
+    The other half - a credential minted per unit - is #162: the store answers 403 on
+    CreateUser, so it cannot be proven here yet.
     """
 
-    def setUp(self) -> None:
-        env = os.environ
-        self.admin = store_from(env, env.get("ORCH_S3_ACCESS_KEY", ""),
-                                env.get("ORCH_S3_SECRET_KEY", ""))
-        if self.admin is None:
-            self.skipTest("no store with an admin credential configured")
-        self.admin.ensure_bucket()
+    def test_the_shared_area_is_written_to_the_store(self) -> None:
+        from orchestra.sandbox import open_sandbox
 
-    def test_the_orchestrator_mints_a_credential_that_reaches_only_its_unit(self) -> None:
-        from orchestra.execution import store_access
-
-        plain, secret = store_access("ci-mint", "minted", [], env=dict(os.environ))
-        self.assertEqual(plain.get("ORCH_SHARED_STORE"), "1")
-        client = S3Client(S3Config(
-            endpoint=plain["ORCH_S3_URL"],
-            access_key=secret["ORCH_S3_ACCESS_KEY"],
-            secret_key=secret["ORCH_S3_SECRET_KEY"],
-            bucket=plain["ORCH_S3_BUCKET"],
-        ))
-        mine = "runs/ci-mint/units/minted/mine.txt"
-        client.put(mine, b"mine")
-        self.assertEqual(client.get(mine), b"mine")
-        # And the minted credential is narrow: a sibling prefix is refused, by the store.
-        with self.assertRaises(PublishError) as caught:
-            client.put("runs/ci-mint/units/other/x.txt", b"nope")
-        self.assertIn("403", str(caught.exception))
+        env = dict(os.environ)
+        url = env.get("ORCH_S3_URL", "").strip()
+        if not url or not env.get("ORCH_S3_ACCESS_KEY"):
+            self.skipTest("no store configured")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "workspace").mkdir()
+            (root / "inputs").mkdir()
+            sandbox = open_sandbox(
+                root / "workspace", root / "inputs", 8 * 1024 * 1024,
+                env=dict(env, ORCH_SHARED_STORE="1", ORCH_RUN_ID="ci-sandbox"),
+            )
+            sandbox.write_text("runs/ci-sandbox/shared/from-sandbox.txt", "through the store")
+            self.assertEqual(
+                sandbox.read_text("runs/ci-sandbox/shared/from-sandbox.txt"), "through the store"
+            )
+            # And it is really in the store, not in the directory the sandbox was given.
+            self.assertFalse(
+                (root / "workspace" / "runs" / "ci-sandbox" / "shared" / "from-sandbox.txt").exists()
+            )
 
 
 if __name__ == "__main__":
