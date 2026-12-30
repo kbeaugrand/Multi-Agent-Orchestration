@@ -99,6 +99,20 @@ class ServerTest(unittest.TestCase):
         answer = second.receive(timeout=5)
         self.assertIn("already attached", answer["text"])
 
+    @unittest.skipUnless(hasattr(os, "getuid") and os.getuid() == 0, "needs root to test root")
+    def test_root_may_attach_to_a_console_it_started(self) -> None:
+        # The lead runs as the agent uid in its own container and the supervisor that started
+        # it is root: the socket's mode keeps everyone else out, and root is the one process
+        # that has to be able to watch the run it started.
+        other = ConsoleServer(self.path, lambda message, session: None, expect_uid=os.getuid() + 1).open()
+        self.addCleanup(other.close)
+        thread = threading.Thread(target=other.serve_forever, daemon=True)
+        thread.start()
+        client = ConsoleClient(self.path).connect()
+        self.addCleanup(client.close)
+        self.assertIsNotNone(client)
+        thread.join(timeout=1)
+
     @unittest.skipUnless(hasattr(os, "getuid"), "no uids on this platform")
     def test_a_peer_with_another_uid_is_refused(self) -> None:
         # Pretend the expected uid is someone else: the check is on the peer, not on us.

@@ -326,7 +326,15 @@ class ConsoleServer:
         # Peer credentials only mean something on a Unix socket; on TCP the kernel
         # answers about the local process, which would compare us with ourselves.
         uid = peer_uid(connection) if self.transport == "unix" else None
-        if uid is not None and self.expect_uid is not None and uid != self.expect_uid:
+        # Root is allowed as well as this process's own uid. The lead runs in its own
+        # container as the agent uid (#166), and the supervisor - which started it and holds
+        # the workspace - is root; the socket's 0600 mode is what keeps everyone else out,
+        # and root can open it whatever this check says.
+        if (
+            uid is not None
+            and self.expect_uid is not None
+            and uid not in {self.expect_uid, 0}
+        ):
             connection.sendall(encode({"type": "say", "text": "this console is not for your uid"}))
             connection.close()
             return False
