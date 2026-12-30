@@ -2271,6 +2271,7 @@ class Lead:
             "ORCH_UNIT_TIMEOUT_S": getattr(config, "unit_timeout_s", 0),
             "ORCH_WALLCLOCK_BUDGET_S": getattr(config, "wallclock_budget_s", 0),
             "ORCH_TOKEN_BUDGET": getattr(config, "token_budget", 0),
+            "ORCH_MAX_UNITS": getattr(config, "max_units", 0),
             "ORCH_MAX_CONTAINER_TIMEOUT_S": max_timeout_s(),
             "ORCH_WEB_ALLOWED_HOSTS": ",".join(getattr(config, "web_allowed_hosts", ()) or ()),
         }

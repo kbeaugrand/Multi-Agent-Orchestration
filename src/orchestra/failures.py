@@ -31,6 +31,7 @@ SETTINGS: dict[str, tuple[str, float]] = {
     "container_timeout": ("ORCH_MAX_CONTAINER_TIMEOUT_S", 2.0),
     "wallclock": ("ORCH_WALLCLOCK_BUDGET_S", 2.0),
     "token_budget": ("ORCH_TOKEN_BUDGET", 2.0),
+    "unit_budget": ("ORCH_MAX_UNITS", 2.0),
     "model_unreachable": ("ORCH_BASE_URL", 0.0),
     "web_refused": ("ORCH_WEB_ALLOWED_HOSTS", 0.0),
 }
@@ -44,6 +45,8 @@ _TITLES = {
     "container_timeout": "a container hit the ceiling for one container",
     "wallclock": "the run used up its wall clock",
     "token_budget": "the run used up its token budget",
+    "unit_budget": "the run used up its unit budget",
+    "not_started": "a unit never started",
     "model_unreachable": "the model could not be reached",
     "web_refused": "the web refused a host",
     "dependency_failed": "a unit was waiting on one that failed",
@@ -155,8 +158,17 @@ def _kind_and_values(error: str) -> tuple[str, int]:
         return "model_unreachable", 0
     if "allowlist" in text or "not in orch_web" in text:
         return "web_refused", 0
-    if "budget" in text and "token" in text:
-        return "token_budget", 0
+    # The budget messages name their own limit: "wallclock budget exhausted (3600 / 3600)".
+    for kind, budget in (
+        ("token_budget", "token budget"),
+        ("wallclock", "wallclock budget"),
+        ("unit_budget", "unit budget"),
+    ):
+        if budget in text:
+            return kind, 0
+    if not text:
+        # A unit the run never reached records no error of its own: it did not fail, it did not run.
+        return "not_started", 0
     return "failed", 0
 
 

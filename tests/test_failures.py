@@ -103,6 +103,23 @@ class ExplainTests(unittest.TestCase):
         self.assertEqual(found["reasons"][0]["suggested"], 1800)
         self.assertEqual(found["report"], "runs/r1/report.md")
 
+    def test_a_budget_message_names_its_own_limit(self) -> None:
+        summary = failures.explain(
+            status="failed",
+            tasks=[task("a", error="wallclock budget exhausted (3600 / 3600)")],
+            config={"ORCH_WALLCLOCK_BUDGET_S": 3600},
+        )
+        reason = summary.reasons[0]
+        self.assertEqual(reason.kind, "wallclock")
+        self.assertEqual((reason.setting, reason.current, reason.suggested), ("ORCH_WALLCLOCK_BUDGET_S", 3600, 7200))
+
+    def test_a_unit_the_run_never_reached_is_not_a_failure(self) -> None:
+        summary = failures.explain(status="blocked", tasks=[task("later", status="pending", error="")])
+        reason = summary.reasons[0]
+        self.assertEqual(reason.kind, "not_started")
+        self.assertIn("never started", reason.sentence())
+        self.assertEqual(reason.setting, "")
+
     def test_a_finished_run_has_nothing_to_explain(self) -> None:
         summary = failures.explain(status="accepted", tasks=[task("a", status="accepted")])
         self.assertEqual(summary.reasons, ())
