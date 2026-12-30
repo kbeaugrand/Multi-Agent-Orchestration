@@ -40,7 +40,7 @@ from typing import Any
 
 from . import roles
 from .config import Config
-from .launcher import MAX_TIMEOUT_S, ContainerRequest
+from .launcher import ContainerRequest, max_timeout_s
 
 CONTROL_FILE = "control.json"
 RESULT_FILE = "lead/result.json"
@@ -130,7 +130,7 @@ def lead_request(config: Config, *, image: str = "") -> ContainerRequest:
         # The launcher refuses a timeout above its own maximum, and the lead's wallclock
         # budget plus its epilogue can exceed it: the container is then bounded by the
         # launcher's ceiling, and the run reports the timeout it hit.
-        timeout_s=min(max(config.wallclock_budget_s + 120, 60), MAX_TIMEOUT_S),
+        timeout_s=min(max(config.wallclock_budget_s + 120, 60), max_timeout_s()),
         network=networks[0],
         extra_networks=tuple(networks[1:]),
         env=plain,
@@ -202,6 +202,13 @@ def supervise(config: Config, task: str) -> int:
         )
         return EXIT_REFUSED
     write_control(config, task)
+    # Say the number before it matters: a person who is about to lose a run at minute 15
+    # should have read it at minute 0 (#187).
+    print(
+        f"run: wall-clock budget {config.wallclock_budget_s}s for the lead "
+        f"(ORCH_WALLCLOCK_BUDGET_S; this deployment allows containers up to {max_timeout_s()}s)",
+        flush=True,
+    )
     # The directories the lead will mount are the trigger's to prepare (#186): it is the one
     # container that writes the workspace root, and it opens them by mode before the launch.
     # The run directory is not scaffolding - it belongs to this run, and the supervisor owns

@@ -151,6 +151,10 @@ services:
       # The inputs stay the person's own directory, mounted read-only: the daemon resolves
       # that bind source on the host, so the trigger is told its host path.
       ORCH_HOST_INPUTS: ${ORCH_HOST_INPUTS:-}
+      # The longest a container may be asked to run. A real-model run takes longer than the
+      # fifteen minutes this used to allow, and the ceiling is the deployment's to raise
+      # (#187).
+      ORCH_MAX_CONTAINER_TIMEOUT_S: ${ORCH_MAX_CONTAINER_TIMEOUT_S:-7200}
       ORCH_LAUNCHER_IMAGE: orchestra-demo:local
       # The lead container needs the queue volume and the deployment's networks, and the
       # trigger is what creates it. These two names are the compose project's own, which is

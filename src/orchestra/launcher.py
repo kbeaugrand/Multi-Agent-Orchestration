@@ -36,7 +36,28 @@ IMAGE_ALLOWLIST = frozenset(
 )
 
 UNIT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-MAX_TIMEOUT_S = 900
+#: The most a container may be asked to run, unless the deployment raises it. A safety rail,
+#: not a policy: the lead of a real-model run takes longer than fifteen minutes, and a cap
+#: nobody can raise silently ends those runs (#187).
+MAX_TIMEOUT_ENV = "ORCH_MAX_CONTAINER_TIMEOUT_S"
+DEFAULT_MAX_TIMEOUT_S = 7200
+
+
+def max_timeout_s(environment: dict[str, str] | None = None) -> int:
+    """The ceiling for one container, from the deployment, with a sane default."""
+    env = os.environ if environment is None else environment
+    raw = str(env.get(MAX_TIMEOUT_ENV, "")).strip()
+    if not raw:
+        return DEFAULT_MAX_TIMEOUT_S
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_TIMEOUT_S
+    return value if value >= 60 else DEFAULT_MAX_TIMEOUT_S
+
+
+#: Kept for the callers that import it, and equal to the default the deployment can raise.
+MAX_TIMEOUT_S = DEFAULT_MAX_TIMEOUT_S
 #: Creating a container and attaching a network are one call to the daemon, not a run:
 #: a slow image pull is not what this bounds, and a stuck daemon must not hold the trigger.
 CONNECT_TIMEOUT_S = 120
@@ -137,8 +158,12 @@ def validate(request: ContainerRequest, *, workspace: Path, store: Path) -> None
             raise LaunchRefused(f"network not allowed for a {role.name}: {extra!r}")
     if len({request.network, *request.extra_networks}) != len([request.network, *request.extra_networks]):
         raise LaunchRefused("a network is asked for twice")
-    if not 1 <= request.timeout_s <= MAX_TIMEOUT_S:
-        raise LaunchRefused(f"timeout out of range: {request.timeout_s}")
+    ceiling = max_timeout_s()
+    if not 1 <= request.timeout_s <= ceiling:
+        raise LaunchRefused(
+            f"timeout out of range: {request.timeout_s} (this deployment allows at most "
+            f"{ceiling}s; raise {MAX_TIMEOUT_ENV} to allow longer)"
+        )
     for key in request.env:
         if not re.match(r"^[A-Z][A-Z0-9_]{0,63}$", key):
             raise LaunchRefused(f"invalid environment name: {key!r}")
@@ -413,7 +438,11 @@ def execute(
         timed_out = True
         code = 124
         out = exc.stdout if isinstance(exc.stdout, str) else ""
-        err = f"timeout after {request.timeout_s}s; container removed"
+        err = (
+            f"timeout after {request.timeout_s}s; container removed. The run was stopped by "
+            f"its wall-clock budget (ORCH_WALLCLOCK_BUDGET_S) or by {MAX_TIMEOUT_ENV}: raise "
+            "the one that is too small, and the run directory keeps what was already done"
+        )
         runner(["docker", "rm", "-f", name], capture_output=True, check=False)
     finally:
         # A credential handed over by path lives exactly as long as the container it was for.

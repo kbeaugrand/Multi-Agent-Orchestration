@@ -47,7 +47,7 @@ def enqueue(config: Config, entries: set[str], remaining_tokens: int) -> str:
     why. Spawning a process here is what used to happen, and it could not outlive the
     container the run itself lives in.
     """
-    from .launcher import MAX_TIMEOUT_S, ContainerRequest
+    from .launcher import ContainerRequest, max_timeout_s
     from .queue import submit
 
     if not config.queue_dir:
@@ -89,7 +89,7 @@ def enqueue(config: Config, entries: set[str], remaining_tokens: int) -> str:
             role="curator",
             run_id=config.run_id,
             inputs=str(config.inputs),
-            timeout_s=min(config.wallclock_budget_s, MAX_TIMEOUT_S),
+            timeout_s=min(config.wallclock_budget_s, max_timeout_s()),
             network=networks[0],
             extra_networks=tuple(networks[1:]),
             env=plain,
