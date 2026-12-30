@@ -255,6 +255,21 @@ jobs:
           test $status -ne 0 || { echo "the refusal did not fail the command"; exit 1; }
           echo "$out" | grep -q 'is not in ORCH_WEB_ALLOWED_HOSTS' || { echo "no refusal reason"; exit 1; }
 
+      - name: a unit's web.fetch reaches the allowlisted host, and only it
+        run: |
+          # #200: the tool a unit calls. Same proxy, same allowlist, from a container that
+          # has no route of its own - the only way out is the proxy, and it decides per host.
+          code=$'from orchestra.config import Config\nfrom orchestra.webfetch import FetchRefused, fetch\ncfg = Config.from_env()\npage = fetch("http://pages:8080/", allowlist=cfg.web_allowed_hosts, proxy=cfg.web_proxy)\nprint("fetched", page["status"], page["rule"], len(page["text"]))\nassert "orchestra web fixture" in page["text"], "the page did not load"\ntry:\n    fetch("http://example.com/", allowlist=cfg.web_allowed_hosts, proxy=cfg.web_proxy)\nexcept FetchRefused as exc:\n    print("refused:", exc)\nelse:\n    raise SystemExit("example.com was not refused")'
+          set +e
+          # --entrypoint: the service's own entrypoint is the orchestra CLI, so a bare
+          # `python -c` would be passed to it as arguments.
+          out=$(docker compose --profile web run --rm --no-TTY --entrypoint python orchestra-web -c "$code" 2>&1)
+          status=$?
+          echo "$out"
+          test $status -eq 0 || { echo "the fetch failed"; exit 1; }
+          echo "$out" | grep -q 'fetched 200' || { echo "the allowlisted page did not load"; exit 1; }
+          echo "$out" | grep -q 'refused: example.com' || { echo "the refusal is missing"; exit 1; }
+
       - name: the registry holds the allowed step and the refusal
         run: |
           # #184: the registry lives in the workspace volume; copy the run out, then give
