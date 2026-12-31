@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .. import answer, failures
+from .. import answer, credential_flow, failures
 from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
@@ -492,6 +492,15 @@ class Lead:
 
         def decision(text: str) -> list[TaskContract] | str:
             run_id = self.config.run_id
+            # A person who asks to store a credential gets a link, not advice (#234). Checked
+            # before the plan parse because it is its own answer, and a bad site gets the same
+            # repair round as a bad plan rather than a link that would not work.
+            try:
+                asked = credential_flow.parse_ask(text)
+            except credential_flow.FlowError as exc:
+                raise ContractError(str(exc)) from None
+            if asked is not None:
+                return self._ask_for_a_credential(*asked)
             result = parse_plan_or_reply(text, installed_mcp=installed, run_id=run_id)
             # Checked with the plan, so a malformed entry gets the same repair round
             # instead of being dropped behind a reply that says it was kept.
@@ -2858,6 +2867,63 @@ class Lead:
         # Two answers, both refused: the second was written with the reason in hand, so it is the
         # better of the two, and the run's record says the answer did not pass.
         return written or composed
+
+    def _ask_for_a_credential(self, site: str, fields: tuple[str, ...], reason: str) -> str:
+        """Hand the person a link to store a credential, and never ask for the value (#234).
+
+        The link is the answer: the person types into the page the vault service serves, the value
+        goes from that page to the vault, and this run - and the model - only ever hold the site,
+        the field names and the request id. A deployment with no page says so instead of handing
+        out a link that would not work.
+        """
+        try:
+            request = credential_flow.ask(
+                queue_dir=getattr(self.config, "queue_dir", ""),
+                site=site,
+                fields=fields,
+                run_id=self.config.run_id,
+                unit="lead",
+                reason=reason,
+            )
+        except credential_flow.FlowError as exc:
+            self.registry.log("credential_asked", None, {"site": site, "refused": str(exc)})
+            self.log.emit("warn", f"no credential link: {exc}")
+            return (
+                f"I cannot ask for a credential in this deployment: {exc}. Nothing was stored, "
+                "and I did not create a link that would not work."
+            )
+        note = credential_flow.note_for_the_model(request)
+        self.registry.log(
+            "credential_asked",
+            None,
+            {
+                "site": site,
+                "fields": list(fields),
+                "request": request.id,
+                "expires_at": request.expires_at,
+            },
+        )
+        self._progress("lead", "credential", site=site, request=request.id)
+        return self._credential_reply(note)
+
+    def _credential_reply(self, note: dict[str, Any]) -> str:
+        """The reply that carries the link, in the language the person asked in (#234, #238)."""
+        fields = ", ".join(str(name) for name in note.get("fields", ()))
+        if answer.language(getattr(self, "task", "")) == "fr":
+            return (
+                f"Voici le lien pour enregistrer l'identifiant {note['site']} : {note['link']}\n\n"
+                f"Le formulaire demande : {fields}. Ce que vous tapez va directement dans le "
+                "coffre et ne passe ni par moi ni par le modèle. Le lien vaut une seule fois et "
+                f"expire à {note['expires_at']}. Ensuite, un run qui a besoin de cet identifiant "
+                "le lit par son nom, sans que vous ayez à le retaper."
+            )
+        return (
+            f"Here is the link to store the {note['site']} credential: {note['link']}\n\n"
+            f"The form asks for: {fields}. What you type goes straight into the vault and never "
+            "through me or the model. The link works once and expires at "
+            f"{note['expires_at']}. After that, a run that needs this credential reads it by "
+            "name."
+        )
 
     def _web_refusal_note(self) -> str:
         """The layers that refused a web call, and the fix, for the person's answer (#237).
