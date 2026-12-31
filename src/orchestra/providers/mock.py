@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Generator
 from typing import Any
 
 from .base import Completion, Provider, ProviderError
@@ -39,6 +40,10 @@ _RATIONALE: dict[str, tuple[str, str]] = {
 def _tokens(text: str) -> int:
     # Rough, deterministic stand-in for a tokenizer: 4 characters per token.
     return max(1, len(text) // 4)
+
+
+#: How much text one streamed delta carries in the mock: enough to be several pieces.
+CHUNK = 48
 
 
 class MockProvider(Provider):
@@ -80,6 +85,25 @@ class MockProvider(Provider):
             tokens_in=_tokens(system) + _tokens(user),
             tokens_out=_tokens(text),
         )
+
+    def stream(
+        self,
+        *,
+        tag: str,
+        system: str,
+        user: str,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> Generator[str, None, dict[str, Any]]:
+        """The same answer, in pieces, so the streaming path is exercised with no network."""
+        completion = self.complete(tag=tag, system=system, user=user, model=model, metadata=metadata)
+        for start in range(0, len(completion.text), CHUNK):
+            yield completion.text[start:start + CHUNK]
+        return {
+            "model": completion.model,
+            "tokens_in": completion.tokens_in,
+            "tokens_out": completion.tokens_out,
+        }
 
     # -- deterministic answers ---------------------------------------------
     def _plan(self, metadata: dict[str, Any]) -> str:
