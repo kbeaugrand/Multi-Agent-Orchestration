@@ -13,6 +13,13 @@
 # in the object store below, not here.
 storage: /verdaccio/storage
 
+# The plugin directory. The image installs `verdaccio-aws-s3-storage` beside Verdaccio itself as
+# well, because the registry resolves a storage plugin through Node's module resolution: with the
+# package only in this directory, and this line set, Verdaccio still answered "package not found,
+# try to install ... with a package manager" and kept packages in local storage - which reads as a
+# working registry until the container is replaced.
+plugins: /verdaccio/plugins
+
 # Packages and their metadata live in the deployment's object store (#260). Values are the
 # *names* of environment variables: the bucket, the endpoint and the credentials stay out of this
 # file, and the plugin reads them at start.
@@ -32,20 +39,30 @@ store:
     secretAccessKey: ORCH_REGISTRY_S3_SECRET_KEY
     dynamoTableName: none
 
+# One account, and it belongs to the publisher (#260). Verdaccio 7 has no login - the registration
+# endpoint answers 409 once the account exists - so the account is registered once, after the
+# registry is up, and its token is stored (`registry_token.py`). `max_users: 1` is what keeps the
+# registry to that one identity: a second registration is refused.
+#
+# The guarantee does not rest on the timing of that registration: `publish: publisher` means only
+# that account may publish, so even a token obtained by another caller is not a publish identity.
 auth:
   htpasswd:
     file: /verdaccio/storage/htpasswd
-    max_users: -1
+    max_users: 1
 
+# Only the account named `publisher` may publish, by name and not by "anyone authenticated": a
+# token some other caller managed to obtain is then not a publish identity (#260). Reading stays
+# anonymous, which is what installing from this registry needs.
 packages:
   '@*/*':
     access: $all
-    publish: $authenticated
-    unpublish: $authenticated
+    publish: publisher
+    unpublish: publisher
   '**':
     access: $all
-    publish: $authenticated
-    unpublish: $authenticated
+    publish: publisher
+    unpublish: publisher
 
 # The audit endpoint would make an install call out; nothing here needs it, and the point of this
 # registry is that an install never leaves the deployment.

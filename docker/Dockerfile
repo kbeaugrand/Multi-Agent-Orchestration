@@ -123,6 +123,17 @@ COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entry
      src/orchestra/entrypoints/
 ENTRYPOINT ["python", "-m", "orchestra.entrypoints.identities"]
 
+# The bucket the internal registry writes into (#260). S3 wants the bucket to exist before an
+# object lands in it, and the first approval is the first object: an init container that only
+# knows how to sign one PUT, rather than the whole orchestrator.
+FROM base AS bucket
+
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/publish.py \
+     src/orchestra/sandbox.py src/orchestra/shared_store.py src/orchestra/vault.py src/orchestra/
+COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/bucket.py \
+     src/orchestra/entrypoints/registry_token.py src/orchestra/entrypoints/
+ENTRYPOINT ["python", "-m", "orchestra.entrypoints.bucket"]
+
 # The one page that writes the vault (#229). It carries the store client (to read the
 # template from the store), the vault client (to write the credential), and the fixed form -
 # nothing else of the orchestrator, and no capability beyond writing one prefix.
@@ -190,11 +201,16 @@ FROM verdaccio/verdaccio:7.2.1@sha256:066adb1fff3cb19118d2a67165f59b12cf32b2d54f
 ARG REGISTRY_S3_PLUGIN_VERSION=12.1.3
 
 USER root
-RUN mkdir -p /verdaccio/plugins \
- && cd /verdaccio/plugins \
+# Installed into Verdaccio's own package, not into its plugin directory: the registry resolves a
+# storage plugin through Node's module resolution from its own code, and a package sitting in
+# `/verdaccio/plugins/node_modules` was not found even with `plugins:` pointing there. Installing
+# into the global root instead is worse - npm prunes the packages it finds there and removes
+# Verdaccio itself ("verdaccio: not found"), so the install goes into the package that needs it.
+RUN vdir=$(dirname "$(dirname "$(readlink -f "$(command -v verdaccio)")")") \
+ && cd "$vdir" \
  && npm install --no-fund --no-audit --omit=dev \
         "verdaccio-aws-s3-storage@${REGISTRY_S3_PLUGIN_VERSION}" \
- && chown -R 10001:65533 /verdaccio/plugins
+ && chown -R 10001:65533 "$vdir"
 USER 10001
 
 # Node for the worker image (#260). An MCP server that comes from npm needs a runtime, and the

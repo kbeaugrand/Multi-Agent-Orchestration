@@ -249,6 +249,12 @@ def _http_get_json(url: str, timeout_s: int) -> Any:
         raise McpError(f"the registry could not be reached at {url}: {exc}") from exc
 
 
+#: The one account the internal registry has room for (`max_users: 1`), and it belongs to the
+#: publisher: nobody else may hold a publish identity, so nobody else can put code in front of a
+#: worker (#260). `packages.*.publish: publisher` is what makes that true by name.
+REGISTRY_USER = "publisher"
+
+
 def _digest_of(path: Path) -> str:
     digest = hashlib.sha512()
     with path.open("rb") as handle:

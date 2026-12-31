@@ -127,8 +127,13 @@ class RegistryConfigTest(unittest.TestCase):
         self.assertNotIn("AKIA", self.config)
 
     def test_nobody_can_sign_up_to_publish(self) -> None:
-        self.assertIn("max_users: -1", self.config)
-        self.assertIn("publish: $authenticated", self.config)
+        # One account, and it is seeded before the registry starts: the limit is reached from the
+        # first second, so no container can register a second identity. `-1` would refuse
+        # registration and the publisher's login with it ("user registration disabled").
+        self.assertIn("max_users: 1", self.config)
+        # By name, not "anyone authenticated": a token another caller obtained is not a publish
+        # identity either.
+        self.assertIn("publish: publisher", self.config)
 
     def test_an_install_does_not_call_out_for_an_audit(self) -> None:
         self.assertIn("audit:\n    enabled: false", self.config)
@@ -197,3 +202,99 @@ class MailboxScaffoldingTest(unittest.TestCase):
         for name in sorted(roles.WORKSPACE_SCAFFOLDING):
             with self.subTest(directory=name):
                 self.assertIn(f"/workspace/{name}", self.init)
+
+
+class RegistryBootstrapTest(unittest.TestCase):
+    """What has to exist before the registry serves its first publish (#260).
+
+    Two things, and both fail in a way that reads like a broken deployment rather than like a
+    missing step: the bucket its storage plugin writes into, and the publisher's account. Verdaccio 7
+    has no login - the registration endpoint answers 409 once the account exists - so the account is
+    registered once, after the registry is up, and the token it answers with is what the publisher
+    publishes with. Only the account named `publisher` may publish, so the guarantee does not rest on
+    the timing of that registration.
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
+
+    def test_the_registry_waits_for_its_bucket(self) -> None:
+        self.assertIn(
+            "registry-bucket: {condition: service_completed_successfully}",
+            block(self.text, "registry"),
+        )
+
+    def test_the_publisher_waits_for_its_token(self) -> None:
+        publisher = block(self.text, "mcp-publisher")
+        self.assertIn("registry-token: {condition: service_completed_successfully}", publisher)
+        # Read-only: it reads the credential it publishes with and never rewrites it.
+        self.assertIn("/registry", publisher)
+
+    def test_the_bucket_is_created_by_the_application(self) -> None:
+        # Not by hand: the same signed request the store already accepts for pages.
+        self.assertIn("orchestra.entrypoints.bucket", self.dockerfile)
+        self.assertIn('"--bucket"', block(self.text, "registry-bucket"))
+
+    def test_the_account_is_registered_once_and_no_second_one_can_be(self) -> None:
+        self.assertIn("registry_token.py", self.dockerfile)
+        self.assertIn("orchestra.entrypoints.registry_token", block(self.text, "registry-token"))
+        config = Path("docker/verdaccio/config.yaml").read_text(encoding="utf-8")
+        self.assertIn("max_users: 1", config)
+        self.assertIn("publish: publisher", config)
+
+    def test_the_plugin_directory_is_named(self) -> None:
+        # Verdaccio does not look in its own plugin directory unless it is told to. Without this the
+        # registry starts with "package not found" and keeps packages in local storage, which reads
+        # as a working registry until the container is replaced.
+        config = Path("docker/verdaccio/config.yaml").read_text(encoding="utf-8")
+        self.assertIn("plugins: /verdaccio/plugins", config)
+
+    def test_the_token_is_what_is_stored_and_not_the_secret(self) -> None:
+        module = Path("src/orchestra/entrypoints/registry_token.py").read_text(encoding="utf-8")
+        # The account's password is the deployment's secret; what reaches the disk is the token the
+        # registry answered with, which is what a publish uses.
+        self.assertIn("publish-token", module)
+        self.assertIn("write_text(token", module)
+
+
+class RegistryStateTest(unittest.TestCase):
+    """The registry's own state object exists before the registry starts (#260).
+
+    Its storage plugin reads that object at start; when it is missing it tries to *create* it with a
+    `HeadObject`, which answers 404 for the very object it wanted to create, and the plugin throws
+    from a promise nobody awaits - Verdaccio dies before it answers its first request.
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_the_bucket_init_creates_the_registry_state(self) -> None:
+        bucket = block(self.text, "registry-bucket")
+        self.assertIn("--registry-state", bucket)
+        self.assertIn("--key-prefix", bucket)
+
+    def test_the_state_it_writes_is_the_one_the_plugin_reads(self) -> None:
+        from orchestra.entrypoints import bucket as bucketmod
+
+        self.assertEqual(bucketmod.REGISTRY_STATE["name"], "verdaccio")
+        self.assertEqual(bucketmod.REGISTRY_STATE["list"], [])
+
+
+class RegistryProfileTest(unittest.TestCase):
+    """Every service the registry needs is in the registry's profile (#260).
+
+    Compose validates the whole project even for `docker compose run workspace-init`: a service
+    without a profile that depends on a profiled one makes the file invalid - "service
+    registry-token depends on undefined service registry" - and every unrelated job fails with it.
+    Read as text, because the runner has no YAML parser (a test that imports one fails there and
+    passes here).
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_the_registry_services_share_one_profile(self) -> None:
+        for name in ("registry", "registry-bucket", "registry-token", "mcp-publisher"):
+            with self.subTest(service=name):
+                self.assertIn('profiles: ["demo"]', block(self.text, name))

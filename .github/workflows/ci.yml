@@ -524,6 +524,155 @@ jobs:
           sys.exit(0 if value == "kept-across-a-restart" else 1)
           PY
 
+  registry:
+    name: registry (verdaccio)
+    runs-on: ubuntu-latest
+    # The real registry, the real store and a real package, because every claim here is about what
+    # a service accepts: the S3 plugin loads under Verdaccio 7.2.1, the publisher's one account can
+    # log in, a publish lands, and a second client installs from it (#260). A stub would prove the
+    # code path and nothing about any of those.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install
+        run: pip install -e .
+      - name: start the store
+        run: |
+          docker network create ci-registry
+          docker run -d --name seaweedfs --network ci-registry -p 8333:8333 \
+            -e AWS_ACCESS_KEY_ID=ci-registry-access \
+            -e AWS_SECRET_ACCESS_KEY=ci-registry-secret \
+            -e S3_BUCKET=mcp \
+            chrislusf/seaweedfs:4.59
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8333/ || true)
+            if [ "$code" != "000" ]; then echo "seaweedfs answered after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "seaweedfs never answered"; docker logs seaweedfs; exit 1
+      - name: create the registry bucket
+        env:
+          PYTHONPATH: src
+          ORCH_S3_URL: http://localhost:8333
+          ORCH_S3_ACCESS_KEY: ci-registry-access
+          ORCH_S3_SECRET_KEY: ci-registry-secret
+        run: |
+          python -m orchestra.entrypoints.bucket --bucket mcp \
+            --registry-state --key-prefix registry
+      - name: build the registry
+        # The Dockerfile lives under docker/, not at the context root.
+        run: docker build -f docker/Dockerfile --target registry -t orchestra-registry:ci .
+      - name: build the store-init image
+        # The same image the stack runs as `registry-bucket` and `registry-token`.
+        run: docker build -f docker/Dockerfile --target bucket -t orchestra-bucket:ci .
+      - name: the registry's credentials can write to its bucket
+        run: |
+          # Before blaming the plugin: prove, from inside the network and with the registry's own
+          # credentials, that an object can land in the bucket. The plugin's startup failure reads
+          # as "NotFound: UnknownError" whatever the real cause, so this is the fact that separates
+          # a credential or bucket problem from a plugin configuration one.
+          docker run --rm --network ci-registry \
+            -e AWS_ACCESS_KEY_ID=ci-registry-access \
+            -e AWS_SECRET_ACCESS_KEY=ci-registry-secret \
+            -e AWS_DEFAULT_REGION=us-east-1 \
+            --entrypoint /bin/sh amazon/aws-cli:latest -c '
+              set -e
+              echo probe > /tmp/probe.txt
+              aws --endpoint-url http://seaweedfs:8333 s3api put-object \
+                --bucket mcp --key registry/probe.txt --body /tmp/probe.txt
+              aws --endpoint-url http://seaweedfs:8333 s3api head-object \
+                --bucket mcp --key registry/probe.txt
+            '
+      - name: start the registry
+        run: |
+          docker run -d --name registry --network ci-registry -p 4873:4873 \
+            -v "$PWD/docker/verdaccio/config.yaml:/verdaccio/conf/config.yaml:ro" \
+            -e VERDACCIO_PUBLISH_TOKEN=ci-registry-token \
+            -e ORCH_REGISTRY_BUCKET=mcp \
+            -e ORCH_REGISTRY_KEY_PREFIX=registry \
+            -e ORCH_REGISTRY_REGION=us-east-1 \
+            -e ORCH_REGISTRY_S3_ENDPOINT=http://seaweedfs:8333 \
+            -e ORCH_REGISTRY_S3_ACCESS_KEY=ci-registry-access \
+            -e ORCH_REGISTRY_S3_SECRET_KEY=ci-registry-secret \
+            -v ci-registry-storage:/verdaccio/storage \
+            orchestra-registry:ci
+          for attempt in $(seq 1 45); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:4873/-/ping || true)
+            if [ "$code" = "200" ]; then echo "the registry answered after $attempt attempt(s)"; exit 0; fi
+            sleep 2
+          done
+          echo "the registry never answered"; docker logs registry; exit 1
+      - name: register the publisher's account
+        run: |
+          # Verdaccio 7 has no login: the account is registered once, here, and the token it answers
+          # with is stored on the registry's volume - which is what the publisher publishes with.
+          docker run --rm --network ci-registry -v ci-registry-storage:/verdaccio/storage \
+            -e ORCH_MCP_REGISTRY=http://registry:4873 \
+            -e ORCH_REGISTRY_TOKEN=ci-registry-token \
+            -e ORCH_REGISTRY_TOKEN_FILE=/verdaccio/storage/publish-token \
+            --entrypoint python orchestra-bucket:ci -m orchestra.entrypoints.registry_token
+          docker run --rm -v ci-registry-storage:/v alpine cat /v/publish-token | head -c 20 >/dev/null
+          echo "a token is stored"
+      - name: the storage plugin loaded
+        run: |
+          # A registry that fell back to its own filesystem would still answer /-/ping, so the log
+          # is where the plugin says so: a storage plugin that failed to load is the failure mode.
+          docker logs registry 2>&1 | tee /tmp/registry.log
+          if grep -qiE "cannot find module|package not found|plugin .* not (found|loaded)|storage plugin .* failed" /tmp/registry.log; then
+            echo "the S3 storage plugin did not load"; exit 1
+          fi
+      - name: approve, publish, then install from the registry
+        env:
+          PYTHONPATH: src
+          ORCH_MCP_REQUESTS: ${{ runner.temp }}/requests
+          ORCH_MCP_OUTCOMES: ${{ runner.temp }}/outcomes
+          ORCH_MCP_REQUESTS_KEY: ci-approval-signing-key
+          ORCH_MCP_REGISTRY: http://localhost:4873
+          ORCH_REGISTRY_TOKEN_FILE: ${{ runner.temp }}/publish-token
+        run: |
+          set -euo pipefail
+          mkdir -p "$ORCH_MCP_REQUESTS" "$ORCH_MCP_OUTCOMES"
+          # The token the registry gave the publisher's account, out of the volume it was stored on.
+          docker run --rm -v ci-registry-storage:/v alpine cat /v/publish-token > "$ORCH_REGISTRY_TOKEN_FILE"
+          test -s "$ORCH_REGISTRY_TOKEN_FILE"
+          # An approval the way a person gives one: signed by the front-end that received it.
+          request_id=$(python -c 'import os; from orchestra import mcp; print(mcp.record_approval({"server": "is-number", "package": "is-number", "version": "7.0.0"}, key=os.environ["ORCH_MCP_REQUESTS_KEY"], directory=mcp.requests_dir(), agent="ci"))')
+          echo "signed request: $request_id"
+          test -n "$request_id"
+          # The publisher holds the credential and does the work: log in, fetch, verify, publish.
+          python -m orchestra.entrypoints.mcp_publisher --once
+          REQUEST_ID="$request_id" python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          outcome = json.loads(
+              (Path(os.environ["ORCH_MCP_OUTCOMES"]) / f"{os.environ['REQUEST_ID']}.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+          print("outcome:", json.dumps(outcome, sort_keys=True))
+          assert outcome["published"] is True, outcome
+          assert outcome["registry"].startswith("http://localhost:4873"), outcome
+          assert outcome["integrity"].startswith("sha512-"), outcome
+          PY
+          # A second client installs it from the internal registry: the package is there.
+          mkdir -p /tmp/install && cd /tmp/install
+          npm pack is-number@7.0.0 --registry http://localhost:4873
+          tar -tzf is-number-7.0.0.tgz | head -5
+      - name: the registry is the only source
+        run: |
+          # Nothing proxies from npmjs here: a package nobody approved is simply not there.
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:4873/left-pad)
+          echo "left-pad -> $code"
+          [ "$code" = "404" ] || { echo "the registry answered $code for a package nobody published"; docker logs registry; exit 1; }
+      - name: logs on failure
+        if: failure()
+        run: docker logs registry; docker logs seaweedfs
+
   pages:
     name: pages (seaweedfs)
     runs-on: ubuntu-latest

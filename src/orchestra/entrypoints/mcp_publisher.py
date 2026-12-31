@@ -48,6 +48,38 @@ def _signing_key() -> str:
     return os.environ.get(mcpmod.SIGNING_KEY_ENV, "").strip()
 
 
+#: Where the registry-token init container stored the publisher's token.
+TOKEN_FILE_ENV = "ORCH_REGISTRY_TOKEN_FILE"  # noqa: S105 - the name of a path, not a token
+DEFAULT_TOKEN_FILE = "/registry/publish-token"  # noqa: S105 - a path, not a secret
+
+#: The token this process publishes with, read once per process.
+_TOKEN = ""
+
+
+def credential() -> str:
+    """The registry token this process publishes with, read from where it was stored.
+
+    Verdaccio 7 cannot log in: the account is registered once, after the registry is up, and the
+    token it answered with is written to a file both containers can see (`registry_token.py`).
+    The deployment's secret is that account's password, not a token, and a bare bearer string is
+    answered with a 401 - so a publisher without the file refuses rather than trying (#260).
+    """
+    global _TOKEN
+    if not _TOKEN:
+        where = Path(os.environ.get(TOKEN_FILE_ENV, "").strip() or DEFAULT_TOKEN_FILE)
+        try:
+            stored = where.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise mcpmod.McpError(
+                f"no registry token at {where} ({exc}): the publisher's account is registered by "
+                "the registry-token init container, and nothing can be published without it"
+            ) from exc
+        if not stored:
+            raise mcpmod.McpError(f"the registry token file {where} is empty")
+        _TOKEN = stored
+    return _TOKEN
+
+
 def _server_name(request: dict[str, Any]) -> str:
     """The server's name, from the request, or a slug of the package when it is missing."""
     named = str(request.get("server") or "").strip()
@@ -126,7 +158,7 @@ def publish_one(
     )
     try:
         published = mcpmod.publish_into_registry(
-            manifest, registry=registry, token=token, run=run, get_json=get_json,
+            manifest, registry=registry, token=token or credential(), run=run, get_json=get_json,
         )
     except mcpmod.McpError as exc:
         # A refusal is the answer: the lead reads it and carries on without the server.
@@ -171,11 +203,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="handle at most one request, then exit")
     parser.add_argument("--poll", type=float, default=POLL_S, help="seconds between two looks")
     args = parser.parse_args(argv)
-    if not os.environ.get(mcpmod.TOKEN_ENV, "").strip():
-        # Without the token every publish would fail with a 401 that reads like a bug. Say what
-        # is missing instead, once, at start.
-        print(f"mcp publisher: {mcpmod.TOKEN_ENV} is not set; nothing can be published", flush=True)
-        return 2
+    # Read the token once, here, so a deployment that never registered the account says so at
+    # start rather than turning the first approval into a refusal nobody expected.
+    try:
+        credential()
+        print(f"mcp publisher: publishing into {mcpmod.registry_url()} as {mcpmod.REGISTRY_USER}",
+              flush=True)
+    except mcpmod.McpError as exc:
+        print(f"mcp publisher: {exc}", flush=True)
     print(f"mcp publisher: watching {_requests()}, publishing into {mcpmod.registry_url()}",
           flush=True)
     return serve(once=args.once, poll_s=args.poll)

@@ -351,6 +351,72 @@ services:
       seaweedfs: {condition: service_started}
       trigger: {condition: service_started}
 
+  # The registry's bucket, created before the registry starts (#260). S3 wants the bucket to exist
+  # before an object lands in it, and the first approval is the first object: without this the
+  # first publish fails with a store error that reads like a broken deployment.
+  registry-bucket:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: bucket
+    image: orchestra-bucket:local
+    # The same profile as the registry it prepares: a service without one is part of every project,
+    # and compose then refuses the whole file - "service registry-token depends on undefined service
+    # registry" - because the registry is only there under this profile (#260).
+    profiles: ["demo"]
+    command:
+      - "--bucket"
+      - "${ORCH_REGISTRY_BUCKET:-mcp}"
+      # The registry's own state object: its storage plugin crashes on a missing key, so it is
+      # created here rather than discovered by a plugin that cannot handle a 404 (#260).
+      - "--registry-state"
+      - "--key-prefix"
+      - "${ORCH_REGISTRY_KEY_PREFIX:-registry}"
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,mode=1777
+    environment:
+      ORCH_S3_URL: "http://seaweedfs:8333"
+      ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
+      ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+    # The store, and nothing else: creating one bucket needs no other reach.
+    networks: [storage]
+    depends_on:
+      seaweedfs: {condition: service_started}
+
+  # The registry's one account, seeded before it starts (#260). Registration is closed on the
+  # registry, so the publisher's identity has to exist first: this writes it from the deployment's
+  # secret, as a bcrypt hash, into the registry's own state. Idempotent, so a restart is a no-op.
+  # The publisher's registry account, registered once the registry is up (#260). Verdaccio 7 has no
+  # login: the account is created here, when it does not exist yet, and the token it answers with is
+  # stored on the registry's own volume for the publisher to read. Idempotent: a stored token means
+  # there is nothing to do.
+  registry-token:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: bucket
+    image: orchestra-bucket:local
+    # Same reason as `registry-bucket`: it depends on the registry, which only exists in this
+    # profile.
+    profiles: ["demo"]
+    entrypoint: ["python", "-m", "orchestra.entrypoints.registry_token"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,mode=1777
+    volumes:
+      - registrydata:/verdaccio/storage
+    environment:
+      ORCH_MCP_REGISTRY: "http://registry:4873"
+      ORCH_REGISTRY_TOKEN: "${ORCH_REGISTRY_TOKEN:-}"
+      ORCH_REGISTRY_TOKEN_FILE: /verdaccio/storage/publish-token
+    # The registry, and nothing else: registering an account is one request.
+    networks: [registry]
+    depends_on:
+      registry: {condition: service_started}
+
   # The internal registry for MCP server packages (#260). An approval fetches a package once and
   # publishes it here; workers install from here and reach nothing else.
   #
@@ -401,6 +467,9 @@ services:
     restart: "no"
     depends_on:
       seaweedfs: {condition: service_started}
+      # The bucket its storage plugin writes into has to be there before it serves a publish, and
+      # so does the account the publisher logs in with.
+      registry-bucket: {condition: service_completed_successfully}
 
   # The one process allowed to put an MCP package in the internal registry (#260). The lead asks
   # it with a file; it fetches that exact version, checks the bytes against the integrity in the
@@ -429,6 +498,12 @@ services:
         target: /outcomes
         volume:
           subpath: outcomes
+      # The token its account was given, written once by `registry-token`. Read-only: the publisher
+      # reads the credential it publishes with and never rewrites it.
+      - type: volume
+        source: registrydata
+        target: /registry
+        read_only: true
     networks:
       - registry
       - registryegress
@@ -449,6 +524,9 @@ services:
     depends_on:
       workspace-init: {condition: service_completed_successfully}
       registry: {condition: service_started}
+      # Without the token there is nothing to publish with, and a publisher that started first
+      # would answer the first approval with a refusal it could have avoided.
+      registry-token: {condition: service_completed_successfully}
     mem_limit: 256m
     restart: "no"
 
