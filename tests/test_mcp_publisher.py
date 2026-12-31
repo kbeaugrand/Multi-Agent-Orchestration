@@ -8,9 +8,11 @@ rather than silence.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from orchestra import mcp as mcpmod
 from orchestra.entrypoints import mcp_publisher
@@ -149,3 +151,77 @@ class PublisherTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignatureTest(unittest.TestCase):
+    """A request is only an approval if the component that saw the person click signed it."""
+
+    KEY = "console-" + "signing-key-for-the-test"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.requests = root / "requests"
+        self.outcomes = root / "outcomes"
+        self.requests.mkdir()
+        self.manifest = mcpmod.Manifest(
+            name="filesystem-workspace", version="2.6.0", description="d",
+            transport="stdio", command="mcp-server-filesystem",
+            package="@modelcontextprotocol/server-filesystem",
+        )
+        patcher = mock.patch.dict(os.environ, {mcpmod.SIGNING_KEY_ENV: self.KEY}, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write(self, *, sign: bool) -> str:
+        request = mcpmod.request_publish(self.manifest, directory=self.requests)
+        path = self.requests / f"{request['request_id']}.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if sign:
+            payload["signature"] = mcpmod.sign_request(payload, self.KEY)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return str(request["request_id"])
+
+    def test_an_unsigned_request_is_refused_as_not_an_approval(self) -> None:
+        request_id = self.write(sign=False)
+        mcp_publisher.publish_one(requests=self.requests, outcomes=self.outcomes, token=TOKEN)
+        outcome = mcpmod.publish_outcome(request_id, directory=self.outcomes)
+        self.assertFalse(outcome["published"])
+        self.assertIn("not signed by the approval path", outcome["detail"])
+
+    def test_a_signed_request_is_accepted(self) -> None:
+        request_id = self.write(sign=True)
+        mcp_publisher.publish_one(
+            requests=self.requests, outcomes=self.outcomes, token=TOKEN,
+            run=_npm(), get_json=_upstream(),
+        )
+        outcome = mcpmod.publish_outcome(request_id, directory=self.outcomes)
+        self.assertTrue(outcome["published"])
+
+    def test_a_request_signed_with_another_key_is_refused(self) -> None:
+        request_id = self.write(sign=False)
+        path = self.requests / f"{request_id}.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["signature"] = mcpmod.sign_request(payload, "another-" + "key")
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        mcp_publisher.publish_one(requests=self.requests, outcomes=self.outcomes, token=TOKEN)
+        outcome = mcpmod.publish_outcome(request_id, directory=self.outcomes)
+        self.assertFalse(outcome["published"])
+
+
+def _npm(tarball: bytes = b"a tarball"):
+    def execute(argv, **kwargs):
+        if argv[1] == "pack":
+            where = Path(argv[argv.index("--pack-destination") + 1])
+            (where / "pkg.tgz").write_bytes(tarball)
+        return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    return execute
+
+
+def _upstream():
+    def fetch(url: str, timeout_s: int):
+        return {"version": "2.6.0", "dist": {"integrity": digest(b"a tarball")}}
+
+    return fetch

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -433,6 +434,37 @@ def _write_once(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     tmp.replace(path)
+
+
+SIGNING_KEY_ENV = "ORCH_MCP_REQUESTS_KEY"
+
+
+def _canonical(payload: Mapping[str, Any]) -> bytes:
+    """The bytes a signature covers: the request, without its own signature field."""
+    body = {key: value for key, value in payload.items() if key != "signature"}
+    return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def sign_request(payload: Mapping[str, Any], key: str) -> str:
+    """Sign a publish request. Only the component that receives the person's answer may do this.
+
+    A hash proves what an artifact is; it says nothing about who approved publishing it. The
+    publisher can only tell a human approval from a lead deciding on its own if the request is
+    signed by the component that saw the person click - which is the console, not the lead (#260).
+    """
+    if not key:
+        raise McpError(f"{SIGNING_KEY_ENV} is empty, so nothing can be signed")
+    return hmac.new(key.encode("utf-8"), _canonical(payload), hashlib.sha256).hexdigest()
+
+
+def verify_request(payload: Mapping[str, Any], key: str) -> bool:
+    """Whether a request carries a signature this key produced."""
+    if not key:
+        return False
+    claimed = str(payload.get("signature") or "")
+    if not claimed:
+        return False
+    return hmac.compare_digest(claimed, sign_request(payload, key))
 
 
 def request_publish(

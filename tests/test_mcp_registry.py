@@ -387,3 +387,46 @@ class PublishMailboxTest(unittest.TestCase):
             return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
         return execute
+
+
+class RequestSignatureTest(unittest.TestCase):
+    """A signature is what tells the publisher a person approved, not a lead deciding alone (#260)."""
+
+    KEY = "console-" + "signing-key-for-the-test"
+
+    def request(self) -> dict:
+        return {
+            "request_id": "r-1",
+            "server": "filesystem-workspace",
+            "package": PACKAGE,
+            "version": VERSION,
+            "manifest_sha256": "abc",
+            "approved_by": "user",
+        }
+
+    def test_a_signed_request_verifies(self) -> None:
+        payload = self.request()
+        payload["signature"] = mcpmod.sign_request(payload, self.KEY)
+        self.assertTrue(mcpmod.verify_request(payload, self.KEY))
+
+    def test_a_request_without_a_signature_does_not(self) -> None:
+        self.assertFalse(mcpmod.verify_request(self.request(), self.KEY))
+
+    def test_editing_a_signed_field_breaks_the_signature(self) -> None:
+        # The whole point: a lead cannot take a signed approval for one package and change it.
+        payload = self.request()
+        payload["signature"] = mcpmod.sign_request(payload, self.KEY)
+        payload["version"] = "9.9.9"
+        self.assertFalse(mcpmod.verify_request(payload, self.KEY))
+
+    def test_another_key_does_not_verify(self) -> None:
+        payload = self.request()
+        payload["signature"] = mcpmod.sign_request(payload, self.KEY)
+        self.assertFalse(mcpmod.verify_request(payload, "another-" + "key"))
+
+    def test_an_empty_key_cannot_sign_or_verify(self) -> None:
+        with self.assertRaises(mcpmod.McpError):
+            mcpmod.sign_request(self.request(), "")
+        payload = self.request()
+        payload["signature"] = "anything"
+        self.assertFalse(mcpmod.verify_request(payload, ""))
