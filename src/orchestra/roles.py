@@ -132,7 +132,10 @@ LEAD = Role(
     # peers it needs - the memory database, the vault, the page store, the model relay.
     # `weblan` is the proxy's own network: the lead can check a source before it plans, and
     # the only way off it is the proxy, which decides per host (#200). Never `webnet`.
-    networks=("none", "memory", "secrets", "storage", "model", "weblan"),
+    # `registry` is the internal MCP registry (#260): an approved package is installed from
+    # there, into the unit's own directory, before the server container starts - which is why
+    # the server itself can keep `network: none`.
+    networks=("none", "memory", "secrets", "storage", "model", "weblan", "registry"),
 )
 
 CURATOR = Role(

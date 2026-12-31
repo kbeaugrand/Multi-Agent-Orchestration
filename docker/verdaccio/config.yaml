@@ -1,0 +1,56 @@
+# The internal registry (#260).
+#
+# It exists so that an MCP server's package is fetched once, at the moment a person approves it,
+# and is served from inside the deployment afterwards. Two properties are deliberate:
+#
+# * **No uplinks.** This registry has no route to npmjs, so it cannot proxy a request for a
+#   package it does not hold: "a server nobody approved cannot be installed" is then a structural
+#   fact rather than a policy someone has to keep. The approval action is what fetches the
+#   tarball from outside and publishes it here.
+# * **Nobody signs up.** Publishing needs a token the deployment generates, so a worker cannot put
+#   code in front of another worker.
+# Where the registry keeps its own small state (the htpasswd file). The packages themselves are
+# in the object store below, not here.
+storage: /verdaccio/storage
+
+# Packages and their metadata live in the deployment's object store (#260). Values are the
+# *names* of environment variables: the bucket, the endpoint and the credentials stay out of this
+# file, and the plugin reads them at start.
+#
+# `s3ForcePathStyle` is what an S3-compatible endpoint such as SeaweedFS needs - a virtual-host
+# bucket would resolve to a DNS name that does not exist inside the stack. `dynamoTableName: none`
+# keeps the registry's own state in S3 as well: there is no DynamoDB here, and a registry that
+# needed one could not run against this store at all.
+store:
+  aws-s3-storage:
+    bucket: ORCH_REGISTRY_BUCKET
+    keyPrefix: ORCH_REGISTRY_KEY_PREFIX
+    region: ORCH_REGISTRY_REGION
+    endpoint: ORCH_REGISTRY_S3_ENDPOINT
+    s3ForcePathStyle: true
+    accessKeyId: ORCH_REGISTRY_S3_ACCESS_KEY
+    secretAccessKey: ORCH_REGISTRY_S3_SECRET_KEY
+    dynamoTableName: none
+
+auth:
+  htpasswd:
+    file: /verdaccio/storage/htpasswd
+    max_users: -1
+
+packages:
+  '@*/*':
+    access: $all
+    publish: $authenticated
+    unpublish: $authenticated
+  '**':
+    access: $all
+    publish: $authenticated
+    unpublish: $authenticated
+
+# The audit endpoint would make an install call out; nothing here needs it, and the point of this
+# registry is that an install never leaves the deployment.
+middlewares:
+  audit:
+    enabled: false
+
+log: { type: stdout, format: pretty, level: warn }

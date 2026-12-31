@@ -179,10 +179,51 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
 # The agent runtime: the lead, the workers, the verifier, the memory review, the MCP
 # client, the vault and the store clients. This is the image the trigger starts a lead,
 # a unit and a curator from, so it is the last stage: a plain `docker build` gets it.
+# The internal MCP registry (#260): Verdaccio 7.2.1, the current stable, with the maintained S3
+# storage plugin installed into the plugin directory the image already loads from.
+#
+# The plugin is pinned by version, and it is installed at build time - which is the one network
+# call this image makes. At run time the registry only talks to the object store the deployment
+# gives it, and it has no uplink: a package is put there by an approval, not fetched on demand.
+FROM verdaccio/verdaccio:7.2.1@sha256:066adb1fff3cb19118d2a67165f59b12cf32b2d54fbe23b67f657dc65c9ed7d3 AS registry
+
+ARG REGISTRY_S3_PLUGIN_VERSION=12.1.3
+
+USER root
+RUN mkdir -p /verdaccio/plugins \
+ && cd /verdaccio/plugins \
+ && npm install --no-fund --no-audit --omit=dev \
+        "verdaccio-aws-s3-storage@${REGISTRY_S3_PLUGIN_VERSION}" \
+ && chown -R 10001:65533 /verdaccio/plugins
+USER 10001
+
+# Node for the worker image (#260). An MCP server that comes from npm needs a runtime, and the
+# base image is `python:*-slim`. The binaries are copied from the pinned node image rather than
+# installed from a package manager at build time: same version everywhere, no build-time network
+# beyond the image pull.
+#
+# npm is configured to talk to the internal registry and nothing else. The registry is where an
+# approval put the package; a worker that reached npmjs directly would be a second, unaudited
+# source of code.
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS nodejs
+
 FROM base AS agent
 
 COPY --chown=root:root src ./src
 COPY --chown=root:root pyproject.toml README.md ./
+
+# Node, for an MCP server that comes from npm (#260). The registry is the internal one: it holds
+# what an approval fetched, and a worker has no other source.
+COPY --from=nodejs /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodejs /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && node --version && npm --version
+ENV NPM_CONFIG_REGISTRY=http://registry:4873 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_FUND=false \
+    NPM_CONFIG_AUDIT=false
+
 # The MCP fixture server: a sibling container runs it in the CI proof, so it has to
 # be in the image, root-owned and read-only like the rest.
 COPY --chown=root:root docker/mcp ./docker/mcp
