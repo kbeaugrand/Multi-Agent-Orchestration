@@ -998,7 +998,14 @@ jobs:
           cat /tmp/session.log
           if [ "$status" -ne 0 ]; then
             echo "::error::session exited $status"
-            tail -25 /tmp/session.log | while IFS= read -r line; do
+            # The compose preamble and the run's own words are both in this file: the answer
+            # is never at one end. Take the lines that name a failure first, then the head of
+            # the log, which is where the session says what it is doing.
+            grep -inE 'error|traceback|failed|refus|budget|exception|denied' /tmp/session.log \
+              | head -20 | while IFS= read -r line; do
+                echo "::error::${line//\%/%25}"
+              done
+            head -25 /tmp/session.log | while IFS= read -r line; do
               echo "::error::${line//\%/%25}"
             done
             exit 1
