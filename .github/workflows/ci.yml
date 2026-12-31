@@ -659,7 +659,7 @@ jobs:
             -e ORCH_MCP_REGISTRY=http://registry:4873 \
             -e ORCH_REGISTRY_TOKEN_FILE=/registry/publish-token \
             -e ORCH_MCP_REQUESTS_KEY="$ORCH_MCP_REQUESTS_KEY" \
-            orchestra-agent:ci python -m orchestra.entrypoints.mcp_publisher --once
+            --entrypoint python orchestra-agent:ci -m orchestra.entrypoints.mcp_publisher --once
           REQUEST_ID="$request_id" python - <<'PY'
           import json
           import os
