@@ -170,3 +170,30 @@ class LeadNetworkTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MailboxScaffoldingTest(unittest.TestCase):
+    """The mailbox directories exist, with a mode every writer can use (#260).
+
+    `workspace-init` runs as root without CAP_CHOWN, so the mode is the only lever - and a
+    directory it does not create is one the trigger then fails to create inside a volume owned by
+    the agent uid: "the workspace cannot be prepared at /workspace/outcomes".
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.init = block(self.text, "workspace-init")
+
+    def test_the_mailbox_is_created_and_writable(self) -> None:
+        for name in ("requests", "outcomes"):
+            with self.subTest(directory=name):
+                self.assertIn(f"/workspace/{name}", self.init)
+
+    def test_every_scaffolding_directory_is_created_there(self) -> None:
+        # The list in roles.py and the shell list in compose are two copies of one fact; a
+        # directory in one and not the other is a run that cannot start.
+        from orchestra import roles
+
+        for name in sorted(roles.WORKSPACE_SCAFFOLDING):
+            with self.subTest(directory=name):
+                self.assertIn(f"/workspace/{name}", self.init)

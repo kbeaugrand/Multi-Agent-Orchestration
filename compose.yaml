@@ -210,9 +210,11 @@ services:
     command:
       - >-
         mkdir -p /workspace/runs /workspace/chats /workspace/skills /workspace/memory
-        /workspace/mcp /workspace/profile /workspace/state /workspace/console &&
+        /workspace/mcp /workspace/requests /workspace/outcomes /workspace/profile
+        /workspace/state /workspace/console &&
         chmod 0777 /workspace/runs /workspace/chats /workspace/skills /workspace/memory
-        /workspace/mcp /workspace/profile /workspace/state /workspace/console &&
+        /workspace/mcp /workspace/requests /workspace/outcomes /workspace/profile
+        /workspace/state /workspace/console &&
         for f in /workspace/state/catalog.sqlite /workspace/state/catalog.sqlite-wal
         /workspace/state/catalog.sqlite-shm; do
         [ -e "$f" ] || continue;
