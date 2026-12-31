@@ -318,6 +318,18 @@ def metadata_from_upstream(
     }
 
 
+def _npm_error(detail: str) -> str:
+    """What npm said went wrong, without the notices it also writes to stderr.
+
+    `npm publish` prints the tarball listing as `npm notice` lines on stderr, so a truncated
+    window of that is a hundred lines of file names and no error - which is how a failed publish
+    came back as "failed: npm notice" (#260). The error lines come last, so they are what is kept.
+    """
+    lines = [line for line in (detail or "").splitlines() if not line.startswith("npm notice")]
+    text = "\n".join(lines).strip() or (detail or "").strip()
+    return text[-600:]
+
+
 def _fetch_and_publish(
     package: str,
     version: str,
@@ -340,10 +352,7 @@ def _fetch_and_publish(
         capture_output=True, text=True, timeout=timeout_s, check=False,
     )
     if getattr(packed, "returncode", 1) != 0:
-        raise McpError(
-            f"fetching {package}@{version} failed: "
-            f"{(getattr(packed, 'stderr', '') or '').strip()[:400]}"
-        )
+        raise McpError(f"fetching {package}@{version} failed: {_npm_error(getattr(packed, 'stderr', ''))}")
     tarballs = sorted(where.glob("*.tgz"), key=lambda path: path.stat().st_mtime)
     if not tarballs:
         raise McpError(f"npm pack left no tarball for {package}@{version}")
@@ -363,9 +372,7 @@ def _fetch_and_publish(
         if "cannot publish over" in detail.lower() or "previously published" in detail.lower():
             tarball.unlink(missing_ok=True)
             return
-        raise McpError(
-            f"publishing {package}@{version} into {internal} failed: {detail[:400]}"
-        )
+        raise McpError(f"publishing {package}@{version} into {internal} failed: {_npm_error(detail)}")
     tarball.unlink(missing_ok=True)
 
 
@@ -403,8 +410,7 @@ def _dependency_closure(
     )
     if getattr(resolved, "returncode", 1) != 0:
         raise McpError(
-            f"resolving what {package}@{version} needs failed: "
-            f"{(getattr(resolved, 'stderr', '') or '').strip()[:400]}"
+            f"resolving what {package}@{version} needs failed: {_npm_error(getattr(resolved, 'stderr', ''))}"
         )
     try:
         lock = json.loads((closure_dir / "package-lock.json").read_text(encoding="utf-8"))

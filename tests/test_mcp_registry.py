@@ -188,6 +188,27 @@ class FetchIntoRegistryTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+class NpmErrorTextTest(unittest.TestCase):
+    """A failure says what npm said went wrong, not what it packed (#260)."""
+
+    def test_the_tarball_listing_is_not_the_error(self) -> None:
+        stderr = (
+            "npm notice 📦  @hono/node-server@2.2.0\n"
+            "npm notice Tarball Contents\n"
+            "npm notice 1.1kB LICENSE\n"
+            "npm error code E403\n"
+            "npm error 403 Forbidden - PUT http://registry:4873/@hono%2fnode-server\n"
+            "npm error 403 you are not allowed to publish this package\n"
+        )
+        text = mcpmod._npm_error(stderr)
+        self.assertNotIn("Tarball Contents", text)
+        self.assertIn("E403", text)
+        self.assertIn("not allowed to publish", text)
+
+    def test_a_failure_with_no_error_lines_still_says_something(self) -> None:
+        self.assertIn("npm notice 1.1kB", mcpmod._npm_error("npm notice 1.1kB LICENSE"))
+
+
 class DependencyClosureTest(unittest.TestCase):
     """The registry has no uplink, so an approval has to bring the dependencies too (#260)."""
 
