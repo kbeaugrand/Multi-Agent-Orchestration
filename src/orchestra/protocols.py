@@ -230,8 +230,12 @@ class Protocols:
         allowed, why = decide_host(parse_allowlist(narrowed), host, chosen)
         if not allowed:
             entry = f"{host}:{chosen}" if name in WEB else f"{name}://{host}:{chosen}"
+            # The web's reason stays exactly what it was: a person reading it already knows
+            # which door they knocked on, and every message the deployment ever printed says
+            # it this way. For a protocol, naming it is what makes the reason unambiguous.
             return Decision(
-                False, "allowlist", f"{name}: {why}", f"add {entry} to {ENV_ALLOWED}",
+                False, "allowlist", why if name in WEB else f"{name}: {why}",
+                f"add {entry} to {ENV_ALLOWED}",
             )
         return Decision(True, "", why)
 

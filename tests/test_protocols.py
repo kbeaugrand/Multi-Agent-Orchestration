@@ -134,6 +134,16 @@ class AllowlistTest(unittest.TestCase):
         self.assertEqual(decision.layer, "protocol")
         self.assertIn("993", decision.fix)
 
+    def test_a_web_refusal_reads_as_it_always_did(self) -> None:
+        """The message a person already knows does not gain a protocol prefix (#236)."""
+        decision = self.protocols.decide("https", "example.com", 443, allowlist="")
+        self.assertEqual(decision.reason, "empty allowlist: everything is refused")
+        refused = self.protocols.decide("https", "example.com", 443, allowlist="other.example")
+        self.assertEqual(refused.reason, "example.com:443 is not in ORCH_WEB_ALLOWED_HOSTS")
+        # A mailbox names its protocol, because there the same host can be two different doors.
+        mail = self.protocols.decide("imap", "example.com", 993, allowlist="example.com")
+        self.assertTrue(mail.reason.startswith("imap: "))
+
     def test_the_web_is_not_narrowed_to_its_default_ports(self) -> None:
         """A page can be on 8080: the allowlist names the port, not the protocol (#236).
 
