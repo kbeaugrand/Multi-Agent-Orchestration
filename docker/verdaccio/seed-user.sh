@@ -4,7 +4,7 @@
 # The registry refuses every registration (`max_users: -1`), so the publisher's account is written
 # here, before the registry starts, from the deployment's secret. Verdaccio stores htpasswd entries
 # as bcrypt, and the hash is computed with the bcrypt implementation the registry image already
-# ships - so the secret itself is never written to disk, only its hash.
+# ships - so the secret itself never reaches the disk, only its hash.
 #
 # Idempotent: an existing entry is left alone, so a restart does not rewrite the identity.
 set -eu
@@ -24,21 +24,22 @@ if [ -s "$file" ] && grep -q "^${user}:" "$file"; then
   exit 0
 fi
 
-hash=$(node -e '
-  let bcrypt;
-  try {
-    bcrypt = require("bcryptjs");
-  } catch (error) {
-    // The registry keeps its dependencies in its own tree; resolve from there before giving up.
-    const path = require("path");
-    const base = process.env.VERDACCIO_HOME || "/verdaccio";
-    bcrypt = require(path.join(base, "node_modules", "bcryptjs"));
-  }
-  process.stdout.write(bcrypt.hashSync(process.argv[1], 10));
-' "$secret")
+# Where the registry keeps its bcrypt implementation. Not a fixed path: the image decides how it
+# lays out its dependencies, and a wrong guess is a registry with no account.
+module=${BCRYPT_DIR:-}
+if [ -z "$module" ]; then
+  module=$(find / -maxdepth 8 -type d -name bcryptjs -print 2>/dev/null | head -1 || true)
+fi
+if [ -z "$module" ]; then
+  echo "seed-user: no bcrypt implementation in this image, so no account could be written" >&2
+  exit 1
+fi
+
+hash=$(node -e 'process.stdout.write(require(process.argv[1]).hashSync(process.argv[2], 10))' \
+  "$module" "$secret")
 
 if [ -z "$hash" ]; then
-  echo "seed-user: no bcrypt implementation in this image, so no account could be written" >&2
+  echo "seed-user: ${module} produced no hash" >&2
   exit 1
 fi
 
