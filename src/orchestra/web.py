@@ -83,6 +83,17 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 tr.refused td { color: #ffb4b4; }
 .warn { color: #ffd479; border-color: #4d3d1f; background: #251f10; }
 .live { color: #7dd3fc; border-color: #1d3f52; background: #0d2230; }
+.chart { width: 100%; height: auto; background: #0b0d12; border: 1px solid #23262f; border-radius: 8px;
+         padding: 6px; }
+.chart .bar-in { fill: #3b6ea8; }
+.chart .bar-out { fill: #8ab4ff; }
+.chart .axis { fill: #79818f; font-size: 11px; font-family: ui-monospace, SFMono-Regular, monospace; }
+.share { display: inline-block; width: 90px; height: 6px; border-radius: 3px; background: #1d2027;
+         vertical-align: middle; margin-right: 6px; }
+.share span { display: block; height: 100%; border-radius: 3px; background: #8ab4ff; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: middle; }
+.swatch.bar-in { background: #3b6ea8; }
+.swatch.bar-out { background: #8ab4ff; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .card { border: 1px solid #23262f; border-radius: 8px; padding: 12px 14px; background: #12151c; }
 .card .v { font-size: 22px; font-weight: 600; }
@@ -254,6 +265,7 @@ class Console:
         nav = [
             ("/", "Flight deck", "home"),
             ("/sessions", "Sessions", "sessions"),
+            ("/analytics", "Analytics", "analytics"),
             ("/live", "Live", "live"),
             ("/agents", "Agents", "agents"),
             ("/skills", "Skills", "skills"),
@@ -526,6 +538,155 @@ class Console:
 <table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tokens</th>
 <th>duration</th><th>models</th></tr></thead><tbody>{rows}</tbody></table>"""
         return Page("Flight deck", body, "home")
+
+    def page_analytics(self) -> Page:
+        """Where the tokens went, what they cost, and what keeps failing (#232).
+
+        The chart is inline SVG with no script: a bar per day, the input tokens below the output
+        tokens so the total is the height. Cost appears only when prices are configured, and
+        the page names the models it has no price for instead of calling them free.
+        """
+        from .console_stats import ANALYTICS_DAYS, Analytics, analytics, human_tokens
+
+        try:
+            stats = analytics(self.workspace)
+        except Exception:  # noqa: BLE001 - a page render must never fail a run
+            stats = Analytics()
+
+        month = stats.tokens
+        cost = stats.total_cost
+        cost_card = (
+            f"<div class=\"card\"><div class=\"v\">${cost:,.2f}</div>"
+            f"<div class=\"l\">{ANALYTICS_DAYS}d, priced models</div></div>"
+            if cost is not None
+            else "<div class=\"card\"><div class=\"v muted\">not configured</div>"
+                 "<div class=\"l\">cost</div></div>"
+        )
+        cards = f"""<div class="cards">
+  <div class="card"><div class="v">{human_tokens(month)}</div>
+    <div class="l">tokens {ANALYTICS_DAYS}d</div></div>
+  <div class="card"><div class="v">{human_tokens(sum(day.tokens_in for day in stats.days))} / \
+{human_tokens(sum(day.tokens_out for day in stats.days))}</div>
+    <div class="l">tokens in / out</div></div>
+  <div class="card"><div class="v">{stats.sessions_total}</div><div class="l">runs {ANALYTICS_DAYS}d</div></div>
+  <div class="card"><div class="v">{stats.errors_total}</div><div class="l">failed runs</div></div>
+  {cost_card}
+</div>"""
+
+        price_note = ""
+        if stats.prices.error:
+            price_note = f'<p class="muted">{esc(stats.prices.error)}</p>'
+        elif not stats.prices.configured:
+            price_note = (
+                '<p class="muted">Cost is not shown: no price table is configured. Set '
+                f'<span class="mono">{esc("ORCH_MODEL_PRICES")}</span> to '
+                '<span class="mono">{"model": {"in": 3, "out": 15}}</span> (dollars per million '
+                'tokens) and this page will compute it.</p>'
+            )
+
+        chart = self._tokens_chart(stats.days)
+
+        model_rows = "".join(
+            f"""<tr>
+  <td class="mono">{esc(use.model)}</td>
+  <td>{use.exchanges}</td>
+  <td>{human_tokens(use.tokens_in)}</td>
+  <td>{human_tokens(use.tokens_out)}</td>
+  <td>{human_tokens(use.tokens)}</td>
+  <td><span class="share"><span style="width:{use.share * 100:.1f}%"></span></span>
+    {use.share * 100:.0f}%</td>
+</tr>"""
+            for use in stats.per_model
+        ) or f'<tr><td colspan="6" class="muted">no exchange in {ANALYTICS_DAYS} days</td></tr>'
+
+        cost_section = ""
+        if stats.prices.configured:
+            priced = "".join(
+                f'<tr><td class="mono">{esc(cost_row.model)}</td>'
+                f'<td>{human_tokens(cost_row.tokens_in)}</td>'
+                f'<td>{human_tokens(cost_row.tokens_out)}</td>'
+                f'<td>{"-" if cost_row.amount is None else f"${cost_row.amount:,.2f}"}</td></tr>'
+                for cost_row in stats.costs
+            ) or '<tr><td colspan="4" class="muted">nothing to price yet</td></tr>'
+            unpriced = (
+                f'<p class="muted">No price for {esc(", ".join(stats.unpriced))}: their tokens are '
+                "left out of the total, not counted as free.</p>"
+                if stats.unpriced else ""
+            )
+            cost_section = f"""<h2>Cost</h2>
+<table><thead><tr><th>model</th><th>in</th><th>out</th><th>cost</th></tr></thead>
+<tbody>{priced}</tbody></table>{unpriced}"""
+
+        error_days = "".join(
+            f'<tr><td class="mono">{esc(day.day)}</td><td>{day.errors}</td>'
+            f'<td>{day.sessions}</td><td>{human_tokens(day.tokens)}</td></tr>'
+            for day in stats.days if day.errors
+        ) or f'<tr><td colspan="4" class="muted">no failed run in {ANALYTICS_DAYS} days</td></tr>'
+
+        signature_rows = "".join(
+            f'<tr><td class="mono">{esc(sig.signature)}</td><td>{sig.count}</td>'
+            f'<td class="muted mono">{esc(sig.last_seen)}</td></tr>'
+            for sig in stats.signatures
+        ) or '<tr><td colspan="3" class="muted">no error recorded</td></tr>'
+
+        body = f"""{cards}
+{price_note}
+<h2>Tokens per day</h2>
+{chart}
+<h2>Tokens by model</h2>
+<table><thead><tr><th>model</th><th>exchanges</th><th>in</th><th>out</th><th>total</th>
+<th>share</th></tr></thead><tbody>{model_rows}</tbody></table>
+{cost_section}
+<h2>Failed runs per day</h2>
+<table><thead><tr><th>day</th><th>failed runs</th><th>runs</th><th>tokens</th></tr></thead>
+<tbody>{error_days}</tbody></table>
+<h2>What keeps failing</h2>
+<table><thead><tr><th>signature</th><th>count</th><th>last seen</th></tr></thead>
+<tbody>{signature_rows}</tbody></table>"""
+        return Page("Analytics", body, "analytics")
+
+    @staticmethod
+    def _tokens_chart(days: tuple[Any, ...]) -> str:
+        """An inline SVG of the window: input tokens under output tokens, one bar a day.
+
+        No script and no dependency: the bars are rectangles with a `<title>`, so the numbers
+        are in the page for a person, for a screen reader and for a test that reads the HTML.
+        """
+        from .console_stats import human_tokens
+
+        peak = max((day.tokens for day in days), default=0)
+        if not days or peak <= 0:
+            return '<p class="muted">no exchange in this window</p>'
+        width, height, gap = 900, 180, 2
+        slot = width / len(days)
+        bars: list[str] = []
+        for index, day in enumerate(days):
+            x = index * slot
+            bar_w = max(1.0, slot - gap)
+            height_in = (day.tokens_in / peak) * height
+            height_out = (day.tokens_out / peak) * height
+            label = (f"{day.day}: {human_tokens(day.tokens_in)} in, "
+                     f"{human_tokens(day.tokens_out)} out, {day.sessions} run(s), "
+                     f"{day.errors} failed")
+            bars.append(
+                f'<rect x="{x:.1f}" y="{height - height_in:.1f}" width="{bar_w:.1f}" '
+                f'height="{height_in:.1f}" class="bar-in"><title>{esc(label)}</title></rect>'
+                f'<rect x="{x:.1f}" y="{height - height_in - height_out:.1f}" '
+                f'width="{bar_w:.1f}" height="{height_out:.1f}" class="bar-out">'
+                f'<title>{esc(label)}</title></rect>'
+            )
+        first, last = days[0].day, days[-1].day
+        return (
+            f'<svg class="chart" viewBox="0 0 {width} {height + 18}" role="img" '
+            f'aria-label="tokens per day, {esc(first)} to {esc(last)}, peak '
+            f'{human_tokens(peak)}">{"".join(bars)}'
+            f'<text x="0" y="{height + 14}" class="axis">{esc(first)}</text>'
+            f'<text x="{width}" y="{height + 14}" class="axis" text-anchor="end">'
+            f'{esc(last)}</text></svg>'
+            f'<p class="muted">Peak {human_tokens(peak)} tokens. '
+            '<span class="swatch bar-in"></span> input, '
+            '<span class="swatch bar-out"></span> output.</p>'
+        )
 
     def page_runs(self, query_string: str = "") -> Page:
         """Every run, filtered the way a person filters: one URL, one page of rows (#232)."""
@@ -1470,6 +1631,12 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             return 200, self._shell(self.page_runs(urlparse(path).query))
         if route == "/api/runs":
             return 200, self._api_runs(urlparse(path).query)
+        if route == "/analytics":
+            return 200, self._shell(self.page_analytics())
+        if route == "/api/analytics":
+            from .console_stats import analytics
+
+            return 200, json.dumps(analytics(self.workspace).as_dict(), indent=2)
         if route.startswith("/runs/"):
             run_id = route.split("/", 2)[2]
             page = self.page_session(run_id)

@@ -380,3 +380,31 @@ class VaultEntrypointTests(unittest.TestCase):
             # A key on its own line inside the array: matching the field and the value on one
             # line read it as absent and stopped the vault on a file that was perfectly good.
             self.assertEqual(result.stdout, "hvs.ROOTTOKEN|abc123def456")
+
+
+class ConsolePriceTest(unittest.TestCase):
+    """The analytics page reads one optional variable, and compose has to hand it over.
+
+    A variable the page documents but the container never receives is the failure this test
+    exists to catch: the person sets `ORCH_MODEL_PRICES` in `.env`, and the page keeps saying
+    cost is not configured.
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.console = block(self.text, "console")
+
+    def test_the_console_receives_the_price_table(self) -> None:
+        self.assertIn('ORCH_MODEL_PRICES: "${ORCH_MODEL_PRICES:-}"', self.console)
+        # Optional, so it must never be the `:?` form: compose interpolates the whole file,
+        # and a required variable there stops the stack for everyone who does not set it.
+        self.assertNotIn("ORCH_MODEL_PRICES:?}", self.text)
+
+    def test_the_example_offers_it(self) -> None:
+        example = Path(".env.example").read_text(encoding="utf-8")
+        self.assertIn("ORCH_MODEL_PRICES=", example)
+
+    def test_the_page_reads_the_same_name(self) -> None:
+        from orchestra.console_stats import PRICES_ENV
+
+        self.assertEqual(PRICES_ENV, "ORCH_MODEL_PRICES")

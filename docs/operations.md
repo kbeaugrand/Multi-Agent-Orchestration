@@ -170,6 +170,22 @@ prints the summary and the chain head; `make docker-up` opens the console; `orch
 writes it as static files, which needs no port at all. What the chain
 guarantees, and what it does not, is spelled out in [registry.md](registry.md).
 
+The console is server-rendered HTML with no build step: the flight deck (`/`), the runs table
+(`/runs`, every filter a query parameter), the analytics page (`/analytics`) and the drill-down
+(`/runs/<id>`). The numbers are also served as JSON (`/api/overview`, `/api/runs`, `/api/analytics`),
+so a test asserts them against a fixture catalogue instead of scraping a page.
+
+Cost is the one number the console will not invent. Set `ORCH_MODEL_PRICES` to a JSON object of
+model to its price per million tokens in and out, and `/analytics` computes it:
+
+```sh
+ORCH_MODEL_PRICES='{"gpt-4o": {"in": 2.5, "out": 10}, "claude-sonnet": [3, 15]}'
+```
+
+A model with no price is left out of the total and named next to it, and a table that cannot be
+parsed shows no cost at all with the reason, because a total computed from half a price table
+looks authoritative and is wrong.
+
 ## Reading a failure
 
 - **`status: incomplete`** - at least one unit failed. Open `report.md`, look at the
