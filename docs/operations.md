@@ -178,6 +178,12 @@ drill-down (`/runs/<id>`). The numbers are also served as JSON (`/api/overview`,
 `/api/analytics`, `/api/catalog`, `/api/chat`), so a test asserts them against a fixture catalogue
 instead of scraping a page.
 
+Orchestra runs as the agent uid (10001), the same uid the catalogue belongs to. That is not a
+detail: a reader that does not own the catalogue has to open a snapshot, and a snapshot of a WAL
+database is what is on disk - a run that is still going keeps every row in the `-wal`, so a
+non-owner reader shows a session only once the run has ended (#249). The owner reads it read-only
+*with* the WAL and sees the run as it happens.
+
 Cost is the one number Orchestra will not invent. Set `ORCH_MODEL_PRICES` to a JSON object of
 model to its price per million tokens in and out, and `/analytics` computes it:
 

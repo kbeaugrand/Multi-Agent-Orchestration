@@ -870,13 +870,13 @@ services:
     command: ["--host", "0.0.0.0", "--port", "8080"]
     depends_on:
       workspace-init: {condition: service_completed_successfully}
-    # The catalog is written 0600 by the orchestrator, which runs as root, and on a
-    # bind mount its owner is whatever the host says. Reading it therefore needs the
-    # same capability the orchestrator has for the same reason. The console never
-    # writes: `serve` opens the catalog read-only.
-    user: "0:0"
-    cap_add:
-      - DAC_OVERRIDE
+    # The agent uid, because that is the uid the catalogue belongs to (#247). Two reasons:
+    # a reader that is not the owner must open a snapshot (`immutable=1`), and a snapshot of a
+    # WAL database is what is on disk - so a run that is still going, whose rows are all in the
+    # `-wal`, was invisible until the run ended. The owner opens it read-only *with* the WAL and
+    # sees the run as it happens. It is also the uid the lead uses, so the console can talk to a
+    # run's console socket when it answers in a conversation (#243).
+    user: "10001:10001"
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
