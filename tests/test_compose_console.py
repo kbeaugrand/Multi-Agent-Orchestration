@@ -449,7 +449,10 @@ class StartRunServiceTest(unittest.TestCase):
 
     def test_the_run_supervisor_runs_the_loop_with_the_supervisor_identity(self) -> None:
         service = block(self.text, "run-supervisor")
-        self.assertIn('command: ["python", "-m", "orchestra.entrypoints.console_runs"]', service)
+        # `entrypoint`, not `command`: the image's entrypoint is `python -m orchestra`, and a
+        # command is appended to it - the container then exits 2 with "invalid choice: 'python'"
+        # (#260). This assertion used to hold the broken form.
+        self.assertIn('entrypoint: ["python", "-m", "orchestra.entrypoints.console_runs"]', service)
         self.assertIn("<<: *orchestra", service)  # the same image, mounts and credentials
         self.assertIn('profiles: ["demo"]', service)
 
