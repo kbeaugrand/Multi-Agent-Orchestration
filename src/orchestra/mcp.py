@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -356,6 +357,128 @@ def publish_into_registry(
     }
 
 
+REQUESTS_ENV = "ORCH_MCP_REQUESTS"
+OUTCOMES_ENV = "ORCH_MCP_OUTCOMES"
+
+
+def requests_dir(environment: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if environment is None else environment
+    return Path(str(env.get(REQUESTS_ENV, "")).strip() or "/requests")
+
+
+def outcomes_dir(environment: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if environment is None else environment
+    return Path(str(env.get(OUTCOMES_ENV, "")).strip() or "/outcomes")
+
+
+def _write_once(path: Path, payload: dict[str, Any]) -> None:
+    """Write a file so a reader never sees half of it, and never overwrite one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def request_publish(
+    manifest: Manifest,
+    *,
+    directory: Path | None = None,
+    request_id: str = "",
+    run_id: str = "",
+    agent: str = "lead",
+    approved_by: str = "user",
+) -> dict[str, Any]:
+    """Ask the publisher to put an approved package in the registry. Does not fetch anything.
+
+    The lead asks; it does not act (#260). Publishing needs a credential the lead must not hold,
+    because a lead that could fetch and publish could install a server without anyone approving
+    it. What the lead writes here is a request: package, version, the integrity it read, and who
+    approved it - and the publisher is the one that checks the bytes against that integrity.
+    """
+    manifest.validate()
+    if not manifest.package:
+        raise McpError(f"{manifest.name} names no package, so there is nothing to publish")
+    where = Path(directory) if directory is not None else requests_dir()
+    rid = request_id or f"{manifest.name}-{manifest.version}-{int(time.time() * 1000)}"
+    request = {
+        "request_id": rid,
+        "package": manifest.package,
+        "version": manifest.version,
+        "manifest_sha256": manifest.digest(),
+        "run": run_id,
+        "agent": agent,
+        "approved_by": approved_by,
+        "requested_at": time.time(),
+    }
+    _write_once(where / f"{rid}.json", request)
+    return request
+
+
+def publish_outcome(
+    request_id: str, *, directory: Path | None = None
+) -> dict[str, Any] | None:
+    """What the publisher decided about a request, or None while it has not decided."""
+    where = Path(directory) if directory is not None else outcomes_dir()
+    path = where / f"{request_id}.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def record_publish_outcome(
+    request_id: str,
+    *,
+    published: bool,
+    detail: str = "",
+    registry: str = "",
+    integrity: str = "",
+    directory: Path | None = None,
+) -> Path:
+    """The publisher's answer: published, or refused with the reason a person can act on."""
+    where = Path(directory) if directory is not None else outcomes_dir()
+    path = where / f"{request_id}.json"
+    _write_once(
+        path,
+        {
+            "request_id": request_id,
+            "published": bool(published),
+            "detail": detail,
+            "registry": registry,
+            "integrity": integrity,
+            "decided_at": time.time(),
+        },
+    )
+    return path
+
+
+def await_publish(
+    request_id: str,
+    *,
+    directory: Path | None = None,
+    timeout_s: float = 120.0,
+    poll_s: float = 0.5,
+) -> dict[str, Any]:
+    """Wait for the publisher, and treat silence as a refusal that says so."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        outcome = publish_outcome(request_id, directory=directory)
+        if outcome is not None:
+            if not outcome.get("published"):
+                raise McpError(
+                    f"the publisher refused {request_id}: "
+                    f"{outcome.get('detail') or 'no reason given'}"
+                )
+            return outcome
+        if time.monotonic() >= deadline:
+            raise McpError(
+                f"the publisher did not answer {request_id} within {int(timeout_s)}s: "
+                "nothing was published, so nothing was installed"
+            )
+        time.sleep(poll_s)
+
+
 def install(
     manifest: Manifest,
     *,
@@ -367,12 +490,16 @@ def install(
     registry: str | None = None,
     get_json: Callable[[str, int], Any] | None = None,
     run: Callable[..., Any] | None = None,
+    requests: Path | None = None,
+    outcomes: Path | None = None,
+    publish_timeout_s: float = 120.0,
 ) -> Path:
     """Record an installation. Refuses without approval unless that was turned off.
 
-    When the manifest names a package, the approval is also the moment it is pulled into the
-    internal registry (#260). A fetch that fails refuses the install with its reason: an
-    approved server that cannot start is worse than an install that did not happen.
+    When the manifest names a package, the approval asks the publisher to put it in the internal
+    registry (#260) and this waits for the answer. The lead never fetches and never publishes: it
+    asks, and a refusal - or silence - refuses the install with its reason. An approved server
+    that cannot start is worse than an install that did not happen.
     """
     manifest.validate()
     required = approval_required() if require_approval is None else require_approval
@@ -383,7 +510,21 @@ def install(
         )
     fetched: dict[str, Any] = {}
     if manifest.package:
-        fetched = publish_into_registry(manifest, registry=registry, get_json=get_json, run=run)
+        # The publisher holds the credential; the lead holds the question. `run` and `get_json`
+        # are still accepted so a deployment that has no publisher service can pass them, but the
+        # default path is the mailbox - and the publisher is what checks the bytes.
+        request = request_publish(
+            manifest, directory=requests, run_id=str(getattr(manifest, "run_id", "") or ""),
+            agent=agent, approved_by=approver if approved else "none (approval disabled)",
+        )
+        outcome = await_publish(request["request_id"], directory=outcomes, timeout_s=publish_timeout_s)
+        fetched = {
+            "package": manifest.package,
+            "version": manifest.version,
+            "integrity": str(outcome.get("integrity") or ""),
+            "registry": str(outcome.get("registry") or registry or registry_url()),
+            "request_id": request["request_id"],
+        }
     install_dir.mkdir(parents=True, exist_ok=True)
     record = {
         **manifest.as_dict(),
