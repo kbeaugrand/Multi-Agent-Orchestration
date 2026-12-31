@@ -205,9 +205,27 @@ looks authoritative and is wrong.
 ## MCP servers, and what the console shows
 
 The MCP page answers two questions, and it used to answer only the second: **Available** is the
-index this repository ships (`data/mcp/index.json` - `echo-local`, `filesystem-readonly`,
-`sqlite-readonly`, `github-issues` and `playwright`), **Installed** is what has been installed
-with a decision. Nothing is installed in a fresh deployment, so a page built from the installed
+index this repository ships, **Installed** is what has been installed with a decision.
+
+The index offers three servers, and the list is a product decision rather than a catalogue of
+everything that could exist:
+
+| Server | What it is for | What it can reach |
+| --- | --- | --- |
+| `filesystem-readonly` | read the corpus a run may read | `/data`, mounted read-only |
+| `filesystem-workspace` | read **and write** files for the task | `/unit` only - the run's own unit directory |
+| `playwright` | drive a headless Chromium | the proxy's network, its own image |
+
+A server that is not on this list is not offered by default: a demo echo server, a GitHub client
+that needs a token nobody configured, and a SQLite client that is `code.run` with a narrower
+door. `docker/mcp/echo_server.py` stays in the repository as the stdio server the session and
+isolation tests hold a real conversation with; it is a test double, not a capability.
+
+The read-write filesystem server is confined by the container, not by the server: an MCP server
+runs as the `unit` role, which mounts exactly one writable directory at `/unit`
+(`runs/<unit>/exec/<name>`), with no socket and no network. Another run's directory, the corpus,
+the queue and the state directory are not mounted at all, so pointing the server at `/unit` is
+the whole of "read-write in an isolated workspace". Nothing is installed in a fresh deployment, so a page built from the installed
 list alone says "none installed" while five servers sit one decision away - which reads as a
 broken feature, not as an empty one.
 

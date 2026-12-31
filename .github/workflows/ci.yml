@@ -1251,9 +1251,26 @@ jobs:
           # install, then call: the call goes through the queue, the trigger runs it
           # with docker, and the server answers. This is the claim #27 is about.
           docker compose up -d trigger
+          # The shipped index offers what a person can use (#256). The echo server is the test
+          # double for the transport, not a capability, so this step writes the index it
+          # installs from: the product's list of servers and the machinery that runs one stay
+          # separate, and trimming the index does not silently delete a test.
+          python3 - <<'PY'
+          import json, pathlib
+          pathlib.Path("data/ci").mkdir(parents=True, exist_ok=True)
+          pathlib.Path("data/ci/mcp-index.json").write_text(json.dumps([{
+              "name": "echo-local",
+              "version": "0.1.0",
+              "description": "A local stdio MCP server that echoes text. The transport's test double.",
+              "transport": "stdio",
+              "command": "python",
+              "args": ["/app/docker/mcp/echo_server.py"],
+              "secrets": [],
+          }], indent=2), encoding="utf-8")
+          PY
           printf 'y\n' | docker compose run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
-            orchestra-cli mcp install --name echo-local --dir /workspace/mcp --index /data/mcp/index.json
+            orchestra-cli mcp install --name echo-local --dir /workspace/mcp --index /data/ci/mcp-index.json
           out=$(docker compose run --rm --no-TTY \
             -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
             orchestra-cli mcp call --name echo-local --dir /workspace/mcp --unit ci-mcp --agent lead \

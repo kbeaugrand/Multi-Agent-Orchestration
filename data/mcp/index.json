@@ -1,54 +1,25 @@
 [
   {
-    "name": "echo-local",
-    "version": "0.1.0",
-    "description": "A local stdio MCP server that echoes text. Ships with the image and speaks JSON-RPC on stdin, so a sibling container can hold a session with it.",
-    "transport": "stdio",
-    "command": "python",
-    "args": [
-      "/app/docker/mcp/echo_server.py"
-    ],
-    "secrets": []
-  },
-  {
     "name": "filesystem-readonly",
-    "version": "0.1.0",
-    "description": "Read files from a directory tree and return their contents. Stdio only, no network.",
+    "version": "0.2.0",
+    "description": "Read files from the corpus a run is allowed to read (/data). The mount is read-only, so the server cannot write even if a tool asks it to. Stdio only, no network.",
     "transport": "stdio",
-    "command": "npx",
+    "command": "mcp-server-filesystem",
     "args": [
-      "-y",
-      "@modelcontextprotocol/server-filesystem",
       "/data"
     ],
     "secrets": []
   },
   {
-    "name": "sqlite-readonly",
+    "name": "filesystem-workspace",
     "version": "0.1.0",
-    "description": "Run read-only SQL against a SQLite file. Useful for a unit that has to check a claim against data.",
+    "description": "Read and write files for the task, in one isolated directory: the run's own unit directory (/unit), which is the only writable path an MCP server container is given. Another run's directory, the corpus, the queue and the state directory are unreachable, and there is no network.",
     "transport": "stdio",
-    "command": "python",
+    "command": "mcp-server-filesystem",
     "args": [
-      "-m",
-      "mcp_sqlite",
-      "--read-only"
+      "/unit"
     ],
     "secrets": []
-  },
-  {
-    "name": "github-issues",
-    "version": "0.2.0",
-    "description": "Read issues and pull requests. Needs a token, referenced by name only.",
-    "transport": "stdio",
-    "command": "npx",
-    "args": [
-      "-y",
-      "@modelcontextprotocol/server-github"
-    ],
-    "secrets": [
-      "GITHUB_TOKEN"
-    ]
   },
   {
     "name": "playwright",
