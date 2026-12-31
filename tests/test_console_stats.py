@@ -814,3 +814,63 @@ class ReadOnlyCatalogTest(unittest.TestCase):
             self.assertEqual(len(reader.sessions()), 1)
         finally:
             reader.close()
+
+
+class LiveWalTest(unittest.TestCase):
+    """A running session is visible while it runs (#249).
+
+    The console used to open a snapshot of the catalogue (`immutable=1`) because it ran as root
+    and the lead as the agent uid, and a read-only open of a WAL database creates the `-shm` as
+    the reader's uid. A snapshot is what is on disk, though: during a run every row is in the
+    `-wal`, so the running session was invisible until the run ended and the WAL was checkpointed.
+    A reader that owns the file opens it read-only *with* the WAL and sees the run as it happens.
+    """
+
+    def test_a_committed_row_still_in_the_wal_is_visible(self) -> None:
+        import sqlite3
+
+        from orchestra.catalog import Catalog, catalog_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            writer = Catalog(catalog_path(workspace))
+            writer.append(session_id="run-live", actor="lead", kind="session_started",
+                          model="gpt-lead")
+            # No checkpoint: everything above lives in the `-wal` file, which is exactly the
+            # state a run is in while it works.
+            path = catalog_path(workspace)
+            self.assertTrue(Path(f"{path}-wal").exists(), "the fixture is not in WAL mode")
+            reader = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+            try:
+                reader.row_factory = sqlite3.Row
+                ids = [row["id"] for row in reader.execute("SELECT id FROM sessions")]
+            finally:
+                reader.close()
+            writer.close()
+        self.assertEqual(ids, ["run-live"])
+
+    def test_a_snapshot_reader_does_not_see_it(self) -> None:
+        # The other half of the same fact, asserted so the reason for the uid change is in the
+        # suite and not only in a commit message: `immutable=1` reads the main file and misses
+        # the WAL, which is why a non-owner reader is the wrong reader for live monitoring.
+        import sqlite3
+
+        from orchestra.catalog import Catalog, catalog_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            writer = Catalog(catalog_path(workspace))
+            writer.append(session_id="run-live", actor="lead", kind="session_started",
+                          model="gpt-lead")
+            path = catalog_path(workspace)
+            reader = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=2)
+            try:
+                # Not even the schema: while a run is going, the main file is an empty database
+                # and everything - tables included - lives in the `-wal`. A snapshot reader sees
+                # a catalogue with no tables at all, which is what "I only see finished runs"
+                # looked like from the page.
+                with self.assertRaises(sqlite3.OperationalError):
+                    reader.execute("SELECT COUNT(*) FROM sessions").fetchone()
+            finally:
+                reader.close()
+            writer.close()

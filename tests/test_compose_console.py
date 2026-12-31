@@ -439,3 +439,23 @@ class WorkspaceInitRepairTest(unittest.TestCase):
         operations = Path("docs/operations.md").read_text(encoding="utf-8")
         self.assertIn("chmod 0666 /workspace/state/catalog.sqlite*", operations)
         self.assertIn("A catalogue another uid owns", operations)
+
+
+class ConsoleUidTest(unittest.TestCase):
+    """The console runs as the agent uid, so it can see a run while it runs (#249).
+
+    A reader that does not own the catalogue must open a snapshot (`immutable=1`), and a snapshot
+    of a WAL database is what is on disk: during a run every row is in the `-wal`, so the running
+    session was invisible until the run ended. The owner opens it read-only with the WAL.
+    """
+
+    def setUp(self) -> None:
+        self.console = block(Path("compose.yaml").read_text(encoding="utf-8"), "console")
+
+    def test_it_runs_as_the_uid_the_catalogue_belongs_to(self) -> None:
+        self.assertIn('user: "10001:10001"', self.console)
+        self.assertNotIn('user: "0:0"', self.console)
+
+    def test_it_needs_no_capability_to_read_what_it_owns(self) -> None:
+        self.assertNotIn("DAC_OVERRIDE", self.console)
+        self.assertIn("read_only: true", self.console)  # the root filesystem, still
