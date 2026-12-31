@@ -875,6 +875,28 @@ jobs:
             echo "the pages image carries the orchestrator"; exit 1
           fi
           echo "pages: no orchestrator, as expected"
+      - name: the publisher and the run supervisor are composed the way their image expects
+        # The image entrypoint is `python -m orchestra`. A service that sets `command: ["python",
+        # "-m", ...]` has it appended and exits 2 with "argument command: invalid choice: 'python'"
+        # - which is what the first person to run the stack met, because nothing started these two
+        # services in CI (#260).
+        run: |
+          docker compose --profile demo config --format json > /tmp/compose.json
+          python - <<'PY'
+          import json
+
+          services = json.load(open("/tmp/compose.json", encoding="utf-8"))["services"]
+          for name in ("mcp-publisher", "run-supervisor"):
+              entry = services[name].get("entrypoint") or []
+              command = services[name].get("command") or []
+              print(name, "entrypoint=", entry, "command=", command)
+              assert not (command[:1] == ["python"]), f"{name} appends python to the image entrypoint"
+              assert entry[:2] == ["python", "-m"], f"{name} runs no module of its own"
+          PY
+          timeout 20 docker compose run --rm --no-deps mcp-publisher 2>&1 | tee /tmp/publisher.log || true
+          if grep -q "invalid choice" /tmp/publisher.log; then echo "the publisher is composed wrongly"; exit 1; fi
+          grep -q "mcp publisher" /tmp/publisher.log || { echo "the publisher never started"; exit 1; }
+
       - name: prepare the workspace volume
         # #186: the subdirectories a service mounts have to exist before it is created, and a
         # `run --no-deps` skips the dependency that would create them.

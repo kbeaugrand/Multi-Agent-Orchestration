@@ -303,3 +303,24 @@ class RegistryProfileTest(unittest.TestCase):
         # dependencies, so depending on the publisher would make a demo wait for the registry, its
         # bucket and the store - and fail with them. A stack started with `up` has the publisher.
         self.assertNotIn("mcp-publisher", block(self.text, "orchestra"))
+
+
+class ServiceEntrypointTest(unittest.TestCase):
+    """A service that runs a Python module sets the entrypoint, not the command (#260).
+
+    The agent image's entrypoint is `python -m orchestra`, so `command: ["python", "-m", "..."]`
+    becomes `python -m orchestra python -m ...`: the container exits 2 with "argument command:
+    invalid choice: 'python'". That is how `mcp-publisher` failed for the first person to run the
+    stack, and `run-supervisor` had the same shape waiting for the first person to start a run from
+    the console.
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_no_service_appends_python_to_the_image_entrypoint(self) -> None:
+        for name in ("mcp-publisher", "run-supervisor"):
+            with self.subTest(service=name):
+                body = block(self.text, name)
+                self.assertNotIn('command: ["python"', body)
+                self.assertIn('entrypoint: ["python", "-m", "orchestra.entrypoints.', body)
