@@ -687,22 +687,26 @@ jobs:
           # The worker image, not a generic node: it is what a run starts a unit from, and its npm
           # points at the internal registry. This is the last claim of #260 - an approval puts the
           # package in the registry, a worker installs it from there, and the server answers.
-          out=$(docker run --rm --network ci-registry --entrypoint sh orchestra-agent:ci -c '
-            set -e
-            mkdir -p /tmp/mcp && cd /tmp/mcp
-            npm install --no-audit --no-fund --no-save \
-              @modelcontextprotocol/server-filesystem@2.6.0 2>&1 | tail -3
-            printf "%s\n" \
-              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ci\",\"version\":\"0\"}}}" \
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" \
-              "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}" \
-            | node "node_modules/@modelcontextprotocol/server-filesystem/$(
-                node -e "const p=require('./node_modules/@modelcontextprotocol/server-filesystem/package.json'); process.stdout.write(typeof p.bin === 'string' ? p.bin : Object.values(p.bin)[0])"
-              )" /tmp/mcp 2>&1 | head -4
-          ')
-          echo "$out"
-          echo "$out" | grep -q '"serverInfo"' || { echo "the server never answered initialize"; exit 1; }
-          echo "$out" | grep -q '"read_file"' || { echo "the server answered no tools"; exit 1; }
+          #
+          # The script is a file rather than a `sh -c` string: three levels of quoting (YAML, bash,
+          # sh) ate the inner quotes and turned a require() into a syntax error.
+          cat > /tmp/session.sh <<'SH'
+          set -e
+          mkdir -p /tmp/mcp && cd /tmp/mcp
+          npm install --no-audit --no-fund --no-save @modelcontextprotocol/server-filesystem@2.6.0
+          bin=$(node -e "const p=require('./node_modules/@modelcontextprotocol/server-filesystem/package.json'); console.log(typeof p.bin === 'string' ? p.bin : Object.values(p.bin)[0])")
+          echo "server entry: $bin"
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+          | node "node_modules/@modelcontextprotocol/server-filesystem/$bin" /tmp/mcp
+          SH
+          docker run --rm --network ci-registry -v /tmp/session.sh:/session.sh:ro \
+            --entrypoint sh orchestra-agent:ci /session.sh > /tmp/session.out 2>&1 || true
+          head -40 /tmp/session.out
+          grep -q '"serverInfo"' /tmp/session.out || { echo "the server never answered initialize"; exit 1; }
+          grep -q 'read_file' /tmp/session.out || { echo "the server answered no tools"; exit 1; }
           echo "the approved server installed from the internal registry and answered a session"
       - name: the registry is the only source
         run: |
