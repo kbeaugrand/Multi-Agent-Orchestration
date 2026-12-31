@@ -54,23 +54,14 @@ class ShippedIndexTest(unittest.TestCase):
         self.assertEqual(entry.get("network", "none"), "none")
         self.assertEqual(entry["secrets"], [])
 
-    def test_both_filesystem_servers_name_the_image_that_carries_the_package(self) -> None:
-        # The agent image has no node and a server runs with `network: none`, so `npx` could
-        # never fetch the package: the entry has to name an image that already has it (#256).
+    def test_the_filesystem_servers_run_from_the_base_image(self) -> None:
+        # #260 replaced the dedicated image with node plus an internal registry in the base
+        # worker image, so an entry names no image of its own and runs the installed binary.
         for name in ("filesystem-readonly", "filesystem-workspace"):
             with self.subTest(server=name):
                 entry = self.by_name[name]
-                self.assertEqual(entry["image"], "orchestra-mcp-filesystem:local")
                 self.assertEqual(entry["command"], "mcp-server-filesystem")
-
-    def test_the_filesystem_image_is_built_from_a_pinned_base_and_package(self) -> None:
-        dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("AS mcp-filesystem", dockerfile)
-        self.assertIn("FROM node:22-slim@sha256:", dockerfile)
-        self.assertNotIn("@modelcontextprotocol/server-filesystem@latest", dockerfile)
-        self.assertIn('@modelcontextprotocol/server-filesystem@${FILESYSTEM_MCP_VERSION}', dockerfile)
-        self.assertIn("ARG FILESYSTEM_MCP_VERSION=", dockerfile)
-        self.assertIn('ENTRYPOINT ["mcp-server-filesystem"]', dockerfile)
+                self.assertNotIn("image", entry)
 
     def test_the_read_write_server_is_confined_to_the_unit_directory(self) -> None:
         # `/unit` is the one writable path an MCP container gets (role `unit`): not the
@@ -79,7 +70,7 @@ class ShippedIndexTest(unittest.TestCase):
         self.assertEqual(entry["args"][-1], "/unit")
         self.assertEqual(entry.get("network", "none"), "none")
         self.assertEqual(entry["secrets"], [])
-        self.assertTrue(entry["image"])  # its own image: the agent image has no node
+        self.assertNotIn("image", entry)  # the base image runs it (#260)
 
     def test_the_browser_server_keeps_its_own_image_and_the_proxy(self) -> None:
         entry = self.by_name["playwright"]

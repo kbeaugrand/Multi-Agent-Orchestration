@@ -209,13 +209,6 @@ everything that could exist:
 | `filesystem-workspace` | read **and write** files for the task | `/unit` only - the run's own unit directory |
 | `playwright` | drive a headless Chromium | the proxy's network, its own image |
 
-The two filesystem servers and the browser server each run from their own image
-(`orchestra-mcp-filesystem:local`, `orchestra-mcp-playwright:local`), built with
-`docker build -f docker/Dockerfile --target mcp-filesystem .` and `--target mcp-playwright`. The
-agent image is `python:*-slim` with no node, and a server runs with `network: none`, so a server
-whose package is not baked into its image cannot start - it would install and then answer
-"command not found" on the first call.
-
 A server that is not on this list is not offered by default: a demo echo server, a GitHub client
 that needs a token nobody configured, and a SQLite client that is `code.run` with a narrower
 door. `docker/mcp/echo_server.py` stays in the repository as the stdio server the session and

@@ -1,27 +1,25 @@
 [
   {
     "name": "filesystem-readonly",
-    "version": "2.6.0",
-    "description": "Read files from the corpus a run is allowed to read (/data). The mount is read-only, so the server cannot write even if a tool asks it to. Runs in its own image, stdio only, no network.",
+    "version": "0.2.0",
+    "description": "Read files from the corpus a run is allowed to read (/data). The mount is read-only, so the server cannot write even if a tool asks it to. Stdio only, no network.",
     "transport": "stdio",
     "command": "mcp-server-filesystem",
     "args": [
       "/data"
     ],
-    "secrets": [],
-    "image": "orchestra-mcp-filesystem:local"
+    "secrets": []
   },
   {
     "name": "filesystem-workspace",
-    "version": "2.6.0",
-    "description": "Read and write files for the task, in one isolated directory: the run's own unit directory (/unit), which is the only writable path an MCP server container is given. Another run's directory, the corpus, the queue and the state directory are unreachable, and there is no network. Runs in its own image.",
+    "version": "0.1.0",
+    "description": "Read and write files for the task, in one isolated directory: the run's own unit directory (/unit), which is the only writable path an MCP server container is given. Another run's directory, the corpus, the queue and the state directory are unreachable, and there is no network.",
     "transport": "stdio",
     "command": "mcp-server-filesystem",
     "args": [
       "/unit"
     ],
-    "secrets": [],
-    "image": "orchestra-mcp-filesystem:local"
+    "secrets": []
   },
   {
     "name": "playwright",
