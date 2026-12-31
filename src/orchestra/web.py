@@ -83,6 +83,10 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 tr.refused td { color: #ffb4b4; }
 .warn { color: #ffd479; border-color: #4d3d1f; background: #251f10; }
 .live { color: #7dd3fc; border-color: #1d3f52; background: #0d2230; }
+.navgroup { display: inline-flex; align-items: baseline; gap: 10px; margin-right: 22px; }
+.navgroup .group { color: #5d6472; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+.search input { background: #12151c; border: 1px solid #23262f; border-radius: 6px; color: #e6e8ee;
+                padding: 4px 10px; font-size: 13px; width: 180px; }
 .chart { width: 100%; height: auto; background: #0b0d12; border: 1px solid #23262f; border-radius: 8px;
          padding: 6px; }
 .chart .bar-in { fill: #3b6ea8; }
@@ -205,6 +209,27 @@ class Node:
 
 DASH = '<span class="muted">-</span>'
 
+#: Four groups instead of eleven flat links (#232). A person looking for "the numbers" and a
+#: person looking for "the vault" are asking different questions, and the nav should say so.
+NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+    ("Monitor", (("/", "Flight deck", "home"), ("/live", "Live", "live"))),
+    ("Runs", (("/runs", "Runs", "runs"), ("/analytics", "Analytics", "analytics"))),
+    ("Catalog", (
+        ("/catalog", "Agents & skills", "catalog"),
+        ("/memory", "Memory", "memory"),
+        ("/mcp", "MCP", "mcp"),
+    )),
+    ("System", (
+        ("/schedules", "Schedules", "schedules"),
+        ("/credentials", "Credentials", "credentials"),
+        ("/web", "Web", "web"),
+        ("/chain", "Chain", "chain"),
+    )),
+)
+
+#: Routes that moved, and where they moved to. A bookmark from before #232 keeps working.
+REDIRECTS: dict[str, str] = {"/sessions": "/runs"}
+
 
 class Console:
     """Renders the catalog as HTML. Read-only by construction."""
@@ -262,23 +287,14 @@ class Console:
 
     # -- layout -------------------------------------------------------------
     def _shell(self, page: Page) -> str:
-        nav = [
-            ("/", "Flight deck", "home"),
-            ("/sessions", "Sessions", "sessions"),
-            ("/analytics", "Analytics", "analytics"),
-            ("/live", "Live", "live"),
-            ("/agents", "Agents", "agents"),
-            ("/skills", "Skills", "skills"),
-            ("/schedules", "Schedules", "schedules"),
-            ("/credentials", "Credentials", "credentials"),
-            ("/mcp", "MCP", "mcp"),
-            ("/memory", "Memory", "memory"),
-            ("/web", "Web", "web"),
-            ("/chain", "Chain", "chain"),
-        ]
-        links = "".join(
-            f'<a href="{href}" class="{"active" if key == page.active else ""}">{esc(label)}</a>'
-            for href, label, key in nav
+        groups = "".join(
+            f'<div class="navgroup"><span class="group">{esc(name)}</span>'
+            + "".join(
+                f'<a href="{href}" class="{"active" if key == page.active else ""}">{esc(label)}</a>'
+                for href, label, key in links
+            )
+            + "</div>"
+            for name, links in NAV_GROUPS
         )
         refresh = f'<meta http-equiv="refresh" content="{page.refresh_s}">' if page.refresh_s else ""
         return f"""<!doctype html>
@@ -289,7 +305,10 @@ class Console:
 <body>
 <header>
   <h1>orchestra catalog</h1>
-  <nav>{links}</nav>
+  <nav>{groups}</nav>
+  <form class="search" method="get" action="/runs">
+    <input type="search" name="q" placeholder="search runs" aria-label="search runs" />
+  </form>
   <span class="muted mono">{esc(self.workspace)}</span>
 </header>
 <main>{page.body}</main>
@@ -513,7 +532,7 @@ class Console:
 
         rows = "".join(
             f"""<tr>
-  <td><a href="/session/{esc(run.id)}"><span class="mono">{esc(run.id)}</span></a></td>
+  <td><a href="/runs/{esc(run.id)}"><span class="mono">{esc(run.id)}</span></a></td>
   <td>{status_pill(run.status)}</td>
   <td class="task">{esc(run.task[:90])}</td>
   <td>{esc(run.units_accepted)}/{esc(run.units_total)}</td>
@@ -802,46 +821,6 @@ class Console:
         except (RequestError, OSError):
             return 0
 
-    def page_sessions(self) -> Page:
-        catalog = self._catalog()
-        try:
-            sessions = catalog.sessions()
-            chain = catalog.verify()
-            counts = catalog.counts()
-        finally:
-            catalog.close()
-        running = any(session["status"] == "running" for session in sessions)
-
-        cards = f"""<div class="cards">
-  <div class="card"><div class="v">{counts["sessions"]}</div><div class="l">sessions</div></div>
-  <div class="card"><div class="v">{counts["agents"]}</div><div class="l">agent versions</div></div>
-  <div class="card"><div class="v">{counts["skills"]}</div><div class="l">skill versions</div></div>
-  <div class="card"><div class="v">{counts["exchanges"]}</div><div class="l">exchanges</div></div>
-  <div class="card"><div class="v">{pill("intact" if chain.intact else "broken", "ok" if chain.intact else "bad")}</div>
-    <div class="l">chain ({chain.rows} rows)</div></div>
-</div>"""
-
-        rows = []
-        for session in sessions:
-            rows.append(
-                f"""<tr>
-  <td><a href="/session/{esc(session["id"])}"><span class="mono">{esc(session["id"])}</span></a></td>
-  <td>{status_pill(session["status"])}</td>
-  <td>{esc(session["units_accepted"])}/{esc(session["units_total"])}</td>
-  <td>{esc(session["attempts"])}</td>
-  <td>{esc(session["tokens"])}</td>
-  <td class="mono">{esc(session["reused_skill"] or "-")}</td>
-  <td class="mono">{esc(session["produced_skill"] or "-")}</td>
-  <td class="muted">{esc(session["started_at"])}</td>
-</tr>"""
-            )
-        table = f"""<table>
-<thead><tr><th>session</th><th>status</th><th>units</th><th>attempts</th><th>tokens</th>
-<th>reused skill</th><th>produced skill</th><th>started</th></tr></thead>
-<tbody>{"".join(rows) or '<tr><td colspan="8" class="muted">no session yet: run the demo</td></tr>'}</tbody>
-</table>"""
-        return Page("Sessions", cards + "<h2>Sessions</h2>" + table, "sessions", 3 if running else 0)
-
     def page_live(self) -> Page:
         catalog = self._catalog()
         try:
@@ -1091,6 +1070,76 @@ many exchanges travelled that way. Built from the log, so a session that is stil
 <details data-key="report"><summary>report.md</summary>{full_block(report, "report")}</details>"""
         return Page(f"Session {session_id}", body, "sessions", 2 if running else 0)
 
+    def page_catalog(self) -> Page:
+        """Agents and skills in one place: which versions exist, which are still offered, and
+        which ones actually ran (#232).
+
+        Usage is only ever what the stack records. An agent version's use comes from the run
+        registries, where the pick is logged; a skill's comes from the reuse entries in the
+        catalogue. A version nobody used says zero, and the page never infers a use.
+        """
+        from .console_stats import CatalogView, catalog_view
+
+        try:
+            view = catalog_view(self.workspace)
+        except Exception:  # noqa: BLE001 - a page render must never fail a run
+            view = CatalogView()
+
+        cards = f"""<div class="cards">
+  <div class="card"><div class="v">{view.agents_active} / {view.agents_retired}</div>
+    <div class="l">agents active / retired</div></div>
+  <div class="card"><div class="v">{view.skills_active} / {view.skills_retired}</div>
+    <div class="l">skills offered / retired</div></div>
+  <div class="card"><div class="v">{len(view.agents)}</div><div class="l">agent versions</div></div>
+  <div class="card"><div class="v">{len(view.skills)}</div><div class="l">skill versions</div></div>
+</div>"""
+
+        agent_rows = "".join(
+            f"""<tr>
+  <td><strong>{esc(agent.role)}</strong></td>
+  <td class="mono">v{agent.version}</td>
+  <td>{pill(agent.gate, "ok" if agent.active else "bad")}</td>
+  <td class="mono muted">{esc(agent.model or "-")}</td>
+  <td class="muted mono">{esc(agent.registered_at)}</td>
+  <td>{agent.selected}</td>
+  <td class="muted mono">{esc(agent.last_selected or "-")}</td>
+</tr>"""
+            for agent in view.agents
+        ) or '<tr><td colspan="7" class="muted">no agent registered yet</td></tr>'
+
+        skill_rows = "".join(
+            f"""<tr>
+  <td><strong>{esc(skill.name)}</strong></td>
+  <td class="mono">v{skill.version}</td>
+  <td>{pill(skill.gate, "ok" if skill.active else "bad")}</td>
+  <td class="mono muted">{esc(skill.task_kind or "-")}</td>
+  <td class="muted mono">{esc(skill.produced_in or "-")}</td>
+  <td class="muted mono">{esc(skill.produced_at)}</td>
+  <td>{skill.reused}</td>
+  <td class="muted mono">{esc(skill.last_reused or "-")}</td>
+</tr>"""
+            for skill in view.skills
+        ) or '<tr><td colspan="8" class="muted">no skill registered yet</td></tr>'
+
+        other = (
+            f'<p class="muted">{view.skills_other} skill version(s) carry a gate that is neither '
+            "passed nor retired: they were rejected and are never offered.</p>"
+            if view.skills_other else ""
+        )
+        body = f"""{cards}
+<p class="muted">Usage counts cover the last {view.window_days} days. An agent is "selected"
+when the orchestrator picked that version for a unit; a skill is "reused" when a run took it
+from the catalogue. A version nobody used reads zero, because that is what the record says.</p>
+<h2>Agents</h2>
+<table><thead><tr><th>role</th><th>version</th><th>gate</th><th>model</th><th>registered</th>
+<th>selected</th><th>last selected</th></tr></thead><tbody>{agent_rows}</tbody></table>
+<h2>Skills</h2>
+<table><thead><tr><th>name</th><th>version</th><th>gate</th><th>task kind</th><th>produced in</th>
+<th>produced at</th><th>reused</th><th>last reused</th></tr></thead>
+<tbody>{skill_rows}</tbody></table>
+{other}"""
+        return Page("Agents & skills", body, "catalog")
+
     def page_agents(self) -> Page:
         catalog = self._catalog()
         try:
@@ -1111,7 +1160,7 @@ many exchanges travelled that way. Built from the log, so a session that is stil
 A changed prompt file becomes a new version; the digest is what a session points at.</p>
 <table><thead><tr><th>role</th><th>version</th><th>model</th><th>prompt</th><th>prompt sha256</th><th>tools</th><th>registered</th></tr></thead>
 <tbody>{rows or '<tr><td colspan="7" class="muted">no agent registered yet</td></tr>'}</tbody></table>"""  # noqa: E501
-        return Page("Agents", body, "agents")
+        return Page("Agents", body, "catalog")
 
     def page_skills(self) -> Page:
         catalog = self._catalog()
@@ -1134,7 +1183,7 @@ A changed prompt file becomes a new version; the digest is what a session points
 The digest is the sha256 of its SKILL.md, so a version identifies an exact text.</p>
 <table><thead><tr><th>name</th><th>version</th><th>gate</th><th>task kind</th><th>description</th><th>path</th><th>digest</th><th>session</th></tr></thead>
 <tbody>{rows or '<tr><td colspan="8" class="muted">no skill registered yet</td></tr>'}</tbody></table>"""  # noqa: E501
-        return Page("Skills", body, "skills")
+        return Page("Skills", body, "catalog")
 
     def page_chain(self) -> Page:
         catalog = self._catalog()
@@ -1625,8 +1674,6 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         route = unquote(urlparse(path).path).rstrip("/") or "/"
         if route == "/":
             return 200, self._shell(self.page_home())
-        if route == "/sessions":
-            return 200, self._shell(self.page_sessions())
         if route == "/runs":
             return 200, self._shell(self.page_runs(urlparse(path).query))
         if route == "/api/runs":
@@ -1637,6 +1684,16 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             from .console_stats import analytics
 
             return 200, json.dumps(analytics(self.workspace).as_dict(), indent=2)
+        if route == "/catalog":
+            return 200, self._shell(self.page_catalog())
+        if route == "/api/catalog":
+            from .console_stats import catalog_view
+
+            return 200, json.dumps(catalog_view(self.workspace).as_dict(), indent=2)
+        if route in REDIRECTS:
+            # A route that moved keeps working for anyone whose bookmark is older than the
+            # move; the handler sends the Location, and a test reads the same answer here.
+            return 308, ""
         if route.startswith("/runs/"):
             run_id = route.split("/", 2)[2]
             page = self.page_session(run_id)
@@ -1781,7 +1838,8 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             target.write_text(self._shell(Page(page.title, page.body, page.active)), encoding="utf-8")
             written.append(target)
 
-        write("index.html", self.page_sessions())
+        write("index.html", self.page_home())
+        write("catalog.html", self.page_catalog())
         write("agents.html", self.page_agents())
         write("skills.html", self.page_skills())
         write("chain.html", self.page_chain())
@@ -1800,6 +1858,8 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         for path in written:
             text = path.read_text(encoding="utf-8")
             text = re.sub(r'href="/session/([^"]+)"', r'href="session-\1.html"', text)
+            text = re.sub(r'href="/runs/([^"]+)"', r'href="session-\1.html"', text)
+            text = text.replace('href="/catalog"', 'href="catalog.html"')
             text = text.replace('href="/agents"', 'href="agents.html"')
             text = text.replace('href="/skills"', 'href="skills.html"')
             text = text.replace('href="/chain"', 'href="chain.html"')
@@ -1821,6 +1881,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
+        route = unquote(urlparse(self.path).path).rstrip("/") or "/"
+        if status in {301, 302, 307, 308} and route in REDIRECTS:
+            query = urlparse(self.path).query
+            self.send_header("Location", REDIRECTS[route] + (f"?{query}" if query else ""))
         self.end_headers()
         self.wfile.write(payload)
 

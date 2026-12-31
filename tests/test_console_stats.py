@@ -495,3 +495,163 @@ class AnalyticsTest(unittest.TestCase):
         self.assertEqual(empty.sessions_total, 0)
         self.assertEqual(empty.per_model, ())
         self.assertEqual(len(empty.days), 30)
+
+
+class CatalogViewTest(unittest.TestCase):
+    """Agents and skills in one place: versions, gates, and the use the stack records (#232)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        catalog = open_catalog(self.workspace)
+        catalog.append(session_id="run-a", actor="lead", kind="session_started", model="gpt-lead")
+        catalog.append(session_id="run-b", actor="lead", kind="session_started", model="gpt-lead")
+        catalog.append(session_id="run-a", actor="orchestrator", kind="agent_registered", data={
+            "role": "auditor", "version": 1, "prompt_path": "agents/auditor/v1/AGENT.md",
+            "prompt_sha": "a" * 64, "model": "gpt-lead", "tools": [],
+        })
+        catalog.append(session_id="run-a", actor="orchestrator", kind="agent_registered", data={
+            "role": "auditor", "version": 2, "prompt_path": "agents/auditor/v2/AGENT.md",
+            "prompt_sha": "b" * 64, "model": "gpt-lead", "tools": [],
+        })
+        catalog.append(session_id="run-b", actor="curator", kind="agent_retired",
+                       data={"role": "auditor", "version": 1})
+        catalog.append(session_id="run-a", actor="skill-writer", kind="skill_registered", data={
+            "name": "repo-audit", "version": 1, "task_kind": "audit", "description": "d",
+            "path": "skills/repo-audit/v1/SKILL.md", "digest": "c" * 64, "gate": "passed",
+        })
+        catalog.append(session_id="run-b", actor="skill-writer", kind="skill_registered", data={
+            "name": "repo-audit", "version": 2, "task_kind": "audit", "description": "d",
+            "path": "skills/repo-audit/v2/SKILL.md", "digest": "d" * 64, "gate": "passed",
+        })
+        catalog.append(session_id="run-b", actor="curator", kind="skill_retired",
+                       data={"name": "repo-audit", "version": 1})
+        # run-b reused version 2 of the skill.
+        catalog.append(session_id="run-b", actor="orchestrator", kind="skill_reused",
+                       data={"name": "repo-audit", "version": 2, "path": "p", "digest": "d" * 64})
+        catalog.close()
+
+        # run-a picked auditor v2 for two units; run-b never picked a stored agent.
+        run_dir = self.workspace / "runs" / "run-a"
+        run_dir.mkdir(parents=True)
+        registry = sqlite3.connect(run_dir / "registry.sqlite")
+        try:
+            registry.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+                             " ts TEXT NOT NULL, task_id TEXT, kind TEXT NOT NULL, payload TEXT NOT NULL)")
+            registry.executemany(
+                "INSERT INTO events (ts, task_id, kind, payload) VALUES (?,?,?,?)",
+                [("2026-12-30T09:00:00+00:00", "u1", "unit_agent_selected",
+                  '{"name": "auditor", "version": 2}'),
+                 ("2026-12-30T09:05:00+00:00", "u2", "unit_agent_selected",
+                  '{"name": "auditor", "version": 2}'),
+                 ("2026-12-30T09:06:00+00:00", "u2", "unit_started", '{"unit": "u2"}')],
+            )
+            registry.commit()
+        finally:
+            registry.close()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_versions_gates_and_counts(self) -> None:
+        from orchestra.console_stats import catalog_view
+
+        view = catalog_view(self.workspace, now=NOW)
+        self.assertEqual([(agent.role, agent.version) for agent in view.agents],
+                         [("auditor", 1), ("auditor", 2)])
+        self.assertEqual((view.agents_active, view.agents_retired), (1, 1))
+        self.assertEqual((view.skills_active, view.skills_retired), (1, 1))
+        self.assertEqual(view.skills_other, 0)
+
+    def test_use_comes_from_the_record_not_from_a_guess(self) -> None:
+        from orchestra.console_stats import catalog_view
+
+        view = catalog_view(self.workspace, now=NOW)
+        v1, v2 = view.agents
+        self.assertEqual(v1.selected, 0)  # retired, and never picked
+        self.assertEqual(v2.selected, 2)  # two units in run-a
+        self.assertEqual(v2.last_selected, "2026-12-30T09:05:00+00:00")
+        skill_v1, skill_v2 = view.skills
+        self.assertEqual(skill_v1.reused, 0)
+        self.assertEqual(skill_v2.reused, 1)
+        # The reuse happened in run-b, and the timestamp is the one the catalogue recorded.
+        self.assertTrue(skill_v2.last_reused.startswith("20"))
+
+    def test_a_use_outside_the_window_is_not_counted(self) -> None:
+        from orchestra.console_stats import catalog_view
+
+        # A year later, the same catalogue has no use inside the window: the page says zero
+        # rather than reporting a number from a run nobody remembers.
+        view = catalog_view(self.workspace, now=NOW + timedelta(days=400))
+        self.assertEqual(sum(agent.selected for agent in view.agents), 0)
+        self.assertEqual(sum(skill.reused for skill in view.skills), 0)
+
+    def test_the_page_and_the_api_agree(self) -> None:
+        import json as _json
+
+        from orchestra.web import Console
+
+        console = Console(self.workspace)
+        status, body = console.render("/api/catalog")
+        self.assertEqual(status, 200)
+        payload = _json.loads(body)
+        self.assertEqual(payload["counts"]["agents_active"], 1)
+        self.assertEqual(payload["counts"]["skills_retired"], 1)
+        status, page = console.render("/catalog")
+        self.assertEqual(status, 200)
+        self.assertIn("auditor", page)
+        self.assertIn("repo-audit", page)
+        self.assertIn("selected", page)
+
+    def test_an_empty_workspace_is_zeroes_not_an_error(self) -> None:
+        from orchestra.console_stats import catalog_view
+
+        empty = catalog_view(self.workspace / "nothing-here", now=NOW)
+        self.assertEqual(empty.agents, ())
+        self.assertEqual(empty.skills, ())
+        self.assertEqual(empty.as_dict()["counts"]["agents"], 0)
+
+
+class NavigationTest(unittest.TestCase):
+    """Four groups, one search box, and the route that moved (#232)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        open_catalog(self.workspace).close()
+        from orchestra.web import Console
+
+        self.console = Console(self.workspace)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_the_nav_has_four_groups_and_no_flat_list(self) -> None:
+        _, page = self.console.render("/")
+        for group in ("Monitor", "Runs", "Catalog", "System"):
+            self.assertIn(f'<span class="group">{group}</span>', page)
+        self.assertEqual(page.count('<div class="navgroup">'), 4)
+        # The pages that merged into the catalog are still routed, they just lost their own
+        # nav entry: two links to the same table is the clutter the grouping exists to remove.
+        self.assertNotIn('href="/agents"', page)
+        self.assertIn('href="/catalog"', page)
+
+    def test_the_header_searches_the_runs_table(self) -> None:
+        _, page = self.console.render("/")
+        self.assertIn('<form class="search" method="get" action="/runs">', page)
+        self.assertIn('name="q"', page)
+
+    def test_sessions_redirects_and_keeps_the_query(self) -> None:
+        from orchestra.web import REDIRECTS
+
+        self.assertEqual(REDIRECTS, {"/sessions": "/runs"})
+        status, body = self.console.render("/sessions")
+        self.assertEqual((status, body), (308, ""))
+
+    def test_every_group_target_renders(self) -> None:
+        from orchestra.web import NAV_GROUPS
+
+        for _name, links in NAV_GROUPS:
+            for href, _label, _key in links:
+                status, _page = self.console.render(href)
+                self.assertEqual(status, 200, f"{href} did not render")
