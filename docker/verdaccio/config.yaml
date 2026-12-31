@@ -1,0 +1,35 @@
+# The internal registry (#260).
+#
+# It exists so that an MCP server's package is fetched once, at the moment a person approves it,
+# and is served from inside the deployment afterwards. Two properties are deliberate:
+#
+# * **No uplinks.** This registry has no route to npmjs, so it cannot proxy a request for a
+#   package it does not hold: "a server nobody approved cannot be installed" is then a structural
+#   fact rather than a policy someone has to keep. The approval action is what fetches the
+#   tarball from outside and publishes it here.
+# * **Nobody signs up.** Publishing needs a token the deployment generates, so a worker cannot put
+#   code in front of another worker.
+storage: /verdaccio/storage
+
+auth:
+  htpasswd:
+    file: /verdaccio/storage/htpasswd
+    max_users: -1
+
+packages:
+  '@*/*':
+    access: $all
+    publish: $authenticated
+    unpublish: $authenticated
+  '**':
+    access: $all
+    publish: $authenticated
+    unpublish: $authenticated
+
+# The audit endpoint would make an install call out; nothing here needs it, and the point of this
+# registry is that an install never leaves the deployment.
+middlewares:
+  audit:
+    enabled: false
+
+log: { type: stdout, format: pretty, level: warn }

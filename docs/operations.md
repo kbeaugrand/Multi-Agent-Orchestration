@@ -215,6 +215,26 @@ Unset `ORCH_MCP_INDEX`, and the page says the console was not told where the ind
 of looking empty. The `needs` column carries what installing a server would take: the network
 (`playwright` is the only one that reaches the proxy), an image, or a secret by name.
 
+### The internal registry
+
+`registry` is a Verdaccio service the stack owns (`docker/verdaccio/config.yaml`), and it is the
+only place a worker installs an MCP package from.
+
+- **It has no uplink.** There is nothing for it to proxy from, so a package nobody approved cannot
+  be installed: it is not there. The approval is what fetches the tarball from outside and
+  publishes it into this registry - the one moment anything leaves the system.
+- **Nobody signs up.** Publishing needs the deployment's token (`ORCH_REGISTRY_TOKEN`), so a
+  worker cannot put code in front of another worker.
+- **Workers reach it on `registry`, an internal network with no gateway.** The registry's own way
+  out is `registryegress`, a separate bridge only the registry joins, so an install cannot become
+  a way out of the stack.
+- **The worker image carries node and npm, not the servers.** npm is configured with
+  `NPM_CONFIG_REGISTRY=http://registry:4873`, so an install has exactly one source, and the image
+  does not need rebuilding when the approved list changes.
+
+An MCP server still runs with `network: none`: the package is installed before its container
+starts, into the unit's own directory, so the server needs no network to be there.
+
 Installing stays a decision: it runs code this repository did not write. `orchestra mcp install
 --name NAME` asks first, and a run asks a person through the console before it uses a server.
 

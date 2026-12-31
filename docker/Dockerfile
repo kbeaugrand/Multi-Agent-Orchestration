@@ -179,10 +179,33 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
 # The agent runtime: the lead, the workers, the verifier, the memory review, the MCP
 # client, the vault and the store clients. This is the image the trigger starts a lead,
 # a unit and a curator from, so it is the last stage: a plain `docker build` gets it.
+# Node for the worker image (#260). An MCP server that comes from npm needs a runtime, and the
+# base image is `python:*-slim`. The binaries are copied from the pinned node image rather than
+# installed from a package manager at build time: same version everywhere, no build-time network
+# beyond the image pull.
+#
+# npm is configured to talk to the internal registry and nothing else. The registry is where an
+# approval put the package; a worker that reached npmjs directly would be a second, unaudited
+# source of code.
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS nodejs
+
 FROM base AS agent
 
 COPY --chown=root:root src ./src
 COPY --chown=root:root pyproject.toml README.md ./
+
+# Node, for an MCP server that comes from npm (#260). The registry is the internal one: it holds
+# what an approval fetched, and a worker has no other source.
+COPY --from=nodejs /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodejs /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && node --version && npm --version
+ENV NPM_CONFIG_REGISTRY=http://registry:4873 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_FUND=false \
+    NPM_CONFIG_AUDIT=false
+
 # The MCP fixture server: a sibling container runs it in the CI proof, so it has to
 # be in the image, root-owned and read-only like the rest.
 COPY --chown=root:root docker/mcp ./docker/mcp

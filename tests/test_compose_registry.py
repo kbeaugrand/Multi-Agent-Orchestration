@@ -1,0 +1,126 @@
+"""The internal registry: one place a package comes from, and no way around it (#260).
+
+An MCP server that comes from npm is fetched once, when a person approves it, and published into
+a registry the deployment owns. The properties worth asserting are the ones that make "a server
+nobody approved cannot be installed" true without anyone having to remember it.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+CONFIG = Path("docker/verdaccio/config.yaml")
+
+
+def block(text: str, name: str) -> str:
+    """One top-level service's lines, without a YAML parser (CI has no PyYAML)."""
+    lines = text.splitlines()
+    start = next(index for index, line in enumerate(lines) if line == f"  {name}:")
+    out = [lines[start]]
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("    ") and not line.startswith("  #"):
+            break
+        out.append(line)
+    return "\n".join(out)
+
+
+class RegistryServiceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.registry = block(self.text, "registry")
+
+    def test_it_is_the_registry_this_repository_ships(self) -> None:
+        self.assertIn("image: verdaccio/verdaccio:6@sha256:", self.registry)
+
+    def test_its_storage_is_a_volume_of_its_own(self) -> None:
+        # The packages survive a restart, and the registry is the only writer.
+        self.assertIn("registrydata:/verdaccio/storage", self.registry)
+        self.assertIn("\n  registrydata:", self.text)
+
+    def test_its_config_is_mounted_read_only(self) -> None:
+        self.assertIn("./docker/verdaccio/config.yaml:/verdaccio/conf/config.yaml:ro", self.registry)
+        self.assertIn("read_only: true", self.registry)
+
+    def test_workers_reach_it_on_an_internal_network(self) -> None:
+        # internal: true means no gateway: an install cannot become a way out of the stack.
+        self.assertIn("- registry\n", self.registry)
+        definition = self.text.split("\n  registry:\n", 1)[1]
+        self.assertIn("internal: true", definition.split("\n  registryegress:", 1)[0])
+
+    def test_only_the_registry_has_a_way_out(self) -> None:
+        # `registryegress` is a bridge with a gateway, and the registry is its only member. A
+        # worker on it would be a worker with a route to the internet.
+        self.assertIn("- registryegress", self.registry)
+        others = [
+            line
+            for line in self.text.splitlines()
+            if "registryegress" in line and line.strip().startswith("- registryegress")
+        ]
+        self.assertEqual(len(others), 1, "another service joins the registry's egress network")
+
+    def test_the_operator_cli_installs_from_it(self) -> None:
+        # `orchestra mcp install` runs here. The lead's own container gets the same network from
+        # the role table (see LeadNetworkTest), not from the compose service it does not use.
+        self.assertIn("registry", block(self.text, "orchestra-cli").split("networks:", 1)[-1])
+
+    def test_the_demo_service_is_not_given_a_new_network(self) -> None:
+        # It runs the supervisor, not a lead: its containers are created by the trigger, which
+        # reads the role table. Adding the network here would be a route nothing asked for.
+        self.assertNotIn("registry", block(self.text, "orchestra").split("networks:", 1)[-1])
+
+
+class RegistryConfigTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = CONFIG.read_text(encoding="utf-8")
+
+    def test_it_has_no_uplink_at_all(self) -> None:
+        # This is the structural guarantee: a package the registry does not hold cannot be
+        # proxied in, because there is nothing to proxy from. The approval publishes instead.
+        self.assertNotIn("uplinks:", self.config)
+        self.assertNotIn("proxy:", self.config)
+
+    def test_nobody_can_sign_up_to_publish(self) -> None:
+        self.assertIn("max_users: -1", self.config)
+        self.assertIn("publish: $authenticated", self.config)
+
+    def test_an_install_does_not_call_out_for_an_audit(self) -> None:
+        self.assertIn("audit:\n    enabled: false", self.config)
+
+
+class WorkerImageTest(unittest.TestCase):
+    """The worker image carries node, and npm knows only the internal registry."""
+
+    def setUp(self) -> None:
+        self.dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
+        self.agent = self.dockerfile.split("FROM base AS agent", 1)[1]
+
+    def test_node_comes_from_the_pinned_image(self) -> None:
+        self.assertIn("FROM node:22-slim@sha256:", self.dockerfile)
+        self.assertIn("COPY --from=nodejs /usr/local/bin/node", self.agent)
+
+    def test_npm_points_at_the_internal_registry(self) -> None:
+        self.assertIn("NPM_CONFIG_REGISTRY=http://registry:4873", self.agent)
+        # And nowhere else: a worker that fell back to npmjs would be a second source of code.
+        self.assertNotIn("registry.npmjs.org", self.agent)
+
+    def test_the_image_does_not_carry_the_server_itself(self) -> None:
+        # The image must not need rebuilding when the approved list changes (#260).
+        self.assertNotIn("server-filesystem", self.dockerfile)
+
+
+class LeadNetworkTest(unittest.TestCase):
+    def test_the_lead_can_install_from_the_registry(self) -> None:
+        from orchestra import roles
+
+        self.assertIn("registry", roles.get("lead").networks)
+
+    def test_a_unit_still_cannot(self) -> None:
+        # The server container keeps `network: none`: the package is installed before it starts.
+        from orchestra import roles
+
+        self.assertNotIn("registry", roles.get("unit").networks)
+
+
+if __name__ == "__main__":
+    unittest.main()
