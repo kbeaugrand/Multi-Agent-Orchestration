@@ -71,6 +71,7 @@ from ..semantic import SemanticIndex, open_semantic
 from ..session_history import SessionHistory
 from ..skills.index import SkillIndex
 from ..skills.store import SkillStore
+from ..webrefusal import LAYERS
 from . import definitions, skill_writer
 from . import store as agents_store
 
@@ -2763,7 +2764,40 @@ class Lead:
             parts.append(self.failure.render())
         else:
             parts.append(f"Report: {self.run_dir}/report.md")
+        web = self._web_refusal_note()
+        if web:
+            parts.append(web)
         return "\n\n".join(parts)
+
+    def _web_refusal_note(self) -> str:
+        """The layers that refused a web call, and the fix, for the person's answer (#237).
+
+        A run whose units could not reach the web says so in the units' own words, which is a
+        shrug: the answer names the layer that refused and the setting that would change it, so
+        the person knows what to do without opening a trace.
+        """
+        layers: dict[str, list[dict[str, Any]]] = {}
+        for step in getattr(self, "web", {}).get("steps", []):
+            layer = str(step.get("layer", ""))
+            if layer:
+                layers.setdefault(layer, []).append(step)
+        if not layers:
+            return ""
+        lines = ["## Web calls that were refused"]
+        for layer in LAYERS:
+            steps = layers.get(layer)
+            if not steps:
+                continue
+            fix = next((str(step.get("fix", "")) for step in steps if step.get("fix")), "")
+            targets = sorted({str(step.get("target", "")) for step in steps if step.get("target")})
+            line = f"- **{layer}** ({len(steps)} call(s)"
+            if targets:
+                line += ": " + ", ".join(targets[:4])
+            line += ")"
+            if fix:
+                line += f" - {fix}"
+            lines.append(line)
+        return "\n".join(lines)
 
     def _failure_summary(self, status: str, tasks: Any) -> failures.Summary | None:
         """What a run that could not finish says: what happened, and the setting to change."""
@@ -2837,14 +2871,19 @@ class Lead:
             step = {**step, "images": images}
             found["steps"].append(step)
             found["images"].extend(images)
+            layer = str(step.get("layer", ""))
+            fix = str(step.get("fix", ""))
             # The console shows the run as it happens, so a browser action is announced there
-            # too, with the picture when there is one (#200).
+            # too, with the picture when there is one (#200), and with the layer that refused it
+            # when one did (#237).
             self._progress(
                 str(step.get("unit", "")),
                 "browser",
                 tool=step.get("tool", ""),
                 target=step.get("target", ""),
                 images=images,
+                layer=layer,
+                fix=fix,
             )
             self.registry.log(
                 "browser_step",
@@ -2856,8 +2895,23 @@ class Lead:
                     "exit_code": step.get("exit_code", 0),
                     "duration_ms": step.get("duration_ms", 0),
                     "images": images,
+                    "layer": layer,
+                    "fix": fix,
                 },
             )
+            if layer:
+                # The console's Web page reads `web_step` rows, and a refusal in this process
+                # never reaches the proxy: without this row the page would show a run that was
+                # refused at the allowlist as having browsed nothing (#237).
+                self.registry.record_web_step(
+                    host=str(step.get("target", "")),
+                    port=0,
+                    method=str(step.get("tool", "")),
+                    allowed=False,
+                    reason=str(step.get("reason", "")) or layer,
+                    layer=layer,
+                    fix=fix,
+                )
         return found
 
     def _record_execs(self) -> None:

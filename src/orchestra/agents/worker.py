@@ -194,8 +194,18 @@ class Toolbox:
         except NeedsCredentials as exc:
             return self._ask_the_person(exc, url, started)
         except ActionRefused as exc:
-            self._record_web_action("refused", url, started, str(exc))
-            return {"url": url, "refused": str(exc), "text": ""}
+            # The layer and the fix travel with the refusal, to the trace and to the model: a
+            # unit that is told "refused" nine times cannot act, one that is told "the answer
+            # layer, save the credential" can (#237).
+            self._record_web_action("refused", url, started, str(exc),
+                                    layer=exc.layer, fix=exc.fix)
+            return {
+                "url": url,
+                "refused": str(exc),
+                "text": "",
+                "layer": exc.layer,
+                "fix": exc.fix,
+            }
         self._record_web_action(outcome.route, url, started, outcome.api_reason)
         return {
             "url": outcome.url,
@@ -245,7 +255,9 @@ class Toolbox:
         self._record_web_action("needs-credentials", url, started, f"request {request.id}")
         return {"url": url, **credential_flow.note_for_the_model(request)}
 
-    def _record_web_action(self, route: str, url: str, started: float, reason: str = "") -> None:
+    def _record_web_action(
+        self, route: str, url: str, started: float, reason: str = "", *, layer: str = "", fix: str = ""
+    ) -> None:
         """One trace line per action, whichever route answered (#229). No body, no value."""
         elapsed = max(time.monotonic() - started, 0.0)
         with contextlib.suppress(Exception):
@@ -254,6 +266,8 @@ class Toolbox:
                 route,
                 {"url": url, "reason": reason},
                 {"exit_code": 0, "duration_s": elapsed},
+                layer=layer,
+                fix=fix,
             )
 
     def _mcp_call(self, server: str) -> Callable[..., Any]:
@@ -283,7 +297,17 @@ class Toolbox:
                     timeout_s=timeout_s,
                     env=self.config.web_env(),
                 )
-                self._record_browser_step(server, str(tool), kwargs.get("arguments"), result)
+                # A granted tool is the only route a unit has to that server, so there is no
+                # second one to fall back to: what came back is judged here instead of being
+                # handed to the model as if it were the answer (#237).
+                from ..webactions import answer_wall
+
+                layer, fix = answer_wall(**_mcp_answer(result, kwargs.get("arguments")))
+                self._record_browser_step(
+                    server, str(tool), kwargs.get("arguments"), result, layer=layer, fix=fix
+                )
+                if layer:
+                    return {**result, "layer": layer, "fix": fix}
                 return result
             return mcpmod.spawn(
                 server,
@@ -306,7 +330,14 @@ class Toolbox:
         return max(0, int(getattr(self.config, "vision_max_images", 0) or 0))
 
     def _record_browser_step(
-        self, server: str, tool: str, arguments: Any, result: dict[str, Any]
+        self,
+        server: str,
+        tool: str,
+        arguments: Any,
+        result: dict[str, Any],
+        *,
+        layer: str = "",
+        fix: str = "",
     ) -> None:
         """One line per browser action, and the screenshots that came back (#200).
 
@@ -343,11 +374,17 @@ class Toolbox:
             "server": server,
             "tool": tool,
             "target": str(target)[:200],
+            # Why the call was refused or which route answered, when the caller said (#237).
+            "reason": str(wanted.get("reason", ""))[:400],
             "exit_code": int(result.get("exit_code", 0)),
             "duration_ms": int(float(result.get("duration_s", 0.0)) * 1000),
             "images": saved,
             # What the model was given, not what was kept: the report says which (#200).
             "vision": self._vision_on(),
+            # Which layer refused the call and what a person can do about it (#237). Empty on a
+            # call that answered.
+            "layer": layer,
+            "fix": fix,
         }
         path = f"{steps_dir}/steps.jsonl"
         try:
@@ -484,6 +521,38 @@ def _judgement_key(item: dict[str, Any]) -> tuple[str, int | None]:
 
 def _text(value: Any, default: str) -> str:
     return value.strip() if isinstance(value, str) and value.strip() else default
+
+
+def _mcp_answer(result: dict[str, Any], arguments: Any) -> dict[str, Any]:
+    """What an MCP tool's answer says about itself, in the terms the answer layer judges (#237).
+
+    A server answers a JSON-RPC call with a result holding a content list, and a browser tool
+    answers in text; the status and the URL are there when the server passes them on. Anything
+    absent is absent - this reads what is there rather than inventing a verdict.
+    """
+    payload = result.get("result")
+    text = ""
+    is_error = bool(result.get("is_error"))
+    if isinstance(payload, dict):
+        is_error = is_error or bool(payload.get("isError"))
+        content = payload.get("content")
+        if isinstance(content, list):
+            text = " ".join(
+                str(item.get("text", "")) for item in content if isinstance(item, dict)
+            )
+        elif isinstance(payload.get("text"), str):
+            text = str(payload["text"])
+    elif isinstance(payload, str):
+        text = payload
+    wanted = arguments if isinstance(arguments, dict) else {}
+    return {
+        "text": text,
+        "status": int(result.get("status", 0) or 0),
+        "url": str(result.get("url") or wanted.get("url") or ""),
+        "is_error": is_error,
+        # A browser tool answers in pages: HTML is the answer there, not a wall in front of it.
+        "expect": "text",
+    }
 
 
 def _merge(findings: list[dict[str, Any]], classified: list[dict[str, Any]]) -> list[dict[str, Any]]:

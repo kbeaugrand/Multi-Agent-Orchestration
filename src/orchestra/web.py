@@ -1672,11 +1672,15 @@ in the run. {len(requests)} request(s) waiting.</p>
             payload = json.loads(str(row["payload"]))
             allowed = bool(payload.get("allowed"))
             verdict = '<span class="ok">allowed</span>' if allowed else '<span class="bad">refused</span>'
+            layer = str(payload.get("layer", ""))
+            fix = str(payload.get("fix", ""))
+            fix_note = f'<br><span class="muted">fix: {esc(fix)}</span>' if fix else ""
             rows += (
                 f"<tr class=\"{'refused' if not allowed else ''}\"><td>{esc(str(row['ts']))}</td>"
                 f"<td>{verdict}</td><td>{esc(str(payload.get('method', '')))}</td>"
                 f"<td>{esc(str(payload.get('host', '')))}:{payload.get('port', '')}</td>"
-                f"<td>{esc(str(payload.get('reason', '')))}</td></tr>"
+                f"<td>{esc(layer or '-')}</td>"
+                f"<td>{esc(str(payload.get('reason', '')))}{fix_note}</td></tr>"
             )
         shots = self._screenshots()
         shot_rows = "".join(
@@ -1684,12 +1688,25 @@ in the run. {len(requests)} request(s) waiting.</p>
             for shot in shots
         )
         refusals = sum(1 for row in steps if not json.loads(str(row["payload"])).get("allowed"))
+        by_layer: dict[str, int] = {}
+        for row in steps:
+            layer = str(json.loads(str(row["payload"])).get("layer", ""))
+            if layer:
+                by_layer[layer] = by_layer.get(layer, 0) + 1
+        layers = ""
+        if by_layer:
+            layers = "<p>Refused by layer: " + ", ".join(
+                f"<strong>{esc(name)}</strong> {count}" for name, count in sorted(by_layer.items())
+            ) + ". The layer is the whole answer: the allowlist is a host to add, the proxy is a "
+            "service to start, the contract is a grant to widen, the tool is a grant to hand "
+            "over, and the answer is a site that did not answer.</p>"
         body = f"""<h1>Web</h1>
 <p class="muted">Every navigation, fill and refusal the allowlist proxy decided.
-{len(steps)} step(s), {refusals} refused. A refusal is recorded with its host, so
-"what did it try to reach" is answerable.</p>
-<table><thead><tr><th>when</th><th>decision</th><th>method</th><th>host</th><th>reason</th></tr></thead>
-<tbody>{rows or '<tr><td colspan="5" class="muted">no web step yet</td></tr>'}</tbody></table>
+{len(steps)} step(s), {refusals} refused. A refusal is recorded with its host and the layer
+that refused it, so "what did it try to reach, and what do I change" is answerable.</p>
+{layers}
+<table><thead><tr><th>when</th><th>decision</th><th>method</th><th>host</th><th>layer</th><th>reason</th></tr></thead>
+<tbody>{rows or '<tr><td colspan="6" class="muted">no web step yet</td></tr>'}</tbody></table>
 <h2>Screenshots</h2>
 <table><thead><tr><th>run</th><th>file</th><th>size</th></tr></thead>
 <tbody>{shot_rows or '<tr><td colspan="3" class="muted">none</td></tr>'}</tbody></table>"""
