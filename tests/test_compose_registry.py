@@ -197,3 +197,39 @@ class MailboxScaffoldingTest(unittest.TestCase):
         for name in sorted(roles.WORKSPACE_SCAFFOLDING):
             with self.subTest(directory=name):
                 self.assertIn(f"/workspace/{name}", self.init)
+
+
+class RegistryBootstrapTest(unittest.TestCase):
+    """What has to exist before the registry serves its first publish (#260).
+
+    Two things, and both fail in a way that reads like a broken deployment rather than like a
+    missing step: the bucket its storage plugin writes into, and the one account the publisher logs
+    in with. Registration stays closed, so the account is seeded from the deployment's secret
+    before the registry starts - a registry that let the first caller register would hand the
+    publish identity to whichever container reached it first, and a worker reaches it.
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
+        self.registry = block(self.text, "registry")
+
+    def test_the_registry_waits_for_its_bucket_and_its_account(self) -> None:
+        self.assertIn("registry-bucket: {condition: service_completed_successfully}", self.registry)
+        self.assertIn("registry-user: {condition: service_completed_successfully}", self.registry)
+
+    def test_the_bucket_is_created_by_the_application(self) -> None:
+        # Not by hand: the same signed request the store already accepts for pages.
+        self.assertIn("orchestra.entrypoints.bucket", self.dockerfile)
+        self.assertIn('"--bucket"', block(self.text, "registry-bucket"))
+
+    def test_the_account_is_seeded_and_registration_stays_closed(self) -> None:
+        self.assertIn("seed-user.sh", self.dockerfile)
+        self.assertIn("seed-user.sh", block(self.text, "registry-user"))
+        self.assertIn("max_users: -1", Path("docker/verdaccio/config.yaml").read_text(encoding="utf-8"))
+
+    def test_the_seed_writes_a_hash_and_not_the_secret(self) -> None:
+        script = Path("docker/verdaccio/seed-user.sh").read_text(encoding="utf-8")
+        self.assertIn("hashSync", script)
+        # The secret reaches the hash and nowhere else: no echo of it, no plain line in the file.
+        self.assertNotIn('printf \'%s:%s\\n\' "$user" "$secret"', script)

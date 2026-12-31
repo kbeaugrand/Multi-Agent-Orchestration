@@ -32,6 +32,11 @@ store:
     secretAccessKey: ORCH_REGISTRY_S3_SECRET_KEY
     dynamoTableName: none
 
+# One account, and it belongs to the publisher (#260). Nobody signs up: `max_users: -1` refuses
+# every registration, and the one entry is seeded before the registry starts, from the deployment's
+# secret (`seed-user.sh`, run by the `registry-user` init container). A registry that let the first
+# caller register would hand the publish identity to whichever container reached it first - and a
+# worker reaches it.
 auth:
   htpasswd:
     file: /verdaccio/storage/htpasswd

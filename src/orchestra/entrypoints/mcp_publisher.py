@@ -48,6 +48,25 @@ def _signing_key() -> str:
     return os.environ.get(mcpmod.SIGNING_KEY_ENV, "").strip()
 
 
+#: The token this process publishes with, kept once the registry has issued it. A token expires,
+#: so it is not persisted: the next start logs in again.
+_TOKEN = ""
+
+
+def credential() -> str:
+    """The registry token for this process, logging in the first time it is needed.
+
+    The deployment's secret is a password, not a token: the registry authenticates with htpasswd
+    and answers a bare bearer string with a 401. The first login also creates the one account the
+    registry has room for, which is this process's (#260).
+    """
+    global _TOKEN
+    if not _TOKEN:
+        secret = os.environ.get(mcpmod.TOKEN_ENV, "").strip()
+        _TOKEN = mcpmod.registry_login(mcpmod.registry_url(), secret)
+    return _TOKEN
+
+
 def _server_name(request: dict[str, Any]) -> str:
     """The server's name, from the request, or a slug of the package when it is missing."""
     named = str(request.get("server") or "").strip()
@@ -126,7 +145,7 @@ def publish_one(
     )
     try:
         published = mcpmod.publish_into_registry(
-            manifest, registry=registry, token=token, run=run, get_json=get_json,
+            manifest, registry=registry, token=token or credential(), run=run, get_json=get_json,
         )
     except mcpmod.McpError as exc:
         # A refusal is the answer: the lead reads it and carries on without the server.
@@ -176,6 +195,15 @@ def main(argv: list[str] | None = None) -> int:
         # is missing instead, once, at start.
         print(f"mcp publisher: {mcpmod.TOKEN_ENV} is not set; nothing can be published", flush=True)
         return 2
+    # Log in once, here, so a registry that refuses the deployment's credential says so at start
+    # rather than turning the first approval into a refusal nobody expected. The registry may not
+    # be up yet; in that case the login happens on the first request instead.
+    try:
+        credential()
+        print(f"mcp publisher: logged in to {mcpmod.registry_url()} as {mcpmod.REGISTRY_USER}",
+              flush=True)
+    except mcpmod.McpError as exc:
+        print(f"mcp publisher: {exc} (will retry on the first request)", flush=True)
     print(f"mcp publisher: watching {_requests()}, publishing into {mcpmod.registry_url()}",
           flush=True)
     return serve(once=args.once, poll_s=args.poll)

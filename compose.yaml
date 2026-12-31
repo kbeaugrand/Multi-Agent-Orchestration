@@ -351,6 +351,52 @@ services:
       seaweedfs: {condition: service_started}
       trigger: {condition: service_started}
 
+  # The registry's bucket, created before the registry starts (#260). S3 wants the bucket to exist
+  # before an object lands in it, and the first approval is the first object: without this the
+  # first publish fails with a store error that reads like a broken deployment.
+  registry-bucket:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: bucket
+    image: orchestra-bucket:local
+    command: ["--bucket", "${ORCH_REGISTRY_BUCKET:-mcp}"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,mode=1777
+    environment:
+      ORCH_S3_URL: "http://seaweedfs:8333"
+      ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
+      ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+    # The store, and nothing else: creating one bucket needs no other reach.
+    networks: [storage]
+    depends_on:
+      seaweedfs: {condition: service_started}
+
+  # The registry's one account, seeded before it starts (#260). Registration is closed on the
+  # registry, so the publisher's identity has to exist first: this writes it from the deployment's
+  # secret, as a bcrypt hash, into the registry's own state. Idempotent, so a restart is a no-op.
+  registry-user:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: registry
+    image: orchestra-registry:local
+    entrypoint: ["/usr/local/bin/seed-user.sh"]
+    restart: "no"
+    # Root for the volume, which compose creates root-owned; the file is handed to the registry's
+    # own uid afterwards.
+    user: "0:0"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,mode=1777
+    volumes:
+      - registrydata:/verdaccio/storage
+    environment:
+      VERDACCIO_PUBLISH_TOKEN: "${ORCH_REGISTRY_TOKEN:?set ORCH_REGISTRY_TOKEN in .env}"
+    network_mode: none
+
   # The internal registry for MCP server packages (#260). An approval fetches a package once and
   # publishes it here; workers install from here and reach nothing else.
   #
@@ -401,6 +447,10 @@ services:
     restart: "no"
     depends_on:
       seaweedfs: {condition: service_started}
+      # The bucket its storage plugin writes into has to be there before it serves a publish, and
+      # so does the account the publisher logs in with.
+      registry-bucket: {condition: service_completed_successfully}
+      registry-user: {condition: service_completed_successfully}
 
   # The one process allowed to put an MCP package in the internal registry (#260). The lead asks
   # it with a file; it fetches that exact version, checks the bytes against the integrity in the
