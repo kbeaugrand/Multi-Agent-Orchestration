@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .. import failures
+from .. import answer, failures
 from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
@@ -2740,11 +2740,17 @@ class Lead:
                 self.registry.finish(task.id, FAILED, error=reason)
 
     def _answer(self, status: str, plan: list[TaskContract], limit: int = 6_000) -> str:
-        """What the person reads at the end: the accepted result, then what is missing."""
+        """What the person reads at the end: the lead's reply, judged before it is shown (#238).
+
+        The material is the accepted results and what is missing; the reply is the lead's, in the
+        person's language. If the model cannot write it, the material is the answer, because a run
+        that ends with nothing is worse than one that ends with the units' own words.
+        """
         tasks = {task.id: task for task in self.registry.all_tasks()}
         needed = {dep for contract in plan for dep in contract.depends_on}
         finals = [contract for contract in plan if contract.id not in needed]
         parts: list[str] = []
+        deliverables: dict[str, str] = {}
         for contract in finals:
             task = tasks.get(contract.id)
             if task is None or task.status != ACCEPTED:
@@ -2758,16 +2764,100 @@ class Lead:
             if len(text) > share:
                 text = text[:share] + f"\n\n[... truncated, full text in {contract.deliverable}]"
             parts.append(f"## {contract.id}\n\n{text}" if len(finals) > 1 else text)
+            deliverables[contract.id] = text
         if getattr(self, "failure", None) is None:
             self.failure = self._failure_summary(status, tasks.values())
+        limits = ""
         if self.failure is not None:
-            parts.append(self.failure.render())
+            limits = self.failure.render()
+            parts.append(limits)
         else:
             parts.append(f"Report: {self.run_dir}/report.md")
         web = self._web_refusal_note()
         if web:
+            limits = f"{limits}\n\n{web}" if limits else web
             parts.append(web)
-        return "\n\n".join(parts)
+        known = {str(contract.deliverable) for contract in plan} | {
+            f"{self.run_dir}/report.md",
+            *[str(path) for path in getattr(self, "web", {}).get("images", [])],
+        }
+        return self._for_the_person(
+            "\n\n".join(parts),
+            question=getattr(self, "task", ""),
+            limits=limits,
+            deliverables=deliverables,
+            known_paths=known,
+        )
+
+    def _for_the_person(
+        self,
+        composed: str,
+        *,
+        question: str,
+        limits: str,
+        deliverables: dict[str, str],
+        known_paths: set[str],
+    ) -> str:
+        """The lead writes the reply, and it is judged before anyone sees it (#238).
+
+        One retry, with the reason, and no second model to grade the first: the check is a
+        function over the text. A refused answer is recorded with its reason, so the console can
+        show how often it happens, and the person is never handed a status line as an answer.
+        """
+        provider = getattr(self, "provider", None)
+        if provider is None:
+            return composed
+        language_code = answer.language(question)
+        system = answer.system_prompt(language_code)
+        sources = answer.sources_for(deliverables)
+        refusal = ""
+        written = ""
+        for attempt in range(2):
+            tag = "answer" if attempt == 0 else "answer_after_refusal"
+            user = answer.user_prompt(
+                question, material=composed, limits=limits,
+                language_code=language_code, refusal=refusal,
+            )
+            try:
+                with self.catalog.call(
+                    session_id=self.config.run_id,
+                    actor="lead",
+                    kind=tag,
+                    model=self.config.model_lead,
+                    prompt=system + "\n\n---\n\n" + user,
+                ):
+                    completion = provider.complete(
+                        tag=tag, system=system, user=user, model=self.config.model_lead
+                    )
+            except (ProviderError, BudgetExceeded) as exc:
+                # A model that cannot answer leaves the material as the answer, and the run says
+                # so: the person gets the units' work rather than an empty screen.
+                self.log.emit("warn", f"the answer was not written for the person: {exc}")
+                self.registry.log("answer_written", None, {"attempt": attempt, "fallback": str(exc)})
+                return written or composed
+            self._note_truncation(completion, tag)
+            self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+            self.catalog.append(
+                session_id=self.config.run_id, actor="lead", kind=tag, model=completion.model,
+                prompt=system + "\n\n---\n\n" + user, response=completion.text,
+                tokens_in=completion.tokens_in, tokens_out=completion.tokens_out,
+            )
+            written = completion.text.strip()
+            verdict = answer.judge(
+                written, question=question, sources=sources, known_paths=known_paths
+            )
+            self.registry.log(
+                "answer_judged", None,
+                {"attempt": attempt, "model": completion.model, **verdict.as_dict()},
+            )
+            if verdict.ok:
+                return written
+            refusal = verdict.line()
+            self.log.emit("warn", refusal)
+            self._progress("lead", "answer_refused", reason=refusal, attempt=attempt)
+        # Two answers, both refused: the second was written with the reason in hand, so it is the
+        # better of the two, and the run's record says the answer did not pass.
+        return written or composed
 
     def _web_refusal_note(self) -> str:
         """The layers that refused a web call, and the fix, for the person's answer (#237).

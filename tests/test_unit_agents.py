@@ -406,7 +406,14 @@ class RunAsAnAgentTest(unittest.TestCase):
             "kind": "generic",
             "agent": {"name": "epidemiologist"},
         }
-        result, run_dir = self._run("run-agent-0002", json.dumps({"units": [unit]}))
+        result, run_dir = self._run(
+            "run-agent-0002",
+            json.dumps({"units": [unit]}),
+            # The lead writes the reply to the person after the units are done (#238), so a
+            # provider that answers the plan also has to answer that call.
+            "The comparison is in the deliverable, with the denominator stated for each "
+            "population and the source of each count named beside it.",
+        )
         self.assertEqual(result["status"], "accepted")
 
         plan = (run_dir / "plan.md").read_text(encoding="utf-8")
