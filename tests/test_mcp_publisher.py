@@ -57,6 +57,12 @@ class PublisherTest(unittest.TestCase):
                     where = Path(argv[argv.index("--pack-destination") + 1])
                     (where / "pkg.tgz").write_bytes(tarball)
                 return type("Done", (), {"returncode": pack_rc, "stdout": "", "stderr": "pack failed"})()
+            if argv[1] == "install":
+                (Path(kwargs["cwd"]) / "package-lock.json").write_text(
+                    json.dumps({"packages": {"": {"name": "closure", "version": "0.0.0"}}}),
+                    encoding="utf-8",
+                )
+                return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
             return type("Done", (), {"returncode": publish_rc, "stdout": "", "stderr": "publish failed"})()
 
         return execute
@@ -217,6 +223,11 @@ def _npm(tarball: bytes = b"a tarball"):
         if argv[1] == "pack":
             where = Path(argv[argv.index("--pack-destination") + 1])
             (where / "pkg.tgz").write_bytes(tarball)
+        if argv[1] == "install":
+            (Path(kwargs["cwd"]) / "package-lock.json").write_text(
+                json.dumps({"packages": {"": {"name": "closure", "version": "0.0.0"}}}),
+                encoding="utf-8",
+            )
         return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     return execute
