@@ -145,8 +145,9 @@ def browser_callable(browser: Any, env: dict[str, str] | None = None) -> Callabl
 
     def act(action: Action) -> dict[str, Any]:
         if not action.selectors:
-            # Nothing to fill: a plain visit is what the browser route can do, and it is
-            # still worth doing - a page that refuses an API call often renders fine.
+            # Nothing to fill: a plain visit is what the browser route can do for a read, and
+            # it is worth doing - a page that refuses an API call often renders fine. For a
+            # write, webactions refuses before it gets here, because a visit is not the action.
             page = browser.navigate(action.url)
             return {
                 "url": page.get("url", action.url),
