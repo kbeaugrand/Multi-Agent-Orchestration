@@ -54,9 +54,20 @@ jobs:
           if [ "$status" -ne 0 ]; then
             # The name, then the few lines that say why: a name alone still leaves the cause
             # in a log nobody can read back.
-            grep -A6 -E '^(FAIL|ERROR): ' /tmp/tests.log | head -80 | while IFS= read -r line; do
-              echo "::error::${line//\%/%25}"
-            done
+            found=$(grep -A6 -E '^(FAIL|ERROR): ' /tmp/tests.log | head -80)
+            if [ -n "$found" ]; then
+              printf '%s\n' "$found" | while IFS= read -r line; do
+                echo "::error::${line//\%/%25}"
+              done
+            else
+              # No failing test named: the process died instead (a signal, an abort). The tail
+              # is then the only thing that says where, and it has to reach the annotations
+              # too - this job's log is unreadable without admin rights.
+              echo "::error::the test process exited $status without naming a failure"
+              tail -30 /tmp/tests.log | while IFS= read -r line; do
+                echo "::error::${line//\%/%25}"
+              done
+            fi
           fi
           exit $status
       - name: coverage
@@ -985,7 +996,13 @@ jobs:
             --wait 120 > /tmp/session.log 2>&1
           status=$?
           cat /tmp/session.log
-          test $status -eq 0 || { echo "session exited $status"; exit 1; }
+          if [ "$status" -ne 0 ]; then
+            echo "::error::session exited $status"
+            tail -25 /tmp/session.log | while IFS= read -r line; do
+              echo "::error::${line//\%/%25}"
+            done
+            exit 1
+          fi
           grep -q "attached to chat-" /tmp/session.log || { echo "the console never appeared"; exit 1; }
           # At least one line from the orchestrator, not just the attach banner.
           test "$(grep -cv 'attached to chat-' /tmp/session.log)" -ge 1 || { echo "no orchestrator line"; exit 1; }
