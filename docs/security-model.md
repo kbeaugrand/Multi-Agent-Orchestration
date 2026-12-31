@@ -212,6 +212,13 @@ can only perform the operations their declaration lists. No unit can call them y
 decision from the same function and the same allowlist: an entry written for a mailbox does not
 open the web, and an entry written for the web does not open a mailbox.
 
+A client's login comes from the vault, by the credential request id the person answered on the
+page that writes it (#229). The declaration says which fields a protocol needs, the client reads
+them at the moment of the login and keeps them for that login only: never on the object, never in
+a record, a reason, a log or a prompt. A missing field is a refusal that names it and costs no
+connection, because the credential is read before anything is dialled. A vault that cannot be read
+gives the error's type, not its text - the text is the vault's, and it may quote what it holds.
+
 The proxy sees a host and a port, not the bytes: once a tunnel is open it does not know which
 protocol runs inside it. The closed list of operations is enforced by the client. Note also that
 a bare `host` entry with no port has always let the proxy tunnel to any port of that host; write
