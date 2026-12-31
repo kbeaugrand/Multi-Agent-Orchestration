@@ -162,6 +162,9 @@ class Config:
     model_status: str
     #: Seconds between two statuses when nothing critical happens. 0 turns them off.
     status_every_s: float
+    #: How long a plan may wait for a person to fill a credential page (#312). 0 means the
+    #: link is the answer, which is what a run with no page does.
+    credential_wait_s: float
     reasoning_verifier: str
     reasoning_skill: str
     #: Below this cosine score a skill is not offered to the plan (#194).
@@ -285,6 +288,7 @@ class Config:
             http_timeout_s=_float("ORCH_HTTP_TIMEOUT_S", 600.0, minimum=1.0),
             model_status=model_status,
             status_every_s=_float("ORCH_STATUS_EVERY_S", 60.0, minimum=0.0),
+            credential_wait_s=_float("ORCH_CREDENTIAL_WAIT_S", 300.0, minimum=0.0),
             reasoning_lead=_effort("ORCH_REASONING_LEAD", "high"),
             reasoning_worker=_effort("ORCH_REASONING_WORKER", "medium"),
             reasoning_verifier=_effort("ORCH_REASONING_VERIFIER", "high"),

@@ -121,6 +121,17 @@ def plan_system_prompt(installed_mcp: list[str]) -> str:
         + "\n\n`allowed_tools` may only contain these names, exactly: "
         + tool_catalogue(installed_mcp)
         + ". Any other name rejects the whole plan.\n"
+        + "A unit may reach a service on its own protocol, but only when its contract says so. "
+        "`protocols` is a list of grants and is absent from almost every plan: "
+        '`{"protocol":"imap","host":"imap.example.com","port":993,'
+        '"operations":["list","search","fetch"],"credential":"<request id>"}`. The protocol must be '
+        "one this deployment declares (imap, smtp), the port one that protocol uses, and a grant "
+        "that sends must name its recipients. The web is not a grant: use `web.fetch` and "
+        "`web_hosts`. A mailbox needs a credential and you cannot invent one: when the request "
+        "needs it, answer `{\"credential\":{\"site\":\"gmail.com\","
+        "\"fields\":[\"username\",\"password\"],\"reason\":\"...\"}}` instead of a plan. "
+        "The person gets a link, the run asks you again with the request id, and you put that id "
+        "in the grant's `credential`.\n"
         + "In `remember`, an `about` entity's `kind` is one of: "
         + ", ".join(sorted(KINDS))
         + "; a relation's `predicate` is one of: "
@@ -498,6 +509,27 @@ class Lead:
                 tokens_out=completion.tokens_out,
             )
             raw = completion.text
+            # A plan that needs a mailbox asks for the credential first (#312, option B): the
+            # link goes to the person, the run waits for them to fill it, and the second pass
+            # of this loop re-plans with the request id in hand. The model never names a host
+            # for that credential - the grant it writes must carry the id it was given.
+            try:
+                asked_credential = credential_flow.parse_ask(raw)
+            except credential_flow.FlowError:
+                # A malformed ask is a malformed plan: it goes through the same repair round,
+                # which is where a person's answer to it belongs (#234).
+                asked_credential = None
+            if asked_credential is not None:
+                if attempt == 1:
+                    # A second ask is not made: the link is the answer, as it was before #312.
+                    break
+                request = self._ask_for_a_credential_request(*asked_credential)
+                if request is None or not self._wait_for_credential(request):
+                    break
+                prompt = prompt + "\n\n" + json.dumps(
+                    credential_flow.note_for_the_model(request), sort_keys=True
+                )
+                continue
             question = extract_question(raw)
             if question is None:
                 break
@@ -2966,6 +2998,67 @@ class Lead:
         # Two answers, both refused: the second was written with the reason in hand, so it is the
         # better of the two, and the run's record says the answer did not pass.
         return written or composed
+
+    def _ask_for_a_credential_request(
+        self, site: str, fields: tuple[str, ...], reason: str
+    ) -> Any:
+        """Create the credential request a plan needs, and show the person the link (#312).
+
+        Nothing is waited for here: the caller decides whether this run can wait. A deployment
+        with no page returns None, and the run answers with what it cannot do rather than
+        planning a mailbox it could never reach.
+        """
+        try:
+            request = credential_flow.ask(
+                queue_dir=getattr(self.config, "queue_dir", ""),
+                site=site,
+                fields=fields,
+                run_id=self.config.run_id,
+                unit="lead",
+                reason=reason,
+            )
+        except credential_flow.FlowError as exc:
+            self.registry.log("credential_asked", None, {"site": site, "refused": str(exc)})
+            self.log.emit("warn", f"no credential link: {exc}")
+            return None
+        note = credential_flow.note_for_the_model(request)
+        self.registry.log(
+            "credential_asked",
+            None,
+            {"site": site, "fields": list(fields), "request": request.id, "phase": "plan"},
+        )
+        console = getattr(self, "console", None)
+        if console is not None:
+            console.notify(
+                {
+                    "type": "say",
+                    "text": (
+                        f"To reach {site} I need a credential. Open this link and fill it: "
+                        f"{note['link']} - then I carry on."
+                    ),
+                }
+            )
+        self.log.emit("session", f"asked the person for a credential for {site}")
+        return request
+
+    def _wait_for_credential(self, request: Any) -> bool:
+        """Whether the person filled it, within the time this deployment allows.
+
+        ``ORCH_CREDENTIAL_WAIT_S`` is how long a plan may wait: 0 means do not wait at all, and
+        the link becomes the answer. A wait that runs out is not an error - the run answers with
+        the link and the person can start again.
+        """
+        wait_s = float(getattr(self.config, "credential_wait_s", 0.0) or 0.0)
+        deadline = time.monotonic() + max(0.0, wait_s)
+        while True:
+            if credential_flow.answered(getattr(self.config, "queue_dir", ""), request.id):
+                self.registry.log("credential_answered", None, {"request": request.id})
+                self.log.emit("session", "the person saved the credential")
+                return True
+            if time.monotonic() >= deadline:
+                self.registry.log("credential_unanswered", None, {"request": request.id})
+                return False
+            time.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
 
     def _ask_for_a_credential(self, site: str, fields: tuple[str, ...], reason: str) -> str:
         """Hand the person a link to store a credential, and never ask for the value (#234).
