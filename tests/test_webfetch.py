@@ -8,7 +8,9 @@ step that runs a unit in a container; here the refusals and the wiring are the s
 
 from __future__ import annotations
 
+import io
 import unittest
+import urllib.error
 from unittest import mock
 
 from orchestra import webfetch
@@ -203,6 +205,35 @@ class FetchTest(unittest.TestCase):
             page = fetch("http://pages:8080/", allowlist="pages:8080", proxy="proxy:3128")
         self.assertEqual(page["status"], 200)
         self.assertIn("matches pages:8080", page["rule"])
+
+    def test_a_refusal_with_no_body_is_the_proxy_and_says_so(self) -> None:
+        """Nine "refusals" that read as pages are how a run reports "nothing was found" (#237)."""
+        for code in (403, 407):
+            with self.subTest(code=code):
+                error = urllib.error.HTTPError(
+                    "http://example.com/", code, "refused", {}, io.BytesIO(b"")
+                )
+                opener = mock.Mock()
+                opener.open.side_effect = error
+                with (
+                    mock.patch.object(webfetch.urllib.request, "build_opener", return_value=opener),
+                    self.assertRaises(FetchRefused) as caught,
+                ):
+                    fetch("http://example.com/", allowlist="example.com", proxy="proxy:3128")
+                self.assertEqual(caught.exception.layer, "proxy")
+                self.assertIn(str(code), str(caught.exception))
+                self.assertIn("proxy", caught.exception.fix)
+
+    def test_a_server_that_answers_403_with_a_body_is_still_an_answer(self) -> None:
+        error = urllib.error.HTTPError(
+            "http://example.com/", 403, "forbidden", {}, io.BytesIO(b"<html>no</html>")
+        )
+        opener = mock.Mock()
+        opener.open.side_effect = error
+        with mock.patch.object(webfetch.urllib.request, "build_opener", return_value=opener):
+            page = fetch("http://example.com/", allowlist="example.com", proxy="proxy:3128")
+        self.assertEqual(page["status"], 403)
+        self.assertIn("no", page["text"])
 
     def test_a_mailbox_entry_does_not_open_the_web(self) -> None:
         """One allowlist, one meaning: an entry for a protocol is not an entry for the web (#236)."""

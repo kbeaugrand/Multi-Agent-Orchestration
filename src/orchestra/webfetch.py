@@ -41,6 +41,9 @@ SCHEMES = ("http", "https")
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 #: A body is bounded, and so is what it may claim to be: a fetch is not a file upload.
 MAX_BODY_BYTES = 64_000
+#: The two statuses a proxy uses to refuse a request it will not forward.
+PROXY_REFUSAL_CODES = frozenset({403, 407})
+
 CONTENT_TYPES = ("application/json", "text/plain", "application/x-www-form-urlencoded")
 
 
@@ -189,8 +192,19 @@ def fetch(
             status = int(getattr(answer, "status", 0) or 0)
             final = answer.geturl()
     except urllib.error.HTTPError as exc:
-        # A 404 is an answer, not a failure of the fetch: the unit should see it.
+        # A 404 is an answer, not a failure of the fetch: the unit should see it. A refusal with
+        # no body at all is not - through a proxy, that is the proxy saying no (#237), and
+        # calling it "a page with status 403" is how a run reported "nothing was found" after
+        # nine refusals it never described.
         raw = exc.read(max_bytes + 1) if hasattr(exc, "read") else b""
+        if exc.code in PROXY_REFUSAL_CODES and not raw.strip():
+            raise FetchRefused(
+                f"{host}:{port}: refused with {exc.code} and no body - through a proxy that is "
+                "the proxy refusing the request",
+                layer="proxy", target=f"{host}:{port}",
+                fix="check that the proxy may reach this host: a host it refuses answers this "
+                    "way, and the proxy's own log says why",
+            ) from exc
         status = int(exc.code)
         final = url
     except (urllib.error.URLError, OSError, ValueError) as exc:
