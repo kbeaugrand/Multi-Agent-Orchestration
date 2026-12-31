@@ -19,11 +19,12 @@ a new installation, never a silent upgrade of the old one.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,11 @@ class Manifest:
     #: `none` (v1's only answer) or `web`, which means the proxy's network: the server can
     #: reach the proxy and nothing else, and the proxy decides per host (#200).
     network: str = "none"
+    #: The npm package this server comes from, when it comes from one. Empty means the server
+    #: ships in the image (`echo-local` does) and there is nothing to fetch. When it is set, the
+    #: package is pulled into the internal registry **at approval time** - not at image build,
+    #: not at run start - and the workers install from that registry (#260).
+    package: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +73,7 @@ class Manifest:
             "secrets": list(self.secrets),
             "image": self.image,
             "network": self.network,
+            "package": self.package,
         }
 
     def digest(self) -> str:
@@ -87,6 +94,8 @@ class Manifest:
         for name in self.secrets:
             if not name.isupper():
                 raise McpError(f"a secret reference is a NAME, not a value: {name!r}")
+        if self.package and not re.match(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$", self.package):
+            raise McpError(f"package is not an npm package name: {self.package!r}")
         if self.network not in NETWORKS:
             raise McpError(
                 f"network {self.network!r} is not one a server may ask for: "
@@ -135,6 +144,7 @@ def _from_entry(entry: Mapping[str, Any]) -> Manifest:
         secrets=[str(s) for s in entry.get("secrets", [])],
         image=str(entry.get("image", "")),
         network=str(entry.get("network", "none")),
+        package=str(entry.get("package", "")),
     )
 
 
@@ -192,6 +202,160 @@ def approval_required() -> bool:
     return os.environ.get("ORCH_MCP_REQUIRE_APPROVAL", "1").strip() not in {"0", "false", "no"}
 
 
+REGISTRY_ENV = "ORCH_MCP_REGISTRY"
+#: The internal registry's name inside the stack. A deployment can point `ORCH_MCP_REGISTRY`
+#: somewhere else; the default is the service this repository ships.
+DEFAULT_REGISTRY = "http://registry:4873"
+#: Where a package is fetched from, and only at approval time. The internal registry has no
+#: uplink of its own, so this is the one address anything goes out to (#260).
+UPSTREAM_ENV = "ORCH_MCP_UPSTREAM"
+DEFAULT_UPSTREAM = "https://registry.npmjs.org"
+#: The token that may publish into the internal registry. Nobody signs up there, so publishing
+#: is the deployment's act, not a worker's.
+TOKEN_ENV = "ORCH_REGISTRY_TOKEN"  # noqa: S105 - the name of the variable, not a token
+
+
+def registry_url(environment: Mapping[str, str] | None = None) -> str:
+    env = os.environ if environment is None else environment
+    return (str(env.get(REGISTRY_ENV, "")).strip() or DEFAULT_REGISTRY).rstrip("/")
+
+
+def upstream_url(environment: Mapping[str, str] | None = None) -> str:
+    env = os.environ if environment is None else environment
+    return (str(env.get(UPSTREAM_ENV, "")).strip() or DEFAULT_UPSTREAM).rstrip("/")
+
+
+def _escaped(package: str) -> str:
+    """A package name the way a registry addresses it."""
+    return package.replace("/", "%2f") if package.startswith("@") else package
+
+
+def _http_get_json(url: str, timeout_s: int) -> Any:
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(  # noqa: S310 - the address comes from the deployment
+        url, headers={"Accept": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as answer:  # noqa: S310
+            return json.loads(answer.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise McpError(f"the registry answered {exc.code} for {url}") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise McpError(f"the registry could not be reached at {url}: {exc}") from exc
+
+
+def _digest_of(path: Path) -> str:
+    digest = hashlib.sha512()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return "sha512-" + base64.b64encode(digest.digest()).decode("ascii")
+
+
+def publish_into_registry(
+    manifest: Manifest,
+    *,
+    registry: str | None = None,
+    upstream: str | None = None,
+    token: str | None = None,
+    timeout_s: int = 120,
+    get_json: Callable[[str, int], Any] | None = None,
+    run: Callable[..., Any] | None = None,
+    workdir: Path | None = None,
+) -> dict[str, Any]:
+    """Fetch the approved version from outside and publish it into the internal registry.
+
+    This is the one moment anything leaves the system (#260). The internal registry has no
+    uplink, so it only ever holds what was published here - which is what makes "a server nobody
+    approved cannot be installed" a fact rather than a policy.
+
+    The bytes are checked against the integrity the upstream registry reports before they are
+    published: a tarball that is not what the registry described never reaches a worker. `npm` is
+    used for both steps - it is the tool that knows the pack and publish formats - but it is told
+    exactly which registry to talk to, and the token goes through a temporary npmrc rather than a
+    command line.
+    """
+    import subprocess
+    import tempfile
+
+    manifest.validate()
+    if not manifest.package:
+        return {}
+    internal = (registry or registry_url()).rstrip("/")
+    outside = (upstream or upstream_url()).rstrip("/")
+    key = str(token if token is not None else os.environ.get(TOKEN_ENV, "")).strip()
+    if not key:
+        # Publishing needs the deployment's token. Refusing here is the difference between an
+        # approval that did nothing and an approval that looks done and leaves nothing behind.
+        raise McpError(
+            f"{TOKEN_ENV} is not set: the internal registry accepts no publish, so "
+            f"{manifest.package}@{manifest.version} cannot be put there"
+        )
+    payload = (get_json or _http_get_json)(f"{outside}/{_escaped(manifest.package)}/{manifest.version}", timeout_s)
+    if not isinstance(payload, dict):
+        raise McpError(f"{outside} answered something other than a package for {manifest.package}")
+    version = str(payload.get("version") or "")
+    if version != manifest.version:
+        raise McpError(
+            f"{outside} answered version {version or '(none)'} for "
+            f"{manifest.package}@{manifest.version}"
+        )
+    raw_dist = payload.get("dist")
+    dist: dict[str, Any] = raw_dist if isinstance(raw_dist, dict) else {}
+    integrity = str(dist.get("integrity") or "")
+    if not integrity.startswith("sha512-"):
+        raise McpError(f"{manifest.package}@{manifest.version} came without a sha512 integrity")
+    execute = run or subprocess.run
+    with tempfile.TemporaryDirectory(prefix="mcp-publish-") as tmp:
+        where = Path(workdir) if workdir is not None else Path(tmp)
+        where.mkdir(parents=True, exist_ok=True)
+        npmrc = where / ".npmrc"
+        host = internal.split("://", 1)[-1].split("/", 1)[0]
+        npmrc.write_text(f"//{host}/:_authToken={key}\nregistry={internal}\n", encoding="utf-8")
+        try:
+            packed = execute(
+                ["npm", "pack", f"{manifest.package}@{manifest.version}", "--pack-destination", str(where),
+                 "--registry", outside],
+                capture_output=True, text=True, timeout=timeout_s, check=False,
+            )
+            if getattr(packed, "returncode", 1) != 0:
+                raise McpError(
+                    f"fetching {manifest.package}@{manifest.version} failed: "
+                    f"{(getattr(packed, 'stderr', '') or '').strip()[:400]}"
+                )
+            tarballs = sorted(where.glob("*.tgz"))
+            if not tarballs:
+                raise McpError(f"npm pack left no tarball for {manifest.package}@{manifest.version}")
+            tarball = tarballs[-1]
+            actual = _digest_of(tarball)
+            if actual != integrity:
+                raise McpError(
+                    f"{manifest.package}@{manifest.version} does not match its integrity: "
+                    f"expected {integrity}, got {actual}"
+                )
+            published = execute(
+                ["npm", "publish", str(tarball), "--registry", internal, "--userconfig", str(npmrc),
+                 "--ignore-scripts"],
+                capture_output=True, text=True, timeout=timeout_s, check=False,
+            )
+            if getattr(published, "returncode", 1) != 0:
+                raise McpError(
+                    f"publishing {manifest.package}@{manifest.version} into {internal} failed: "
+                    f"{(getattr(published, 'stderr', '') or '').strip()[:400]}"
+                )
+        finally:
+            npmrc.unlink(missing_ok=True)
+    return {
+        "package": manifest.package,
+        "version": version,
+        "integrity": integrity,
+        "registry": internal,
+        "upstream": outside,
+    }
+
+
 def install(
     manifest: Manifest,
     *,
@@ -200,8 +364,16 @@ def install(
     approver: str,
     require_approval: bool | None = None,
     agent: str = "user",
+    registry: str | None = None,
+    get_json: Callable[[str, int], Any] | None = None,
+    run: Callable[..., Any] | None = None,
 ) -> Path:
-    """Record an installation. Refuses without approval unless that was turned off."""
+    """Record an installation. Refuses without approval unless that was turned off.
+
+    When the manifest names a package, the approval is also the moment it is pulled into the
+    internal registry (#260). A fetch that fails refuses the install with its reason: an
+    approved server that cannot start is worse than an install that did not happen.
+    """
     manifest.validate()
     required = approval_required() if require_approval is None else require_approval
     if required and not approved:
@@ -209,6 +381,9 @@ def install(
             f"{manifest.name} was not approved: installs ask by default "
             "(ORCH_MCP_REQUIRE_APPROVAL=0 disables the question and is recorded)"
         )
+    fetched: dict[str, Any] = {}
+    if manifest.package:
+        fetched = publish_into_registry(manifest, registry=registry, get_json=get_json, run=run)
     install_dir.mkdir(parents=True, exist_ok=True)
     record = {
         **manifest.as_dict(),
@@ -216,6 +391,7 @@ def install(
         "approved_by": approver if approved else "none (approval disabled)",
         "approval_required": required,
         "installed_by": agent,
+        **({"registry": fetched} if fetched else {}),
     }
     target = install_dir / f"{manifest.name}.json"
     tmp = target.with_suffix(".json.tmp")
@@ -344,6 +520,7 @@ def session(
         secrets=[str(a) for a in record.get("secrets", [])],
         image=str(record.get("image", "")),
         network=str(record.get("network", "none")),
+        package=str(record.get("package", "")),
     )
     manifest.validate()
     if manifest.secrets:
@@ -491,6 +668,7 @@ def spawn(
         secrets=[str(a) for a in record.get("secrets", [])],
         image=str(record.get("image", "")),
         network=str(record.get("network", "none")),
+        package=str(record.get("package", "")),
     )
     manifest.validate()
     if manifest.secrets:

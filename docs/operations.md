@@ -244,6 +244,28 @@ packages live in the stack's own object store (SeaweedFS), not on a disk:
 An MCP server still runs with `network: none`: the package is installed before its container
 starts, into the unit's own directory, so the server needs no network to be there.
 
+### Where a server's package comes from
+
+A server that ships in the image (`echo-local`) is nothing to fetch. A server that comes from npm
+names its package in the manifest (`package`), and the package is **fetched from outside and
+published into the internal registry at the moment a person approves the install** - not at image
+build, and not when a run starts:
+
+- `ORCH_MCP_UPSTREAM` (default `https://registry.npmjs.org`) is where the tarball comes from, and
+  `ORCH_MCP_REGISTRY` (default `http://registry:4873`) is the internal registry it is published
+  into. The internal registry has no uplink of its own, so this publish is the only way a package
+  gets there - which is what makes "a server nobody approved cannot be installed" a fact.
+- The approval asks for the **exact version** the manifest names. A registry that answers another
+  version refuses the install: a server that is not the one the person chose is not installed
+  quietly in its place.
+- The tarball is checked against the **sha512 integrity** the upstream reported before it is
+  published. Bytes that are not what the registry described never reach a worker.
+- Publishing needs `ORCH_REGISTRY_TOKEN`. Without it the approval refuses, because an approval
+  that leaves nothing behind is worse than one that says why.
+- What was published (package, version, integrity, registry) is recorded in the manifest record,
+  so an installed server traces back to what was approved.
+- A fetch or publish that fails refuses the install with its reason, and writes no record.
+
 Installing stays a decision: it runs code this repository did not write. `orchestra mcp install
 --name NAME` asks first, and a run asks a person through the console before it uses a server.
 
