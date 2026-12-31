@@ -414,6 +414,10 @@ def _dependency_closure(
         name = str(data.get("name") or path.rsplit("node_modules/", 1)[-1])
         resolved_version = str(data.get("version") or "")
         integrity = str(data.get("integrity") or "")
+        if name == package and resolved_version == version:
+            # The lockfile lists the package itself at its own path; it was published above, and
+            # publishing it twice would make the count read as one dependency more than there is.
+            continue
         if not name or not resolved_version or not integrity.startswith("sha512-"):
             continue
         if f"{name}@{resolved_version}" in seen:

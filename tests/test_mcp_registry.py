@@ -235,6 +235,9 @@ class DependencyClosureTest(unittest.TestCase):
         root = digest(b"a tarball")
         lock = {
             "": {"name": "closure", "version": "0.0.0"},
+            # The lockfile names the package itself: it is published once, as the approval, and
+            # is not a dependency of itself.
+            f"node_modules/{PACKAGE}": {"version": VERSION, "integrity": root},
             "node_modules/zod": {"version": "4.2.0", "integrity": root},
             # A second copy of the same version further down: published once, not twice.
             "node_modules/mcp/node_modules/zod": {"version": "4.2.0", "integrity": root},
