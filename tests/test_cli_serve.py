@@ -31,7 +31,10 @@ class ServeTest(unittest.TestCase):
         self.addCleanup(self.serve.stop)
 
     def _run(self, **kwargs: object) -> str:
-        args = argparse.Namespace(host="127.0.0.1", port=8080, open=False, workspace="")
+        args = argparse.Namespace(
+            host="127.0.0.1", port=8080, open=False, workspace="", local=True,
+            no_build=False,
+        )
         for key, value in kwargs.items():
             setattr(args, key, value)
         out = io.StringIO()
@@ -91,7 +94,10 @@ class ServeShowsWhatTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def _run(self, **kwargs: object) -> str:
-        args = argparse.Namespace(host="127.0.0.1", port=8080, open=False, workspace="")
+        args = argparse.Namespace(
+            host="127.0.0.1", port=8080, open=False, workspace="", local=True,
+            no_build=False,
+        )
         for key, value in kwargs.items():
             setattr(args, key, value)
         out = io.StringIO()
@@ -152,7 +158,9 @@ class PortNotAvailableTest(unittest.TestCase):
         self.server.serve_forever.side_effect = KeyboardInterrupt
 
     def _run(self, attempts: list[object], port: int = 8080) -> tuple[int, str, str]:
-        args = argparse.Namespace(host="127.0.0.1", port=port, open=False)
+        args = argparse.Namespace(
+            host="127.0.0.1", port=port, open=False, workspace="", local=True, no_build=False
+        )
         out, err = io.StringIO(), io.StringIO()
         with mock.patch("orchestra.web.serve", side_effect=attempts), \
                 redirect_stdout(out), redirect_stderr(err):

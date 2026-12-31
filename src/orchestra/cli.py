@@ -784,43 +784,24 @@ def _cmd_assistant(args: argparse.Namespace) -> int:
 
 def _dotenv_value(name: str) -> str:
     """The value `.env` gives a variable, or "" - the file compose reads for interpolation."""
-    try:
-        lines = Path(".env").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return ""
-    found = ""
-    for line in lines:
-        key, _, value = line.partition("=")
-        if key.strip() == name:
-            found = value.strip().strip("'\"")
-    return found
+    from . import stack
+
+    return stack.dotenv_value(name)
 
 
 def _compose_env() -> dict[str, str]:
-    """The environment every `docker compose` call of `chat --start` runs with.
+    """The environment every `docker compose` call runs with. One definition, in `stack`."""
+    from . import stack
 
-    The workspace is a named volume, so only the inputs are a host path: the daemon resolves
-    that bind source on the host, and without it the lead reads an empty /data. A value the
-    shell or `.env` already gives wins.
-    """
-    env = dict(os.environ)
-    for name, folder in (("ORCH_HOST_INPUTS", "data"),):
-        if env.get(name, "").strip():
-            continue
-        # Compose prefers the shell to `.env` even when the shell's value is empty.
-        env.pop(name, None)
-        if not _dotenv_value(name):
-            env[name] = (Path.cwd() / folder).resolve().as_posix()
-    return env
+    return stack.compose_env()
 
 
 def _compose(arguments: list[str]) -> int:
     """Run one `docker compose` command, with the environment the stack expects."""
-    import subprocess
+    from . import stack
 
-    command = ["docker", "compose", *arguments]
-    print("+ " + " ".join(command), file=sys.stderr, flush=True)
-    return subprocess.call(command, env=_compose_env())
+    result = stack.compose(arguments)
+    return result if isinstance(result, int) else int(result.returncode)
 
 
 def _cmd_session(args: argparse.Namespace) -> int:
@@ -1024,6 +1005,13 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     if not live and args.start:
         return _start_and_attach(args)
     if not live:
+        # The person asked for this (#277): look at the stack instead of telling them to run
+        # `make`. Starting it without a build, because a chat that rebuilt would spend minutes
+        # on a Chromium image to fix a container that was simply down.
+        started, live = _chat_start_stack()
+        if started and not live:
+            print("the stack is up, but no run is listening yet.", file=sys.stderr)
+    if not live:
         print("no orchestrator is listening.", file=sys.stderr)
         if sessions:
             print(
@@ -1032,8 +1020,8 @@ def _cmd_chat(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         print("start one with:", file=sys.stderr)
+        print("  orchestra chat --start", file=sys.stderr)
         print("  ORCH_CONSOLE=1 python -m orchestra run", file=sys.stderr)
-        print("  make docker-up   # then: orchestra chat --run <id>", file=sys.stderr)
         return 1
     for candidate in live:
         status, client, first = _attach_console(candidate.path, _time.time() + 2)
@@ -1051,6 +1039,33 @@ def _cmd_chat(args: argparse.Namespace) -> int:
     print("  orchestra chat --start", file=sys.stderr)
     print("  ORCH_CONSOLE=1 python -m orchestra run", file=sys.stderr)
     return 1
+
+
+def _chat_start_stack() -> tuple[bool, list[Any]]:
+    """Start the stack if it is not up, and say what it did. Returns (started, sessions)."""
+    from . import stack
+    from .console_link import discover
+
+    config = Config.from_env()
+    if not stack.docker_available():
+        print(
+            "chat: docker is not on this machine, so there is no stack to start.\n"
+            "  run one on the host instead:  orchestra chat --start --local",
+            file=sys.stderr,
+        )
+        return False, []
+    missing = stack.missing()
+    if not missing:
+        # Up, and still nothing listening: starting it again would not help.
+        return False, []
+    print(
+        f"chat: the stack is not up ({', '.join(missing)}), starting it without a rebuild",
+        file=sys.stderr,
+        flush=True,
+    )
+    if stack.up() != 0:
+        return False, []
+    return True, discover(config.workspace, probe_liveness=False)
 
 
 def _report_vault_state() -> None:
@@ -1867,16 +1882,51 @@ def _port_help(host: str, port: int) -> str:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
-    """Serve Orchestra: the pages, and the door to a run.
+    """Bring the stack up and leave it running, or serve a workspace on this machine.
 
-    A person who wants the interface should not have to enter chat mode to get it, and should not
-    have to carry a URL from one window to another: the server says where it is, and `--open` puts
-    it in the browser. Nothing else is required, and nothing here writes.
+    The person asked for the first: `serve` should start what `chat` starts, then detach and
+    leave the services up (#277). The stack serves its own console, so starting it *is* serving
+    the interface - the command prints where and returns, and the containers keep running.
 
-    A port that cannot be bound is not the person's fault and not a traceback: the server tries the
-    next few and says which one it took, and when none works it names the command that shows what
-    Windows has reserved (#260).
+    `--local` (or `--workspace`) is the other console: the pages over a directory on this
+    machine, in the foreground, for someone without Docker or with a workspace the stack does
+    not hold. A port that cannot be bound is not a traceback: the server tries the next few and
+    says which one it took, and when none works it names what to check (#260).
     """
+    if getattr(args, "local", False) or str(getattr(args, "workspace", "") or "").strip():
+        return _serve_local(args)
+    return _serve_stack(args)
+
+
+def _serve_stack(args: argparse.Namespace) -> int:
+    """Start the stack, say where the console is, and return with the services still up."""
+    from . import stack
+
+    if not stack.docker_available():
+        print(
+            "serve: docker is not on this machine, so the stack cannot be started.\n"
+            "  show a workspace instead:  orchestra serve --local [--workspace PATH]",
+            file=sys.stderr,
+        )
+        return 1
+    build = not getattr(args, "no_build", False)
+    started = stack.up(build=build)
+    if started != 0:
+        return started
+    url = stack.console_url()
+    print(f"Orchestra on {url}", flush=True)
+    print("the stack is up and this command is done: the services keep running", flush=True)
+    print("stop it with: docker compose down", flush=True)
+    if getattr(args, "open", False):
+        if _open_in_browser(url):
+            print(f"opened {url} in the browser", flush=True)
+        else:
+            print("no browser could be opened here; the URL above works", flush=True)
+    return 0
+
+
+def _serve_local(args: argparse.Namespace) -> int:
+    """Serve the pages over a workspace directory on this machine, in the foreground."""
     from .web import serve
 
     config = Config.from_env()
@@ -1915,6 +1965,53 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     finally:
         server.server_close()
     return 0
+
+
+def _cmd_stack(args: argparse.Namespace) -> int:
+    """What is up, and the one command that rebuilds everything and starts it (#277).
+
+    `rebuild` builds every image - the demo, llm and web ones are behind profiles, and a plain
+    `docker compose build` leaves them stale - then starts the stack. `status` answers the
+    question the other commands raise: is it actually up.
+    """
+    from . import stack
+
+    if not stack.docker_available():
+        print("stack: docker is not on this machine", file=sys.stderr)
+        return 1
+    command = str(getattr(args, "stack_command", "") or "")
+    if command == "rebuild":
+        print("stack: rebuilding every image, then starting it", file=sys.stderr, flush=True)
+        code = stack.rebuild(no_cache=bool(getattr(args, "no_cache", False)))
+        if code == 0:
+            print(f"Orchestra on {stack.console_url()}", flush=True)
+        return code
+    up = stack.running()
+    for name in stack.REQUIRED:
+        print(f"{name}\t{'up' if name in up else 'down'}")
+    absent = [name for name in stack.REQUIRED if name not in up]
+    if absent:
+        print(
+            f"{len(absent)} service(s) not running: {', '.join(absent)}.\n"
+            "  start it:      orchestra stack up   (or: orchestra serve)\n"
+            "  rebuild it:    orchestra stack rebuild",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def _cmd_stack_up(args: argparse.Namespace) -> int:
+    """Start the stack without rebuilding it."""
+    from . import stack
+
+    if not stack.docker_available():
+        print("stack: docker is not on this machine", file=sys.stderr)
+        return 1
+    code = stack.up(build=bool(getattr(args, "build", False)))
+    if code == 0:
+        print(f"Orchestra on {stack.console_url()}", flush=True)
+    return code
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -2034,13 +2131,37 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8080)
     serve.add_argument(
         "--workspace", default="",
-        help="the workspace to show (default: ORCH_WORKSPACE, or /workspace inside the stack)",
+        help="serve this directory on this machine instead of starting the stack",
+    )
+    serve.add_argument(
+        "--local", action="store_true",
+        help="serve a workspace on this machine in the foreground, instead of starting the stack",
+    )
+    serve.add_argument(
+        "--no-build", action="store_true",
+        help="start the stack without building the images first",
     )
     serve.add_argument(
         "--open", action="store_true",
         help="also open the URL in the browser; without one, the URL is printed",
     )
     serve.set_defaults(func=_cmd_serve)
+
+    stack_parser = sub.add_parser("stack", help="the docker stack: is it up, rebuild it")
+    stack_sub = stack_parser.add_subparsers(dest="stack_command")
+    stack_up = stack_sub.add_parser("up", help="start the stack without rebuilding it")
+    stack_up.add_argument("--build", action="store_true", help="build the images first")
+    stack_up.set_defaults(func=_cmd_stack_up)
+    stack_rebuild = stack_sub.add_parser(
+        "rebuild", help="rebuild every image (all profiles), then start the stack"
+    )
+    stack_rebuild.add_argument(
+        "--no-cache", action="store_true", help="do not reuse the build cache"
+    )
+    stack_rebuild.set_defaults(func=_cmd_stack)
+    stack_status = stack_sub.add_parser("status", help="which stack services are running")
+    stack_status.set_defaults(func=_cmd_stack)
+    stack_parser.set_defaults(func=_cmd_stack)
 
     export = sub.add_parser("export", help="write the console as static HTML")
     export.add_argument("--out", default="", help="output directory (default: <workspace>/console)")
