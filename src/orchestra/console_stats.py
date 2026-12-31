@@ -18,6 +18,7 @@ Three decisions shape it:
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -55,14 +56,36 @@ def _connect(workspace: Path) -> sqlite3.Connection | None:
     path = catalog_path(Path(workspace))
     if not path.is_file():
         return None
+    # The catalogue is WAL, and a reader that is not its owner must not create the WAL index:
+    # the console runs as root, the lead as the agent uid, and a root-owned `-shm` next to the
+    # database is exactly what makes the lead fail to open its own catalogue ("unable to open
+    # database file"). So a viewer that does not own the file reads a snapshot instead, which
+    # creates no locking state at all. Slightly stale numbers during a run are the right price
+    # for a monitoring page; a run that cannot start is not.
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        query = _uri_for(path, os.geteuid())
+    except OSError:
+        return None
+    try:
+        connection = sqlite3.connect(f"file:{path}?{query}", uri=True, timeout=2)
     except sqlite3.Error:
         # A console that cannot open the catalogue shows zeroes; it does not fail the page the
         # person is looking at, and it never blocks a run that is writing.
         return None
     connection.row_factory = sqlite3.Row
     return connection
+
+
+def _uri_for(path: Path, euid: int) -> str:
+    """How this process should open the catalogue: live when it owns it, a snapshot when not.
+
+    A read-only open of a WAL database creates the `-shm` index, owned by whoever opened it.
+    The console runs as root and the lead as the agent uid, so a console that opens the file
+    first leaves a root-owned `-shm` and the lead cannot open its own catalogue any more
+    ("unable to open database file"). A viewer that does not own the file therefore reads a
+    snapshot, which takes no locks and creates nothing.
+    """
+    return "mode=ro" if path.stat().st_uid == euid else "mode=ro&immutable=1"
 
 
 def _median(values: list[float]) -> float:

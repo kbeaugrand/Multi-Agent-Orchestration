@@ -6,6 +6,7 @@ data does not support.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -125,6 +126,18 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(payload["tokens"], 6300)
         self.assertEqual(payload["windows"][1]["label"], "7d")
         self.assertEqual(payload["recent"][0]["id"], "run-3")
+
+    def test_a_viewer_that_does_not_own_the_catalogue_reads_a_snapshot(self) -> None:
+        # The console runs as root and the lead as the agent uid. A read-only open that creates
+        # the WAL index leaves a root-owned `-shm` the lead cannot use, which is how a run
+        # failed to start its own catalogue. A viewer that does not own the file asks for a
+        # snapshot instead, and creates no locking state.
+        from orchestra.catalog import catalog_path
+        from orchestra.console_stats import _uri_for
+
+        path = catalog_path(self.workspace)
+        self.assertEqual(_uri_for(path, os.geteuid() + 1), "mode=ro&immutable=1")
+        self.assertEqual(_uri_for(path, os.geteuid()), "mode=ro")
 
     def test_a_catalogue_a_run_is_writing_answers_zeroes_instead_of_raising(self) -> None:
         # A run holds the catalogue while it works; a console page must not turn that into an
