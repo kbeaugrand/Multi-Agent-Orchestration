@@ -561,7 +561,8 @@ jobs:
           ORCH_S3_SECRET_KEY: ci-registry-secret
         run: python -m orchestra.entrypoints.bucket --bucket mcp
       - name: build the registry
-        run: docker build --target registry -t orchestra-registry:ci .
+        # The Dockerfile lives under docker/, not at the context root.
+        run: docker build -f docker/Dockerfile --target registry -t orchestra-registry:ci .
       - name: seed the registry's one account
         run: |
           # Registration is closed on the registry, so the publisher's identity is written first,
