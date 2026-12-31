@@ -9,16 +9,19 @@ by this path, and a proposal carries a procedure rather than a transcript.
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from orchestra import recurrence
+from orchestra import recurrence, skill_job
 from orchestra.agents import skill_writer
 from orchestra.agents.lead import Lead
-from orchestra.catalog import Exchange
+from orchestra.catalog import Exchange, open_catalog
+from orchestra.config import Config
+from orchestra.providers.base import Completion
 from orchestra.registry import Registry
 
 
@@ -153,7 +156,6 @@ class _Base(unittest.TestCase):
         self.lead.config = SimpleNamespace(
             run_id="r1", model_lead="lead-model", workspace=self.workspace,
             queue_dir=str(root / "queue"), run_dir=self.workspace / "runs" / "r1",
-            skill_repeat_min=3,
         )
 
     def tearDown(self) -> None:
@@ -218,11 +220,75 @@ class ProposeTest(_Base):
         self.assertEqual(self.proposals()[0]["status"], "not queued")
         self.assertIn("no queue", self.proposals()[0]["reason"])
 
+    def test_one_run_asks_for_one_proposal_and_leaves_the_rest_owed(self) -> None:
+        self.lead.task = "Quand je demande un lien de coffre, fais-le tout de suite"
+        self.lead.catalog.exchanges.return_value = [
+            exchange(seq, "quel est le statut du build", "vert") for seq in range(1, 4)
+        ]
+        with mock.patch("orchestra.skill_job.enqueue", return_value="req-3") as enqueue:
+            self.lead._propose_recurring()  # noqa: SLF001
+        self.assertEqual(enqueue.call_count, 1)
+        self.assertEqual([row["source"] for row in self.proposals()], ["standing_instruction"])
+
+    def test_a_proposal_that_never_reached_the_queue_is_still_owed(self) -> None:
+        row = exchange(1, "x", "", kind="skill_proposal")
+        object.__setattr__(row, "data", {"signature": "lien coffre", "status": "not queued"})
+        self.assertEqual(recurrence.proposed_signatures([row]), set())
+
     def test_an_ordinary_question_proposes_nothing(self) -> None:
         self.lead.task = "Quel temps fait-il ?"
         with mock.patch("orchestra.skill_job.enqueue") as enqueue:
             self.lead._propose_recurring()  # noqa: SLF001
         self.assertEqual(enqueue.call_count, 0)
+
+
+class JobTest(unittest.TestCase):
+    """The real enqueue and process steps, with only the model replaced."""
+
+    def test_a_directive_goes_through_the_job_and_the_gate_and_is_registered(self) -> None:
+        evidence = recurrence.instruction_evidence("Quand je demande un lien de coffre, fais-le tout de suite")
+        markdown = (
+            "---\nname: vault-link-on-request\n"
+            "description: Use when the person asks for a link to store a credential\n"
+            "task_kind: directive\n---\n\n# Vault link\n\n## Procedure\n\n"
+            "1. Ask for the credential request with the site as a host.\n"
+            "2. Answer with the link, the site and the field names, never a value.\n\n"
+            f"## Evidence\n\n- from: {evidence['signature']}\n"
+        )
+
+        class Provider:
+            name = "stub"
+
+            def complete(self, *, tag, system, user, model=None, metadata=None):
+                assert "## A directive" in system
+                return Completion(text=markdown, model="stub", tokens_in=1, tokens_out=1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "data").mkdir()
+            variables = {
+                "ORCH_PROVIDER": "mock",
+                "ORCH_WORKSPACE": str(root / "workspace"),
+                "ORCH_INPUTS": str(root / "data"),
+                "ORCH_QUEUE_DIR": str(root / "queue"),
+                "ORCH_RUN_ID": "run-directive-1",
+                "ORCH_LOG_LEVEL": "error",
+            }
+            with mock.patch.dict(os.environ, variables, clear=True):
+                config = Config.from_env()
+                config.run_dir.mkdir(parents=True)
+                Registry(config.run_dir / "registry.sqlite", config.run_id).close()
+                skill_job.enqueue(config, evidence)
+                with mock.patch("orchestra.agents.lead.build_provider", return_value=Provider()):
+                    ok, reason, name = skill_job.process(config, config.run_dir / skill_job.JOB_FILE)
+                catalog = open_catalog(config.workspace)
+                try:
+                    rows = [row for row in catalog.skills() if row["name"] == "vault-link-on-request"]
+                finally:
+                    catalog.close()
+        self.assertTrue(ok, reason)
+        self.assertEqual(name, "vault-link-on-request", reason)
+        self.assertEqual([(row["gate"], row["task_kind"]) for row in rows], [("passed", "directive")])
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite imports it
