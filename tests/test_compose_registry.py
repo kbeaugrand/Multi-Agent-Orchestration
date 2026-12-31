@@ -282,19 +282,24 @@ class RegistryStateTest(unittest.TestCase):
 
 
 class RegistryProfileTest(unittest.TestCase):
-    """Every service the registry needs is in the registry's profile (#260).
+    """The registry is part of the standard stack, not a profile a person has to know (#260).
 
-    Compose validates the whole project even for `docker compose run workspace-init`: a service
-    without a profile that depends on a profiled one makes the file invalid - "service
-    registry-token depends on undefined service registry" - and every unrelated job fails with it.
-    Read as text, because the runner has no YAML parser (a test that imports one fails there and
-    passes here).
+    It was in the `demo` profile, so a stack started with `--profile web --profile llm` - the one
+    the console and the model relay run in - came up without a registry and without a publisher,
+    and the first approval would wait for something nobody started. Infrastructure is not a
+    profile: the store, the trigger and the scheduler have none either.
     """
 
     def setUp(self) -> None:
         self.text = Path("compose.yaml").read_text(encoding="utf-8")
 
-    def test_the_registry_services_share_one_profile(self) -> None:
+    def test_the_registry_family_has_no_profile(self) -> None:
         for name in ("registry", "registry-bucket", "registry-token", "mcp-publisher"):
             with self.subTest(service=name):
-                self.assertIn('profiles: ["demo"]', block(self.text, name))
+                self.assertNotIn("profiles:", block(self.text, name))
+
+    def test_the_supervisor_does_not_wait_for_the_registry(self) -> None:
+        # Tempting, and wrong: `compose run orchestra demo` starts only that service's
+        # dependencies, so depending on the publisher would make a demo wait for the registry, its
+        # bucket and the store - and fail with them. A stack started with `up` has the publisher.
+        self.assertNotIn("mcp-publisher", block(self.text, "orchestra"))

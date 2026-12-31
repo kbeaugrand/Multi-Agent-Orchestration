@@ -65,9 +65,13 @@ class RegistryTokenTest(unittest.TestCase):
         self.assertIn("Remove the 'publisher:' line", self.err)
         self.assertFalse(self.out.exists())
 
-    def test_no_secret_is_a_refusal(self) -> None:
-        self.assertEqual(self.main(lambda *a: "a-jwt", secret=""), 2)
+    def test_no_secret_leaves_the_registry_alone(self) -> None:
+        # Not a failure: the registry starts, nobody can publish, and the publisher says why. A
+        # container that refuses to start keeps the registry from starting too, which reads as a
+        # broken stack rather than as a missing variable.
+        self.assertEqual(self.main(lambda *a: "a-jwt", secret=""), 0)
         self.assertFalse(self.out.exists())
+        self.assertIn("ORCH_REGISTRY_TOKEN is empty", self.err)
 
 
 class PublisherCredentialTest(unittest.TestCase):
