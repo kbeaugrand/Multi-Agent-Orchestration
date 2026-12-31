@@ -237,6 +237,18 @@ class AnswerWallTest(unittest.TestCase):
         self.assertEqual(layer, "answer")
         self.assertIn("credential page", fix)
 
+    def test_a_refusal_carries_the_content_type_with_the_status(self) -> None:
+        """`202` alone leaves the reader guessing; `202 (text/html)` says what answered (#237)."""
+        from orchestra.webactions import Action, _api_reason
+
+        action = Action(method="GET", url="https://shop.example.com/orders", expect="json")
+        page = {"status": 202, "text": "<html>queued</html>", "content_type": "text/html"}
+        reason = _api_reason(page, action)
+        self.assertIn("202", reason)
+        self.assertIn("text/html", reason)
+        # Without a content type the reason is what it was: no empty parentheses.
+        self.assertNotIn("()", _api_reason({"status": 202, "text": ""}, action))
+
     def test_a_202_is_queued_not_done(self) -> None:
         layer, fix = answer_wall(status=202, url="https://shop.example.com/orders")
         self.assertEqual(layer, "answer")

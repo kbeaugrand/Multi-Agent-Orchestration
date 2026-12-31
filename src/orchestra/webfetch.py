@@ -63,6 +63,9 @@ class Page:
     host: str
     rule: str
     method: str = "GET"
+    #: What the server said it was sending. A refusal that says "202" without saying
+    #: "text/html" leaves a person guessing which of the two answered (#237).
+    content_type: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -74,7 +77,22 @@ class Page:
             "truncated": self.truncated,
             "rule": self.rule,
             "method": self.method,
+            "content_type": self.content_type,
         }
+
+
+def _served(answer: Any) -> str:
+    """The content type the server said it was sending, without its parameters.
+
+    It is what makes a refusal readable: "202" alone leaves a person guessing whether the site
+    queued the work or something else answered (#237).
+    """
+    headers = getattr(answer, "headers", None)
+    try:
+        raw = str(headers.get("Content-Type", "") or "") if headers is not None else ""
+    except (AttributeError, TypeError):  # a double without headers, or a list of pairs
+        raw = ""
+    return raw.split(";")[0].strip().lower()
 
 
 def _target(url: str) -> tuple[str, str, int, str]:
@@ -191,6 +209,7 @@ def fetch(
             raw = answer.read(max_bytes + 1)
             status = int(getattr(answer, "status", 0) or 0)
             final = answer.geturl()
+            served = _served(answer)
     except urllib.error.HTTPError as exc:
         # A 404 is an answer, not a failure of the fetch: the unit should see it. A refusal with
         # no body at all is not - through a proxy, that is the proxy saying no (#237), and
@@ -207,6 +226,7 @@ def fetch(
             ) from exc
         status = int(exc.code)
         final = url
+        served = _served(exc)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise FetchRefused(
             f"{host}: the proxy could not fetch it: {exc}", layer="proxy", target=f"{host}:{port}",
@@ -223,4 +243,5 @@ def fetch(
         host=host,
         rule=decision.reason,
         method=verb,
+        content_type=served,
     ).as_dict()
