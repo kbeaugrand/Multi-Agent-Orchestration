@@ -204,8 +204,10 @@ class Toolbox:
             # The layer and the fix travel with the refusal, to the trace and to the model: a
             # unit that is told "refused" nine times cannot act, one that is told "the answer
             # layer, save the credential" can (#237).
-            self._record_web_action("refused", url, started, str(exc),
-                                    layer=exc.layer, fix=exc.fix)
+            # The route carries the layer, so a pasted trace says which door refused without
+            # the reader having to find the row's other columns (#237).
+            self._record_web_action(f"refused:{exc.layer}" if exc.layer else "refused",
+                                    url, started, str(exc), layer=exc.layer, fix=exc.fix)
             return {
                 "url": url,
                 "refused": str(exc),

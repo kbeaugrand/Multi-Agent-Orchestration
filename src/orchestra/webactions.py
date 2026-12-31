@@ -179,14 +179,21 @@ def _answers(page: Any, action: Action) -> bool:
 
 
 def _api_reason(page: Any, action: Action) -> str:
+    """What the API answered, in the terms a person needs to act on it (#237).
+
+    The content type travels with the status: "202" alone leaves the reader guessing whether the
+    site queued the work or a proxy answered something else, and "202 text/html" says it plainly.
+    """
     status = int(_field(page, "status") or 0)
+    kind = str(_field(page, "content_type") or "").strip()
+    as_said = f" ({kind})" if kind else ""
     if status in BROWSER_CODES:
-        return f"the API answered {status}"
+        return f"the API answered {status}{as_said}"
     if 300 <= status < 400:
-        return f"the API redirected ({status})"
+        return f"the API redirected ({status}){as_said}"
     if not 200 <= status < 300:
-        return f"the API answered {status}"
-    return f"the API answered {status} with something that is not {action.expect}"
+        return f"the API answered {status}{as_said}"
+    return f"the API answered {status} with something that is not {action.expect}{as_said}"
 
 
 def _looks_like_a_login(result: Mapping[str, Any]) -> bool:

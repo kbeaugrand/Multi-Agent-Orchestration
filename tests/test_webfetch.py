@@ -102,10 +102,17 @@ class RefusalTest(unittest.TestCase):
 
 
 class _Answer:
-    def __init__(self, body: bytes, status: int = 200, url: str = "https://example.com/page") -> None:
+    def __init__(
+        self,
+        body: bytes,
+        status: int = 200,
+        url: str = "https://example.com/page",
+        content_type: str = "text/html",
+    ) -> None:
         self._body = body
         self.status = status
         self._url = url
+        self.headers = {"Content-Type": content_type}
 
     def read(self, size: int = -1) -> bytes:
         return self._body[:size] if size >= 0 else self._body
@@ -234,6 +241,10 @@ class FetchTest(unittest.TestCase):
             page = fetch("http://example.com/", allowlist="example.com", proxy="proxy:3128")
         self.assertEqual(page["status"], 403)
         self.assertIn("no", page["text"])
+
+    def test_a_page_says_what_the_server_sent(self) -> None:
+        page = self._fetch(_Answer(b"<html>hello</html>", content_type="text/html"))
+        self.assertEqual(page["content_type"], "text/html")
 
     def test_a_mailbox_entry_does_not_open_the_web(self) -> None:
         """One allowlist, one meaning: an entry for a protocol is not an entry for the web (#236)."""
