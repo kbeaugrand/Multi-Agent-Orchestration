@@ -30,10 +30,20 @@ class RegistryServiceTest(unittest.TestCase):
         self.text = Path("compose.yaml").read_text(encoding="utf-8")
         self.registry = block(self.text, "registry")
 
-    def test_it_is_the_registry_this_repository_ships(self) -> None:
-        # The current stable, pinned by digest: a tag alone would move under the stack.
-        self.assertIn("image: verdaccio/verdaccio:7.2.1@sha256:", self.registry)
-        self.assertNotIn("verdaccio/verdaccio:6", self.registry)
+    def test_it_is_built_from_the_current_stable_with_the_s3_plugin(self) -> None:
+        # Built rather than pulled, so the plugin ships with the image (#260).
+        self.assertIn("target: registry", self.registry)
+        self.assertIn("image: orchestra-registry:local", self.registry)
+        dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("FROM verdaccio/verdaccio:7.2.1@sha256:", dockerfile)
+        self.assertIn("verdaccio-aws-s3-storage@${REGISTRY_S3_PLUGIN_VERSION}", dockerfile)
+        self.assertIn("ARG REGISTRY_S3_PLUGIN_VERSION=12.1.3", dockerfile)
+
+    def test_it_reaches_the_object_store_and_nothing_else_new(self) -> None:
+        # The packages live in SeaweedFS (#260); the credentials are the stack's own.
+        self.assertIn("- storage\n", self.registry)
+        self.assertIn("ORCH_REGISTRY_S3_ENDPOINT: \"http://seaweedfs:8333\"", self.registry)
+        self.assertIn("ORCH_REGISTRY_S3_ACCESS_KEY", self.registry)
 
     def test_its_storage_is_a_volume_of_its_own(self) -> None:
         # The packages survive a restart, and the registry is the only writer.
@@ -81,6 +91,20 @@ class RegistryConfigTest(unittest.TestCase):
         # proxied in, because there is nothing to proxy from. The approval publishes instead.
         self.assertNotIn("uplinks:", self.config)
         self.assertNotIn("proxy:", self.config)
+
+    def test_its_packages_live_in_the_object_store(self) -> None:
+        # S3-compatible endpoints such as SeaweedFS need path-style addressing, and there is no
+        # DynamoDB here, so the registry's own state has to stay in S3 too (#260).
+        self.assertIn("store:\n  aws-s3-storage:", self.config)
+        self.assertIn("s3ForcePathStyle: true", self.config)
+        self.assertIn("dynamoTableName: none", self.config)
+
+    def test_the_bucket_and_the_credentials_are_names_not_values(self) -> None:
+        # A bucket or a key written into the file would be a credential in the repository.
+        for name in ("ORCH_REGISTRY_BUCKET", "ORCH_REGISTRY_S3_ACCESS_KEY", "ORCH_REGISTRY_S3_SECRET_KEY"):
+            with self.subTest(variable=name):
+                self.assertIn(name, self.config)
+        self.assertNotIn("AKIA", self.config)
 
     def test_nobody_can_sign_up_to_publish(self) -> None:
         self.assertIn("max_users: -1", self.config)

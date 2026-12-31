@@ -9,7 +9,28 @@
 #   tarball from outside and publishes it here.
 # * **Nobody signs up.** Publishing needs a token the deployment generates, so a worker cannot put
 #   code in front of another worker.
+# Where the registry keeps its own small state (the htpasswd file). The packages themselves are
+# in the object store below, not here.
 storage: /verdaccio/storage
+
+# Packages and their metadata live in the deployment's object store (#260). Values are the
+# *names* of environment variables: the bucket, the endpoint and the credentials stay out of this
+# file, and the plugin reads them at start.
+#
+# `s3ForcePathStyle` is what an S3-compatible endpoint such as SeaweedFS needs - a virtual-host
+# bucket would resolve to a DNS name that does not exist inside the stack. `dynamoTableName: none`
+# keeps the registry's own state in S3 as well: there is no DynamoDB here, and a registry that
+# needed one could not run against this store at all.
+store:
+  aws-s3-storage:
+    bucket: ORCH_REGISTRY_BUCKET
+    keyPrefix: ORCH_REGISTRY_KEY_PREFIX
+    region: ORCH_REGISTRY_REGION
+    endpoint: ORCH_REGISTRY_S3_ENDPOINT
+    s3ForcePathStyle: true
+    accessKeyId: ORCH_REGISTRY_S3_ACCESS_KEY
+    secretAccessKey: ORCH_REGISTRY_S3_SECRET_KEY
+    dynamoTableName: none
 
 auth:
   htpasswd:

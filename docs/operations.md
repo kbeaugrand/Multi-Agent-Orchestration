@@ -218,10 +218,16 @@ of looking empty. The `needs` column carries what installing a server would take
 ### The internal registry
 
 `registry` is a Verdaccio service the stack owns (`docker/verdaccio/config.yaml`), and it is the
-only place a worker installs an MCP package from. It runs the current stable (7.2.1, pinned by
-digest) with its storage on a Docker volume: object storage is possible - the maintained S3
-plugin requires Verdaccio >= 7 and node >= 24, which this image satisfies - but it is not
-configured, and the volume is the deployment's answer for now.
+only place a worker installs an MCP package from. It runs the current stable (7.2.1) built with the maintained S3 storage plugin (12.1.3), and its
+packages live in the stack's own object store (SeaweedFS), not on a disk:
+
+- `ORCH_REGISTRY_BUCKET` (default `mcp`), `ORCH_REGISTRY_KEY_PREFIX` and the store credentials
+  are the deployment's, and the plugin reads them by name, so nothing secret is in the config file;
+- `s3ForcePathStyle: true` is what a SeaweedFS endpoint needs - a virtual-host bucket would
+  resolve to a DNS name that does not exist inside the stack;
+- `dynamoTableName: none` keeps the registry's own state in S3 as well, because there is no
+  DynamoDB in this stack and a registry that needed one could not run here at all;
+- the Docker volume that remains holds only the htpasswd file.
 
 - **It has no uplink.** There is nothing for it to proxy from, so a package nobody approved cannot
   be installed: it is not there. The approval is what fetches the tarball from outside and
