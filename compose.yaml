@@ -338,7 +338,9 @@ services:
   orchestra-cli:
     <<: *orchestra
     profiles: ["demo"]
-    networks: [memory, secrets, storage]
+    # The operator CLI is where `orchestra mcp install` runs, so it reaches the registry an
+    # approval published into (#260) - and nothing else new.
+    networks: [memory, secrets, storage, registry]
     environment: *demo-environment
     depends_on:
       workspace-init: {condition: service_completed_successfully}
@@ -346,6 +348,58 @@ services:
       openbao: {condition: service_started}
       seaweedfs: {condition: service_started}
       trigger: {condition: service_started}
+
+  # The internal registry for MCP server packages (#260). An approval fetches a package once and
+  # publishes it here; workers install from here and reach nothing else.
+  #
+  # It joins two networks and they are not the same shape: `registry` is internal, which is where
+  # the workers and the lead talk to it, and `registryegress` is a bridge with a gateway, which
+  # only this service joins. The registry itself has no uplink configured (see
+  # docker/verdaccio/config.yaml), so even that route cannot proxy a package into a worker's path.
+  registry:
+    # 7.2.1 is the current stable, and the version the maintained S3 plugin (12.1.3) requires.
+    # The image is built here rather than pulled so the plugin ships with it.
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: registry
+    image: orchestra-registry:local
+    profiles: ["demo"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,mode=1777
+    volumes:
+      - ./docker/verdaccio/config.yaml:/verdaccio/conf/config.yaml:ro
+      # Only the registry's own small state (the htpasswd file): the packages are in the store.
+      - registrydata:/verdaccio/storage
+    environment:
+      # The token the approval uses to publish. Generated like every other credential in this
+      # stack; an empty value leaves the registry unable to accept a publish, which is a refusal
+      # rather than a silent success.
+      VERDACCIO_PUBLISH_TOKEN: "${ORCH_REGISTRY_TOKEN:-}"
+      # Where the packages live (#260). The plugin reads these by name from its config; the
+      # bucket and the credentials are the deployment's, and the endpoint is the stack's own
+      # object store.
+      ORCH_REGISTRY_BUCKET: "${ORCH_REGISTRY_BUCKET:-mcp}"
+      ORCH_REGISTRY_KEY_PREFIX: "${ORCH_REGISTRY_KEY_PREFIX:-registry}"
+      ORCH_REGISTRY_REGION: "${ORCH_REGISTRY_REGION:-us-east-1}"
+      ORCH_REGISTRY_S3_ENDPOINT: "http://seaweedfs:8333"
+      ORCH_REGISTRY_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
+      ORCH_REGISTRY_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
+    networks:
+      - registry
+      - registryegress
+      # The object store. Read and write, and nothing else on it is reachable from here.
+      - storage
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    restart: "no"
+    depends_on:
+      seaweedfs: {condition: service_started}
 
   # The model relay. orchestra-llm's network is internal: true, so it has no gateway,
   # and on Docker Desktop host-gateway is an address off that network ("Network is
@@ -1014,6 +1068,9 @@ volumes:
   queue:
   schedule:
   fired:
+  # The packages an approval fetched into the internal registry (#260). Its own volume: the
+  # registry is the only thing that writes it, and it survives a restart of the stack.
+  registrydata:
   # The identities file, written once by store-identities and read by the store.
   storekeys:
   neo4j:
@@ -1054,6 +1111,15 @@ networks:
   model:
     driver: bridge
     internal: true
+  # The internal registry, and the containers that install from it: the lead and the operator
+  # CLI. internal: true, so nothing on it has a gateway and an install cannot become a way out.
+  registry:
+    driver: bridge
+    internal: true
+  # The registry's own way out, and only the registry joins it: it exists so an approval can
+  # publish a package, not so a worker can fetch one.
+  registryegress:
+    driver: bridge
   # The relay's way out, and only the relay joins it.
   modelegress:
     driver: bridge
