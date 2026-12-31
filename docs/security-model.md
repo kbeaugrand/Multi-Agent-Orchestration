@@ -212,6 +212,12 @@ can only perform the operations their declaration lists. No unit can call them y
 decision from the same function and the same allowlist: an entry written for a mailbox does not
 open the web, and an entry written for the web does not open a mailbox.
 
+A unit reaches a mailbox only through a grant in its contract: the protocol, the host, the port,
+the operations and - for a sender - the recipients. The tool name decides the operation, so a
+unit cannot ask for `store` by passing a different argument, and it cannot choose a host the
+grant did not name. Every attempt is written to the run's trace with the six columns the web
+steps use, so a mailbox connection sits next to a page fetch without a second table.
+
 A client's login comes from the vault, by the credential request id the person answered on the
 page that writes it (#229). The declaration says which fields a protocol needs, the client reads
 them at the moment of the login and keeps them for that login only: never on the object, never in

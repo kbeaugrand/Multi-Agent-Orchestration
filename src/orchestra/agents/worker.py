@@ -61,6 +61,7 @@ class Toolbox:
         deliverable: str = "",
         run_dir: str = "",
         web_hosts: str = "",
+        protocols: tuple[Any, ...] = (),
     ) -> None:
         self.allowed = frozenset(allowed)
         self.sandbox = sandbox
@@ -71,6 +72,8 @@ class Toolbox:
         self.deliverable = deliverable
         self.run_dir = run_dir.rstrip("/")
         self.web_hosts = web_hosts
+        #: The services this unit's contract grants (#236). Empty is the norm.
+        self.protocols = tuple(protocols)
         self.calls: list[str] = []
         #: The screenshots this unit took, as data the model can be given (#200). A browser
         #: answers with an image; whether that image reaches the model is the deployment's
@@ -91,6 +94,10 @@ class Toolbox:
             "audit.classify": self._audit_classify,
             "code.run": self._code_run,
             "web.fetch": self._web_fetch,
+            "mail.list": self._mail,
+            "mail.search": self._mail,
+            "mail.fetch": self._mail,
+            "mail.send": self._mail,
         }
         # An installed MCP server becomes a tool only when the contract grants it.
         if config is not None and config.mcp_dir:
@@ -214,6 +221,47 @@ class Toolbox:
             "route": outcome.route,
             "api_reason": outcome.api_reason,
         }
+
+    def _mail(self, **args: Any) -> dict[str, Any]:
+        """One operation on a mailbox the contract grants, and nothing else (#236).
+
+        The tool name decides the operation, so a unit cannot ask for `store` by passing a
+        different argument. The client asks the deployment's decision before it dials, and the
+        attempt is written to the same trace the web steps use, with the protocol in it.
+        """
+        from .. import mailtools
+        from ..protocols import Protocols
+
+        if self.config is None:  # pragma: no cover - every real worker has a config
+            raise ToolDenied("a mailbox tool needs a configured runtime")
+        name = self.calls[-1] if self.calls else ""
+        if name not in mailtools.TOOL_OPERATIONS:  # pragma: no cover - the registry keeps this true
+            raise ToolDenied(f"{name} is not a mailbox tool")
+        started = time.monotonic()
+        answer = mailtools.call(
+            name,
+            self.protocols,
+            args,
+            protocols=Protocols.from_env(),
+            allowlist=self.config.web_allowed_hosts,
+            proxy=self.config.web_proxy,
+            record=lambda step: self._record_net_step(name, step),
+        )
+        elapsed = max(time.monotonic() - started, 0.0)
+        with contextlib.suppress(Exception):
+            self._record_browser_step(
+                "netclients", name, dict(args), {"exit_code": 0, "duration_s": elapsed},
+                layer="protocol" if not answer.get("ok") else "",
+                fix=str(answer.get("refused", "")),
+            )
+        return answer
+
+    def _record_net_step(self, tool: str, step: dict[str, Any]) -> None:
+        """One line per connection attempt: the six columns, and which tool asked (#236)."""
+        with contextlib.suppress(Exception):
+            self._record_browser_step(
+                "netclients", tool, dict(step), {"exit_code": 0, "duration_s": 0.0}
+            )
 
     def _browser_route(self) -> Callable[[Any], dict[str, Any]] | None:
         """The browser fallback, or None when this deployment runs no sidecar."""
@@ -1019,6 +1067,7 @@ def main(argv: list[str] | None = None) -> int:
         deliverable=contract.deliverable,
         run_dir=f"runs/{run_id}" if run_id else "",
         web_hosts=str(contract.payload.get("web_hosts", "")),
+        protocols=contract.protocols,
     )
 
     started = time.monotonic()
