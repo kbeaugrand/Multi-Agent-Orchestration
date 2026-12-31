@@ -165,7 +165,7 @@ CMD ["8080", "--directory", "/pages"]
 # internet, which is a chicken and an egg and a supply-chain surprise.
 # Pinned by digest: a rebuild must produce the same image, and a moving base tag is a change
 # nobody made (#200).
-FROM mcr.microsoft.com/playwright:v1.49.0-noble@sha256:0fc07c73230cb7c376a528d7ffc83c4bdcdcd3fc7efbe54a2eed72b1ec118377 AS mcp-playwright
+FROM mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199 AS mcp-playwright
 
 # The server's version is pinned too: `@latest` moved under us once already, and the browser it
 # then asked for was not the one the image had - which reads like a broken server rather than a
