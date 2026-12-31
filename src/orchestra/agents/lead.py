@@ -2321,6 +2321,13 @@ class Lead:
         Installing runs someone else's code, so with the default the run records the
         proposal and carries on without the server; with ORCH_MCP_REQUIRE_APPROVAL=0
         the install happens and the record says approval was bypassed.
+
+        Candidates are tried in order, not just the first (#254). A person refusing
+        `playwright` has answered a question about that server, not about the task: the
+        next server that matches is still worth asking about. And when nothing ends up
+        installed, the run records what it does instead, because "the server was refused"
+        is a fact the report should carry - otherwise a capability the task needed simply
+        disappears and looks like it was never wanted.
         """
         if not self.config.mcp_index or not self.config.mcp_dir:
             return []
@@ -2338,46 +2345,68 @@ class Lead:
                 "installed": sorted(installed),
             },
         )
-        wanted = next((c for c in candidates if c.name not in installed), None)
-        if wanted is None:
-            return []
         required = mcpmod.approval_required()
-        decision = "auto" if not required else self._ask_person(
-            f"mcp-install-{wanted.name}",
-            f"install MCP server {wanted.name}",
-            {"server": wanted.name, "sha256": wanted.digest(), "argv": [wanted.command, *wanted.args]},
-        )
-        applied = (not required) or decision == "approve"
-        record: dict[str, Any] = {
-            "server": wanted.name,
-            "manifest_sha256": wanted.digest(),
-            "argv": [wanted.command, *wanted.args],
-            "agent": "lead",
-            "approval_required": required,
-            "applied": applied,
-            "decision": decision,
-        }
-        if applied:
-            try:
-                mcpmod.install(
-                    wanted,
-                    install_dir=install_dir,
-                    # A console approval is a person's approval, and the manifest says so.
-                    approved=decision == "approve",
-                    approver="user" if decision == "approve" else "lead",
-                    require_approval=False,
-                    agent="lead",
-                )
-            except mcpmod.McpError as exc:
-                self.registry.log("mcp_install", None, {**record, "applied": False, "refused": str(exc)})
-                self.log.emit("warn", f"MCP server {wanted.name} refused: {exc}")
-                return []
-        self.registry.log("mcp_install", None, record)
-        if applied:
-            how = "approval bypassed" if not required else "approved on the console"
-            self.log.emit("session", f"installed MCP server {wanted.name} ({how})")
-            return [f"mcp:{wanted.name}"]
-        self.log.emit("session", f"MCP server {wanted.name} not installed: {decision}")
+        refused: list[str] = []
+        for wanted in candidates:
+            if wanted.name in installed:
+                continue
+            decision = "auto" if not required else self._ask_person(
+                f"mcp-install-{wanted.name}",
+                f"install MCP server {wanted.name}",
+                {"server": wanted.name, "sha256": wanted.digest(), "argv": [wanted.command, *wanted.args]},
+            )
+            applied = (not required) or decision == "approve"
+            record: dict[str, Any] = {
+                "server": wanted.name,
+                "manifest_sha256": wanted.digest(),
+                "argv": [wanted.command, *wanted.args],
+                "agent": "lead",
+                "approval_required": required,
+                "applied": applied,
+                "decision": decision,
+            }
+            if applied:
+                try:
+                    mcpmod.install(
+                        wanted,
+                        install_dir=install_dir,
+                        # A console approval is a person's approval, and the manifest says so.
+                        approved=decision == "approve",
+                        approver="user" if decision == "approve" else "lead",
+                        require_approval=False,
+                        agent="lead",
+                    )
+                except mcpmod.McpError as exc:
+                    self.registry.log("mcp_install", None, {**record, "applied": False, "refused": str(exc)})
+                    self.log.emit("warn", f"MCP server {wanted.name} refused: {exc}")
+                    refused.append(f"{wanted.name} ({exc})")
+                    continue
+            self.registry.log("mcp_install", None, record)
+            if applied:
+                how = "approval bypassed" if not required else "approved on the console"
+                self.log.emit("session", f"installed MCP server {wanted.name} ({how})")
+                return [f"mcp:{wanted.name}"]
+            self.log.emit("session", f"MCP server {wanted.name} not installed: {decision}")
+            refused.append(f"{wanted.name} ({decision})")
+            if decision == "no-console":
+                # Nobody can answer the next question either: asking again would spend the
+                # run's budget to be told the same thing.
+                break
+        if refused:
+            alternative = (
+                "the tools the plan already has: web.fetch for a page, the browser tools for a "
+                "flow, code.run for computation, and the unit's own runtime context"
+            )
+            self.registry.log(
+                "mcp_alternative",
+                None,
+                {"refused": refused, "candidates": [c.name for c in candidates], "alternative": alternative},
+            )
+            self.log.emit(
+                "session",
+                "no MCP server installed; the run continues with the tools it has - "
+                + ", ".join(refused),
+            )
         return []
 
     def _attach_mcp(self, plan: list[TaskContract]) -> list[TaskContract]:

@@ -131,3 +131,28 @@ retiring one: a duplicate specialist, or a version a newer one replaced.
 
 Nothing that #198 asked for. The store's per-unit credentials are the supervisor's to mint
 (see `docs/security-model.md`), which is a decision about the store, not about agents.
+
+## MCP servers: what the lead may and may not do
+
+The lead does not install MCP servers and cannot name one in a plan. What it does, at the start
+of a run, is `_acquire_mcp()`: search the index (`ORCH_MCP_INDEX`) for the words of its task,
+then for each candidate in order ask the person through the console - the request carries the
+server's name, its manifest hash and the exact argv it would run - and install only the ones
+that are accepted. With `ORCH_MCP_REQUIRE_APPROVAL=0` the install happens without a question,
+and the record says the approval was bypassed.
+
+Three behaviours are deliberate:
+
+- **Every candidate is tried, not just the first.** A person refusing `playwright` has answered
+  a question about that server, not about the task, so the next matching server is still worth
+  asking about.
+- **A refusal is recorded, with what the run does instead** (`mcp_alternative`): the tools the
+  plan already has. Otherwise a capability the task needed simply disappears from the run and
+  looks like it was never wanted.
+- **An absent console is asked once.** If nobody is attached to answer, the next question
+  cannot be answered either, and the run continues with what it has.
+
+Only an installed server reaches a contract, as `mcp:<name>` in `allowed_tools`; a worker
+refuses any server its contract does not name. The lead's prompt tells it the same thing, so a
+plan that invents an `mcp:` name is a prompt failure rather than a runtime surprise.
+
