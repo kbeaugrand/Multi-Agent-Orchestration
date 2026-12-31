@@ -179,3 +179,133 @@ class FormatTest(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover - the suite imports it
     unittest.main()
+
+
+class RunsQueryTest(unittest.TestCase):
+    """The runs table: filters, sorting, paging, and the numbers behind them (#232)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        catalog = open_catalog(self.workspace)
+        for index in range(6):
+            status = "failed" if index == 2 else "accepted"
+            catalog.append(session_id=f"run-{index}", actor="lead", kind="session_started",
+                           model="gpt-lead" if index % 2 else "other-model",
+                           data={"model_lead": "gpt-lead" if index % 2 else "other-model"})
+            catalog.append(session_id=f"run-{index}", actor="lead", kind="session_finished",
+                           data={"status": status, "units_total": index + 1,
+                                 "units_accepted": index, "attempts": index, "tokens": index * 100})
+        catalog.close()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a_text_filter_matches_the_task_or_the_id(self) -> None:
+        from orchestra.console_stats import RunsQuery, runs
+
+        rows, total = runs(self.workspace, RunsQuery(text="run-3"), now=NOW)
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0].id, "run-3")
+
+    def test_the_errors_filter_keeps_only_runs_that_failed(self) -> None:
+        from orchestra.console_stats import RunsQuery, runs
+
+        rows, total = runs(self.workspace, RunsQuery(errors_only=True), now=NOW)
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0].id, "run-2")
+
+    def test_a_model_filter_matches_either_model_column(self) -> None:
+        from orchestra.console_stats import RunsQuery, runs
+
+        _, total = runs(self.workspace, RunsQuery(model="other-model"), now=NOW)
+        self.assertEqual(total, 3)
+
+    def test_sorting_and_paging(self) -> None:
+        from orchestra.console_stats import RunsQuery, runs
+
+        rows, total = runs(self.workspace, RunsQuery(sort="tokens", limit=2, offset=0), now=NOW)
+        self.assertEqual(total, 6)
+        self.assertEqual([row.id for row in rows], ["run-5", "run-4"])
+        rows, _ = runs(self.workspace, RunsQuery(sort="tokens", limit=2, offset=2), now=NOW)
+        self.assertEqual([row.id for row in rows], ["run-3", "run-2"])
+
+    def test_a_minimum_token_filter(self) -> None:
+        from orchestra.console_stats import RunsQuery, runs
+
+        _, total = runs(self.workspace, RunsQuery(min_tokens=400), now=NOW)
+        self.assertEqual(total, 2)
+
+    def test_the_page_and_the_api_agree(self) -> None:
+        import json as _json
+
+        from orchestra.web import Console
+
+        console = Console(self.workspace)
+        status, body = console.render("/api/runs?sort=tokens&limit=3")
+        self.assertEqual(status, 200)
+        payload = _json.loads(body)
+        self.assertEqual(payload["total"], 6)
+        self.assertEqual([row["id"] for row in payload["runs"]], ["run-5", "run-4", "run-3"])
+        status, page = console.render("/runs?sort=tokens&limit=3")
+        self.assertEqual(status, 200)
+        self.assertIn("run-5", page)
+        self.assertIn("1-3 of 6 run(s)", page)
+
+    def test_a_run_link_drills_down_to_the_run_page(self) -> None:
+        from orchestra.web import Console
+
+        status, page = Console(self.workspace).render("/runs/run-1")
+        self.assertEqual(status, 200)
+        self.assertIn("run-1", page)
+
+    def test_an_unknown_run_is_a_404_not_a_crash(self) -> None:
+        from orchestra.web import Console
+
+        status, _ = Console(self.workspace).render("/runs/nope")
+        self.assertEqual(status, 404)
+
+
+class PerformanceTest(unittest.TestCase):
+    """The criterion in #232: 200 runs and 20 000 exchanges under a second."""
+
+    def test_the_home_page_and_the_runs_table_stay_under_a_second(self) -> None:
+        import time as _time
+
+        from orchestra.web import Console
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            catalog = open_catalog(workspace)
+            for index in range(200):
+                catalog.append(session_id=f"run-{index}", actor="lead", kind="session_started",
+                               model="gpt-lead")
+                catalog.append(session_id=f"run-{index}", actor="lead", kind="session_finished",
+                               data={"status": "accepted", "units_total": 4, "units_accepted": 4,
+                                     "attempts": 4, "tokens": 1000})
+            catalog.close()
+            connection = sqlite3.connect(catalog_path(workspace))
+            try:
+                rows = []
+                for index in range(20_000):
+                    rows.append((f"run-{index % 200}", f"2026-12-30T10:00:{index % 60:02d}+00:00",
+                                 "lead", "answer", "gpt-lead", "", "", "{}", 10, 10, "x", f"h{index}"))
+                connection.executemany(
+                    "INSERT INTO exchanges (session_id, ts, actor, kind, model, prompt, response,"
+                    " data, tokens_in, tokens_out, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    rows,
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            console = Console(workspace)
+            started = _time.monotonic()
+            status, _ = console.render("/")
+            home = _time.monotonic() - started
+            started = _time.monotonic()
+            status_runs, _ = console.render("/runs?limit=25")
+            table = _time.monotonic() - started
+        self.assertEqual((status, status_runs), (200, 200))
+        self.assertLess(home, 1.0, f"the home page took {home:.2f}s")
+        self.assertLess(table, 1.0, f"the runs table took {table:.2f}s")

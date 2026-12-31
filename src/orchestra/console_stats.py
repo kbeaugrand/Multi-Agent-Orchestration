@@ -307,6 +307,114 @@ def _read(connection: sqlite3.Connection, moment: datetime, recent: int) -> Over
     )
 
 
+@dataclass(frozen=True)
+class RunsQuery:
+    """What the runs table asks for: a filter, a sort, a page. All of it URL-shaped."""
+
+    text: str = ""
+    status: str = ""
+    model: str = ""
+    since: str = ""
+    until: str = ""
+    errors_only: bool = False
+    min_tokens: int = 0
+    min_duration_s: float = 0.0
+    sort: str = "started"
+    limit: int = 25
+    offset: int = 0
+
+
+SORTS = ("started", "tokens", "duration", "units", "status")
+
+
+def runs(workspace: Path, query: RunsQuery, *, now: datetime | None = None) -> tuple[list[RunRow], int]:
+    """One page of runs, and how many matched. Filtering in SQL, paging in SQL.
+
+    The page a person can bookmark is the page they see: every filter is a parameter, and this
+    function is the only place that turns those parameters into SQL.
+    """
+    moment = now or _now()
+    connection = None
+    try:
+        connection = _connect(workspace)
+    except sqlite3.Error:
+        connection = None
+    if connection is None:
+        return [], 0
+    clauses: list[str] = []
+    values: list[Any] = []
+    if query.text.strip():
+        clauses.append("(lower(task) LIKE ? OR lower(id) LIKE ?)")
+        needle = f"%{query.text.strip().lower()}%"
+        values.extend([needle, needle])
+    if query.status.strip():
+        clauses.append("status = ?")
+        values.append(query.status.strip())
+    if query.model.strip():
+        clauses.append("(model_lead = ? OR model_worker = ?)")
+        values.extend([query.model.strip(), query.model.strip()])
+    if query.since.strip():
+        clauses.append("started_at >= ?")
+        values.append(query.since.strip())
+    if query.until.strip():
+        clauses.append("started_at <= ?")
+        values.append(query.until.strip())
+    if query.errors_only:
+        marks = ", ".join("?" for _ in SUCCESS_STATUSES)
+        clauses.append(f"ended_at IS NOT NULL AND status NOT IN ({marks})")
+        values.extend(sorted(SUCCESS_STATUSES))
+    if query.min_tokens:
+        clauses.append("tokens >= ?")
+        values.append(int(query.min_tokens))
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    order = {
+        "started": "started_at DESC",
+        "tokens": "tokens DESC",
+        "duration": "started_at DESC",
+        "units": "units_accepted DESC",
+        "status": "status ASC, started_at DESC",
+    }.get(query.sort, "started_at DESC")
+    try:
+        total = int(connection.execute(
+            f"SELECT COUNT(*) AS n FROM sessions{where}", values  # noqa: S608 - clauses are literals
+        ).fetchone()["n"])
+        rows = [
+            dict(row) for row in connection.execute(
+                f"SELECT * FROM sessions{where} ORDER BY {order} LIMIT ? OFFSET ?",  # noqa: S608
+                [*values, max(1, min(200, query.limit)), max(0, query.offset)],
+            )
+        ]
+    except sqlite3.Error:
+        return [], 0
+    finally:
+        connection.close()
+    out: list[RunRow] = []
+    for session in rows:
+        started = _parse(str(session.get("started_at", "")))
+        ended = _parse(str(session.get("ended_at") or ""))
+        duration = max(0.0, ((ended or moment) - started).total_seconds()) if started else 0.0
+        if query.min_duration_s and duration < query.min_duration_s:
+            continue
+        out.append(
+            RunRow(
+                id=str(session.get("id", "")),
+                task=str(session.get("task", "")),
+                status=str(session.get("status", "")),
+                started_at=str(session.get("started_at", "")),
+                duration_s=duration,
+                units_total=int(session.get("units_total") or 0),
+                units_accepted=int(session.get("units_accepted") or 0),
+                attempts=int(session.get("attempts") or 0),
+                tokens=int(session.get("tokens") or 0),
+                models=", ".join(sorted(
+                    {str(session.get("model_lead") or ""), str(session.get("model_worker") or "")} - {""}
+                )),
+                running=not ended,
+            )
+        )
+    return out, total
+
+
 def human_duration(seconds: float) -> str:
     """A duration a person reads at a glance: 8s, 4m12s, 2h05m."""
     total = int(max(0.0, seconds))

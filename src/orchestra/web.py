@@ -23,6 +23,7 @@ import os as _os
 import re
 import sqlite3
 import time
+import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -525,6 +526,109 @@ class Console:
 <table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tokens</th>
 <th>duration</th><th>models</th></tr></thead><tbody>{rows}</tbody></table>"""
         return Page("Flight deck", body, "home")
+
+    def page_runs(self, query_string: str = "") -> Page:
+        """Every run, filtered the way a person filters: one URL, one page of rows (#232)."""
+        from .console_stats import RunsQuery, human_duration, human_tokens, runs
+
+        params = urllib.parse.parse_qs(query_string, keep_blank_values=False)
+
+        def one(name: str, default: str = "") -> str:
+            return (params.get(name) or [default])[0]
+
+        def number(name: str, default: int) -> int:
+            try:
+                return int(one(name, str(default)) or default)
+            except ValueError:
+                return default
+
+        try:
+            limit = max(1, min(200, number("limit", 25)))
+        except ValueError:  # pragma: no cover - number() already guards
+            limit = 25
+        offset = max(0, number("offset", 0))
+        query = RunsQuery(
+            text=one("q"),
+            status=one("status"),
+            model=one("model"),
+            since=one("since"),
+            until=one("until"),
+            errors_only=one("errors") in {"1", "true", "yes"},
+            min_tokens=number("min_tokens", 0),
+            min_duration_s=float(number("min_duration", 0)),
+            sort=one("sort", "started"),
+            limit=limit,
+            offset=offset,
+        )
+        rows, total = runs(self.workspace, query)
+
+        def link(**overrides: object) -> str:
+            kept = {
+                "q": query.text, "status": query.status, "model": query.model,
+                "since": query.since, "until": query.until,
+                "errors": "1" if query.errors_only else "",
+                "min_tokens": str(query.min_tokens or ""),
+                "min_duration": str(int(query.min_duration_s) or ""),
+                "sort": query.sort, "limit": str(limit), "offset": str(offset),
+            }
+            kept.update({key: str(value) for key, value in overrides.items()})
+            pairs = [f"{key}={urllib.parse.quote(value)}" for key, value in kept.items() if value]
+            return "/runs?" + "&".join(pairs)
+
+        body_rows = "".join(
+            f"""<tr>
+  <td><a href="/runs/{esc(run.id)}"><span class="mono">{esc(run.id)}</span></a></td>
+  <td>{status_pill(run.status)}</td>
+  <td class="task">{esc(run.task[:110])}</td>
+  <td>{esc(run.units_accepted)}/{esc(run.units_total)}</td>
+  <td>{esc(run.attempts)}</td>
+  <td>{human_tokens(run.tokens)}</td>
+  <td>{human_duration(run.duration_s)}</td>
+  <td class="mono muted">{esc(run.models)}</td>
+  <td class="muted">{esc(run.started_at)}</td>
+</tr>"""
+            for run in rows
+        ) or '<tr><td colspan="9" class="muted">no run matches these filters</td></tr>'
+
+        first = offset + 1 if rows else 0
+        last = offset + len(rows)
+        pager = f'<p class="muted">{first}-{last} of {total} run(s).'
+        if offset > 0:
+            pager += f' <a href="{esc(link(offset=max(0, offset - limit)))}">previous</a>'
+        if last < total:
+            pager += f' <a href="{esc(link(offset=offset + limit))}">next</a>'
+        pager += "</p>"
+
+        status_options = "".join(
+            f'<option value="{esc(name)}"{" selected" if query.status == name else ""}>'
+            f'{esc(name) or "any status"}</option>'
+            for name in ("", "running", "accepted", "failed")
+        )
+        sort_options = "".join(
+            f'<option value="{name}"{" selected" if query.sort == name else ""}>{name}</option>'
+            for name in ("started", "tokens", "units", "status")
+        )
+        body = f"""<h1>Runs</h1>
+<form method="get" action="/runs" class="filters">
+  <input type="search" name="q" value="{esc(query.text)}" placeholder="task or run id" />
+  <select name="status">
+    {status_options}
+  </select>
+  <input type="text" name="model" value="{esc(query.model)}" placeholder="model" size="10" />
+  <input type="text" name="since" value="{esc(query.since)}" placeholder="since (ISO)" size="12" />
+  <input type="text" name="until" value="{esc(query.until)}" placeholder="until (ISO)" size="12" />
+  <label><input type="checkbox" name="errors" value="1"{" checked" if query.errors_only else ""} /> errors only</label>
+  <input type="number" name="min_tokens" value="{query.min_tokens or ''}" placeholder="min tokens" size="6" />
+  <select name="sort">
+    {sort_options}
+  </select>
+  <button type="submit">filter</button>
+</form>
+{pager}
+<table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tries</th><th>tokens</th>
+<th>duration</th><th>models</th><th>started</th></tr></thead><tbody>{body_rows}</tbody></table>
+{pager}"""
+        return Page("Runs", body, "runs")
 
     def _pending_credentials(self) -> int:
         """How many credential requests are waiting for a person, for the flight deck."""
@@ -1362,6 +1466,16 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             return 200, self._shell(self.page_home())
         if route == "/sessions":
             return 200, self._shell(self.page_sessions())
+        if route == "/runs":
+            return 200, self._shell(self.page_runs(urlparse(path).query))
+        if route == "/api/runs":
+            return 200, self._api_runs(urlparse(path).query)
+        if route.startswith("/runs/"):
+            run_id = route.split("/", 2)[2]
+            page = self.page_session(run_id)
+            if page is None:
+                return 404, self._shell(Page("Not found", "<p>unknown run</p>"))
+            return 200, self._shell(page)
         if route == "/api/overview":
             from .console_stats import overview
 
@@ -1394,6 +1508,39 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         if route.startswith("/api/"):
             return 200, json.dumps(self.api(route), indent=2)
         return 404, self._shell(Page("Not found", "<p>no such page</p>"))
+
+    def _api_runs(self, query_string: str) -> str:
+        """The runs table as JSON: the same filters, the same rows, asserted by tests."""
+        from .console_stats import RunsQuery, runs
+
+        params = urllib.parse.parse_qs(query_string, keep_blank_values=False)
+
+        def one(name: str, default: str = "") -> str:
+            return (params.get(name) or [default])[0]
+
+        def number(name: str, default: int) -> int:
+            try:
+                return int(one(name, str(default)) or default)
+            except ValueError:
+                return default
+
+        rows, total = runs(self.workspace, RunsQuery(
+            text=one("q"), status=one("status"), model=one("model"), since=one("since"),
+            until=one("until"), errors_only=one("errors") in {"1", "true", "yes"},
+            min_tokens=number("min_tokens", 0), min_duration_s=float(number("min_duration", 0)),
+            sort=one("sort", "started"), limit=number("limit", 25), offset=number("offset", 0),
+        ))
+        return json.dumps({
+            "total": total,
+            "count": len(rows),
+            "runs": [
+                {"id": r.id, "task": r.task, "status": r.status, "started_at": r.started_at,
+                 "duration_s": round(r.duration_s, 3), "units_total": r.units_total,
+                 "units_accepted": r.units_accepted, "attempts": r.attempts,
+                 "tokens": r.tokens, "models": r.models, "running": r.running}
+                for r in rows
+            ],
+        }, indent=2)
 
     def _published_page(self, run_id: str) -> tuple[int, str]:
         """Serve a page the run published, fetched from the store on demand.
