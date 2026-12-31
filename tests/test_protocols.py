@@ -20,6 +20,7 @@ from orchestra.protocols import (
     Protocol,
     Protocols,
 )
+from orchestra.webproxy import decide, parse_allowlist
 from orchestra.webrefusal import LAYERS
 
 
@@ -98,6 +99,19 @@ class AllowlistTest(unittest.TestCase):
         self.assertTrue(self.protocols.decide("imap", "imap.gmail.com", 993, allowlist=allowlist).allowed)
         self.assertTrue(self.protocols.decide("smtp", "smtp.gmail.com", 587, allowlist=allowlist).allowed)
         self.assertTrue(self.protocols.decide("https", "example.com", 443, allowlist=allowlist).allowed)
+
+    def test_the_suggested_web_fix_is_a_form_the_proxy_reads(self) -> None:
+        refused = self.protocols.decide("https", "example.com", 443, allowlist="")
+        self.assertEqual(refused.fix, "add example.com:443 to ORCH_WEB_ALLOWED_HOSTS")
+        entry = refused.fix.split()[1]
+        self.assertTrue(decide(parse_allowlist(entry), "example.com", 443)[0])
+        # The proxy skips a scheme entry, so the decision must not accept it for the web either.
+        self.assertFalse(
+            self.protocols.decide("https", "example.com", 443, allowlist="https://example.com").allowed
+        )
+
+    def test_a_bare_constructor_is_closed_to_mail(self) -> None:
+        self.assertEqual(Protocols().enabled, ("http", "https"))
 
     def test_the_imap_entry_does_not_open_smtp(self) -> None:
         decision = self.protocols.decide(

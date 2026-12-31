@@ -15,8 +15,9 @@ Three rules, and they are the whole design:
   declaration can ship without opening anything;
 * **the allowlist carries the protocol**: ``imap://imap.gmail.com:993`` is allowed for IMAP and
   nothing else, so a host reachable over HTTPS is not thereby reachable over IMAP;
-* **one decision function**: :meth:`Protocols.decide` is what the proxy, the clients and the
-  fetch door ask, so the allowlist cannot mean two things in two places.
+* **one decision function**: :meth:`Protocols.decide` answers for every protocol. The web proxy
+  and ``webfetch`` still call :func:`orchestra.webproxy.decide` directly; moving them here, and
+  adding the clients, is the next slice of #236.
 """
 
 from __future__ import annotations
@@ -86,6 +87,8 @@ SMTP = Protocol(
     operations=("send",),
 )
 DECLARED: tuple[Protocol, ...] = (HTTP, HTTPS, IMAP, SMTP)
+#: What is enabled when a deployment names nothing: the web, as before protocols existed.
+WEB: tuple[str, ...] = (HTTP.name, HTTPS.name)
 
 
 @dataclass(frozen=True)
@@ -115,14 +118,6 @@ def _split(entry: str) -> tuple[str, str]:
     return "", text
 
 
-def _host_port(entry: str) -> tuple[str, int | None]:
-    """``imap.gmail.com:993`` into (imap.gmail.com, 993); a bare host has no port."""
-    host, _, port = entry.rpartition(":")
-    if not host or not port.isdigit():
-        return entry.strip("[]").strip(), None
-    return host.strip("[]").strip(), int(port)
-
-
 class Protocols:
     """The declarations a deployment runs with, and the one decision function over them."""
 
@@ -134,8 +129,7 @@ class Protocols:
     ) -> None:
         self._declared = {protocol.name: protocol for protocol in declared}
         self._enabled = (
-            tuple(self._declared) if enabled is None
-            else tuple(name.strip().lower() for name in enabled)
+            WEB if enabled is None else tuple(name.strip().lower() for name in enabled)
         )
 
     @classmethod
@@ -146,7 +140,7 @@ class Protocols:
         if not raw:
             # Nothing named means the web alone, which is what every deployment did before
             # protocols existed: an upgrade must not open a mailbox port by itself.
-            return cls(enabled=("http", "https"))
+            return cls()
         names = tuple(
             part.strip().lower() for part in raw.replace(";", ",").split(",") if part.strip()
         )
@@ -170,16 +164,16 @@ class Protocols:
     def allowlist_for(self, protocol: str, allowlist: str) -> str:
         """The entries of an allowlist that were written for this protocol.
 
-        A ``scheme://host:port`` entry means that protocol and no other, so a host allowed for
-        HTTPS is not thereby allowed for IMAP. A bare ``host:port`` entry means the web, which is
-        what the allowlist meant before protocols existed.
+        A bare ``host:port`` entry means the web, which is what the allowlist meant before
+        protocols existed and the only form the web proxy reads. Every other protocol needs a
+        ``scheme://host:port`` entry, so a host allowed for HTTPS is not thereby allowed for IMAP.
         """
         kept: list[str] = []
         for chunk in allowlist.replace(";", ",").split(","):
             scheme, rest = _split(chunk)
             if not rest:
                 continue
-            if scheme == protocol or not scheme and protocol in {"http", "https"}:
+            if scheme == ("" if protocol in WEB else protocol):
                 kept.append(rest)
         return ",".join(kept)
 
@@ -219,9 +213,8 @@ class Protocols:
         narrowed = self.allowlist_for(name, allowlist)
         allowed, why = decide_host(parse_allowlist(narrowed), host, chosen)
         if not allowed:
+            entry = f"{host}:{chosen}" if name in WEB else f"{name}://{host}:{chosen}"
             return Decision(
-                False, "allowlist", f"{name}: {why}",
-                f"add {name}://{host}:{chosen} to {ENV_ALLOWED} (the scheme makes the entry "
-                f"protocol-specific; a bare host:port entry allows the web only)",
+                False, "allowlist", f"{name}: {why}", f"add {entry} to {ENV_ALLOWED}",
             )
         return Decision(True, "", why)
