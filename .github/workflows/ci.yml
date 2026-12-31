@@ -566,6 +566,24 @@ jobs:
       - name: build the store-init image
         # The same image the stack runs as `registry-bucket` and `registry-token`.
         run: docker build -f docker/Dockerfile --target bucket -t orchestra-bucket:ci .
+      - name: the registry's credentials can write to its bucket
+        run: |
+          # Before blaming the plugin: prove, from inside the network and with the registry's own
+          # credentials, that an object can land in the bucket. The plugin's startup failure reads
+          # as "NotFound: UnknownError" whatever the real cause, so this is the fact that separates
+          # a credential or bucket problem from a plugin configuration one.
+          docker run --rm --network ci-registry \
+            -e AWS_ACCESS_KEY_ID=ci-registry-access \
+            -e AWS_SECRET_ACCESS_KEY=ci-registry-secret \
+            -e AWS_DEFAULT_REGION=us-east-1 \
+            --entrypoint /bin/sh amazon/aws-cli:latest -c '
+              set -e
+              echo probe > /tmp/probe.txt
+              aws --endpoint-url http://seaweedfs:8333 s3api put-object \
+                --bucket mcp --key registry/probe.txt --body /tmp/probe.txt
+              aws --endpoint-url http://seaweedfs:8333 s3api head-object \
+                --bucket mcp --key registry/probe.txt
+            '
       - name: start the registry
         run: |
           docker run -d --name registry --network ci-registry -p 4873:4873 \
