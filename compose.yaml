@@ -911,6 +911,14 @@ services:
       - type: volume
         source: runtasks
         target: /tasks
+      # The servers that are installed (#252). Read-only: the console lists them and never
+      # installs one, because installing runs someone else's code and stays a decision.
+      - type: volume
+        source: workspace
+        target: /workspace/mcp
+        read_only: true
+        volume:
+          subpath: mcp
     networks:
       - console
       # Read-only use of the graph, for the memory page. The console already reads the
@@ -940,6 +948,11 @@ services:
       # Where the task inbox is, for both sides of "start a run": the console writes here, and
       # run-supervisor reads here. One name, so the two cannot disagree.
       ORCH_CONSOLE_TASKS: /tasks
+      # Where the installed servers are, and the index of the ones that could be installed.
+      # Both, or the MCP page can only say "none installed" whatever the deployment holds: it
+      # reads the directory, and the index is the answer to "what is available" (#252).
+      ORCH_MCP_DIR: /workspace/mcp
+      ORCH_MCP_INDEX: /data/mcp/index.json
       ORCH_VAULT_REQUEST_URL: "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
       # What a million tokens cost, for the analytics page. Empty is a legitimate setting: the
       # page then shows tokens and says cost is not configured, rather than a confident zero.

@@ -286,6 +286,7 @@ class Console:
         fired_dir: Path | None = None,
         mcp_dir: Path | None = None,
         queue_dir: Path | None = None,
+        mcp_index: Path | None = None,
     ) -> None:
         self.workspace = Path(workspace)
         self.catalog_path = catalog_path(self.workspace)
@@ -293,6 +294,10 @@ class Console:
         self.schedule_dir = schedule_dir
         self.fired_dir = fired_dir
         self.mcp_dir = mcp_dir
+        #: The repository's index of MCP servers that exist but are not installed. Without it
+        #: the page could only ever say "none installed", which is true and useless: the person
+        #: reads an empty page as "there is nothing to install" (#252).
+        self.mcp_index = mcp_index
         #: Where a run writes a credential request (#229). The console only reads it, and it
         #: is where the person finds the link to the one page that writes the vault.
         self.queue_dir = queue_dir
@@ -1591,18 +1596,72 @@ in the run. {len(requests)} request(s) waiting.</p>
 <tbody>{shot_rows or '<tr><td colspan="3" class="muted">none</td></tr>'}</tbody></table>"""
         return Page("Web", body, "web")
 
+    def _mcp_available(self) -> list[dict[str, Any]]:
+        """The index as rows: what could be installed, whether it is, and what it needs."""
+        from . import mcp as mcpmod
+
+        if not self.mcp_index:
+            return []
+        return [
+            {
+                "name": manifest.name,
+                "version": manifest.version,
+                "transport": manifest.transport,
+                "network": manifest.network,
+                "description": manifest.description,
+                "image": manifest.image,
+                "secrets": list(manifest.secrets),
+            }
+            for manifest in mcpmod.search(Path(self.mcp_index), "")
+        ]
+
     def page_mcp(self) -> Page:
-        """Installed MCP servers, and what they were asked to do."""
+        """What can be installed, what is, and what they were asked to do.
+
+        The installed list alone was the page, and it is empty until somebody installs
+        something - so a person with five servers in the index and nothing installed saw an
+        empty page and reported MCP as broken (#252). The index is the answer to "what is
+        available", and it is a file this repository ships.
+        """
         from . import mcp as mcpmod
 
         servers = mcpmod.installed(Path(self.mcp_dir)) if self.mcp_dir else []
+        installed = {str(row.get("name", "")) for row in servers}
         server_rows = "".join(
             f"<tr><td>{esc(str(row.get('name', '')))}</td><td>{esc(str(row.get('version', '')))}</td>"
             f"<td>{esc(str(row.get('transport', '')))}</td>"
-            f"<td>{esc(str(row.get('manifest_sha256', ''))[:12])}</td>"
+            f"<td>{esc(str(row.get('manifest_sha256', '')))[:12]}</td>"
             f"<td>{esc(str(row.get('approved_by', '')))}</td></tr>"
             for row in servers
         )
+        available = self._mcp_available()
+        available_rows = ""
+        for row in available:
+            state = "installed" if row["name"] in installed else "not installed"
+            needs = [row["network"] if row["network"] != "none" else ""]
+            if row["image"]:
+                needs.append(f"image {row['image']}")
+            if row["secrets"]:
+                needs.append("secrets " + ", ".join(row["secrets"]))
+            available_rows += (
+                f"<tr><td>{esc(row['name'])}</td><td>{esc(row['version'])}</td>"
+                f"<td>{esc(row['transport'])}</td><td>{esc(' / '.join(n for n in needs if n) or '-')}</td>"
+                f"<td>{esc(state)}</td></tr>"
+            )
+        if not self.mcp_index:
+            index_note = (
+                '<p class="pill warn">This console was not told where the index is '
+                "(ORCH_MCP_INDEX), so it can only list what is already installed.</p>"
+            )
+        elif not available:
+            index_note = '<p class="muted">The index at ' + esc(str(self.mcp_index)) + " holds no servers.</p>"
+        else:
+            index_note = (
+                f'<p class="muted">{len(available)} server(s) in the index, {len(installed)} installed. '
+                "Installing one runs code this repository did not write, so it stays a decision: "
+                "<code>orchestra mcp install --name NAME</code> asks first, and a run asks through the "
+                "console before it uses one.</p>"
+            )
         calls = self._mcp_calls()
         call_rows = ""
         for row in calls:
@@ -1614,6 +1673,11 @@ in the run. {len(requests)} request(s) waiting.</p>
                 f"<td>{payload.get('duration_ms', '')} ms</td></tr>"
             )
         body = f"""<h1>MCP servers</h1>
+<h2>Available</h2>
+{index_note}
+<table><thead><tr><th>name</th><th>version</th><th>transport</th><th>needs</th><th>state</th></tr></thead>
+<tbody>{available_rows or '<tr><td colspan="5" class="muted">nothing in the index</td></tr>'}</tbody></table>
+<h2>Installed</h2>
 <p class="muted">Installed with a decision, hashed at install time, and run in a sibling
 container through the same queue a unit uses. {len(servers)} server(s).</p>
 <table><thead><tr><th>name</th><th>version</th><th>transport</th><th>sha256</th><th>approved by</th></tr></thead>
@@ -2243,12 +2307,14 @@ def serve(workspace: Path, host: str = "127.0.0.1", port: int = 8080) -> Threadi
     schedule_dir = _os.environ.get("ORCH_SCHEDULE_DIR", "").strip()
     fired_dir = _os.environ.get("ORCH_SCHEDULE_FIRED_DIR", "").strip()
     mcp_dir = _os.environ.get("ORCH_MCP_DIR", "").strip()
+    mcp_index = _os.environ.get("ORCH_MCP_INDEX", "").strip()
     queue_dir = _os.environ.get("ORCH_QUEUE_DIR", "").strip()
     console = Console(
         workspace,
         schedule_dir=Path(schedule_dir) if schedule_dir else None,
         fired_dir=Path(fired_dir) if fired_dir else None,
         mcp_dir=Path(mcp_dir) if mcp_dir else None,
+        mcp_index=Path(mcp_index) if mcp_index else None,
         queue_dir=Path(queue_dir) if queue_dir else None,
     )
     # No catalogue yet is not a reason to refuse to start: the console opens what exists, shows
