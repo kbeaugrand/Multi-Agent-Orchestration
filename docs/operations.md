@@ -15,7 +15,7 @@
 | `docker compose --profile llm run --rm orchestra-llm-cli netcheck` | Show what the container can actually reach |
 | `make netcheck` | Same probe, without Docker |
 | `docker compose --profile demo run --rm orchestra-cli catalog` | Sessions, agents, skills and the chain head |
-| `make docker-up` | The stack, with the read-only console on http://127.0.0.1:8080 |
+| `make docker-up` | The stack, with the console on http://127.0.0.1:8080 |
 | `orchestra serve` | Start the stack the way `chat --start` does, print the console URL, and return with the services still up |
 | `orchestra serve --local [--workspace PATH]` | The console over a directory on this machine, in the foreground (`ORCH_WORKSPACE`, `/workspace` by default) |
 | `orchestra stack status` | Which stack services are running, and what to run when one is not |

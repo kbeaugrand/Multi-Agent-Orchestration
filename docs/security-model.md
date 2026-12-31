@@ -140,9 +140,28 @@ assumed.
 `http://127.0.0.1:8080`. It is the only container in this repository that publishes a
 port, and this page used to claim there were none - so here is exactly what changed.
 
-Kept: no Docker socket, no `queue`, `schedule` or `fired` volume, no agent network, a
-read-only root, `cap_drop: ALL`, and a server that opens the catalog read-only and
-never appends. It cannot change a run through its API; it can only show one.
+Kept: no Docker socket, no agent network, a read-only root, `cap_drop: ALL`, and a
+server that opens the catalog read-only and never appends to it.
+
+**What it can write, since #243.** Two routes, and each answers a question a person asked
+from the page: `POST /runs/new` writes a task file, and `POST /chat/<id>` writes a turn.
+Both carry a CSRF token issued at server start and embedded in the form, and both check the
+`Origin` header against the `Host` the request arrived on, so a page on another origin
+cannot post to the loopback port even if it guesses the token. A refusal writes nothing.
+
+**What it still cannot do.** It cannot name a container: the form carries the task and
+nothing else, and the written file holds `task`, `source` and `created_at` - no image, no
+argv, no role, no environment. It cannot start one either: the task file is the queue's
+inbox, and the trigger is the only thing that turns a task into a container. It cannot
+write the catalog. It holds no vault credential: it shows the link a run asked for, and
+the one page that writes the vault is the vault's own.
+
+**Why the mount is read-write.** The catalog is a WAL database and needs a shared-memory
+file next to it; and the two routes above write a task and a turn. The narrowness is in the
+process, not in the mount: `orchestra.web` imports neither `subprocess`, nor `docker`, nor
+`orchestra.queue`, nor `orchestra.vault`, and `tests/test_console_limits.py` asserts that,
+the three-field task file, the two write routes, and that a page and a POST leave the
+catalog byte-identical.
 
 Not kept: the workspace mount is read-write. The catalog is a WAL database, so SQLite
 needs a shared-memory file next to it, and a read-only mount answers "unable to open
@@ -363,7 +382,7 @@ and its own entry point under `src/orchestra/entrypoints/`.
 | `orchestra-demo:local` | the agent runtime: the lead, the workers, the verifier, the memory review, the MCP client, the vault and store clients | nothing about the console or the proxy; it holds no socket |
 | `orchestra-trigger:local` | the trigger, plus the Docker client | plan, remember or read a run: it has no agent code, no vault client and no memory |
 | `orchestra-scheduler:local` | the schedule loop | plan a task, or start a container: no agent code, no socket |
-| `orchestra-console:local` | the read-only console | import `orchestra.agents`: the package is not in the image |
+| `orchestra-console:local` | the console: it shows runs, and starts or answers one | import `orchestra.agents`: the package is not in the image |
 | `orchestra-relay:local` | the model relay | anything but forward one target: one module, standard library only |
 | `orchestra-proxy:local` | the allowlist proxy | anything but apply its rules: one module, no store, no vault |
 | `orchestra-identities:local` | writing the store's identities file | run anything else: it writes one document and exits |
