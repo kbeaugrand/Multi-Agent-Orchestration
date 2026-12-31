@@ -201,11 +201,17 @@ FROM verdaccio/verdaccio:7.2.1@sha256:066adb1fff3cb19118d2a67165f59b12cf32b2d54f
 ARG REGISTRY_S3_PLUGIN_VERSION=12.1.3
 
 USER root
-RUN mkdir -p /verdaccio/plugins \
- && cd /verdaccio/plugins \
+# Installed next to Verdaccio itself, not only in its plugin directory: the registry resolves a
+# storage plugin through Node's own module resolution, and a package sitting in
+# `/verdaccio/plugins/node_modules` was not found ("package not found, try to install
+# verdaccio-aws-s3-storage with a package manager") even with `plugins:` pointing there. The
+# registry then kept packages in local storage, which reads as a working registry until the
+# container is replaced.
+RUN global=$(npm root -g) \
+ && cd "$global" \
  && npm install --no-fund --no-audit --omit=dev \
         "verdaccio-aws-s3-storage@${REGISTRY_S3_PLUGIN_VERSION}" \
- && chown -R 10001:65533 /verdaccio/plugins
+ && chown -R 10001:65533 "$global"
 
 USER 10001
 
