@@ -282,6 +282,10 @@ services:
         condition: service_started
       # The proxy carries the web for this run's lead, so it comes up with the run (#210).
       webproxy: {condition: service_started}
+      # A run can ask for an MCP server, and the publisher is what acts on the approval (#260). A
+      # `compose run orchestra demo` starts only this service's dependencies, so without this the
+      # first approval would wait for a publisher nobody started.
+      mcp-publisher: {condition: service_started}
     environment: &demo-environment
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
@@ -360,10 +364,9 @@ services:
       dockerfile: docker/Dockerfile
       target: bucket
     image: orchestra-bucket:local
-    # The same profile as the registry it prepares: a service without one is part of every project,
-    # and compose then refuses the whole file - "service registry-token depends on undefined service
-    # registry" - because the registry is only there under this profile (#260).
-    profiles: ["demo"]
+    # No profile: the registry is infrastructure, like the store and the trigger. A stack that runs
+    # the console needs it - a run asks the publisher for a server, and a publisher with no registry
+    # has nowhere to put it - and a profiled service is one a person has to know to add (#260).
     command:
       - "--bucket"
       - "${ORCH_REGISTRY_BUCKET:-mcp}"
@@ -398,9 +401,7 @@ services:
       dockerfile: docker/Dockerfile
       target: bucket
     image: orchestra-bucket:local
-    # Same reason as `registry-bucket`: it depends on the registry, which only exists in this
-    # profile.
-    profiles: ["demo"]
+    # Same reason as `registry-bucket`: no profile, because the registry it registers with has none.
     entrypoint: ["python", "-m", "orchestra.entrypoints.registry_token"]
     restart: "no"
     read_only: true
@@ -432,7 +433,6 @@ services:
       dockerfile: docker/Dockerfile
       target: registry
     image: orchestra-registry:local
-    profiles: ["demo"]
     read_only: true
     tmpfs:
       - /tmp:size=16m,noexec,nosuid,mode=1777
@@ -483,7 +483,6 @@ services:
     # service building `orchestra-demo:local` with a different definition is exactly the kind of
     # drift compose cannot reconcile (#165 keeps one image per role).
     <<: *orchestra
-    profiles: ["demo"]
     command: ["python", "-m", "orchestra.entrypoints.mcp_publisher"]
     # The mailbox, and nothing else: requests are written by the approval path, answers by this
     # process. Overriding the list replaces the anchor's, so the workspace root is not mounted.

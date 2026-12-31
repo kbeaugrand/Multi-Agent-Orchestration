@@ -74,8 +74,16 @@ def main(argv: list[str] | None = None) -> int:
         "ORCH_REGISTRY_TOKEN", ""
     ).strip()
     if not secret:
-        print("registry-token: no registry secret in the environment", file=sys.stderr)
-        return 2
+        # Not a failure: a stack without the token is a stack where nobody can publish, which is the
+        # safe default and the registry itself starts fine. Refusing here would keep the registry
+        # from starting at all - and a container that never appears is a worse answer than a
+        # publisher that refuses each request with this reason (#260).
+        print(
+            "registry-token: ORCH_REGISTRY_TOKEN is empty, so the publisher has no account and "
+            "nothing can be published; set it in .env and restart this service",
+            file=sys.stderr,
+        )
+        return 0
     try:
         _wait_for(registry)
         token = _register(registry, secret)

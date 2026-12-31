@@ -548,6 +548,13 @@ cp .env.example .env
 #                              it empty and that page is simply not started (#229)
 ```
 
+**The MCP registry** comes with the stack, whatever profile you start: Verdaccio with its bucket,
+the `mcp-publisher` that is the only thing allowed to put a package in it, and the one account the
+publisher publishes with. It needs `ORCH_REGISTRY_TOKEN`; without it the stack still starts, but
+nothing can be published and the publisher says so on every request. Check it with
+`docker compose ps registry mcp-publisher`, and read what it did with
+`docker compose logs mcp-publisher`.
+
 The page that writes the vault is published on `127.0.0.1:8099` (`ORCH_VAULT_REQUEST_PORT`).
 When a run needs a password it cannot get any other way, it writes a request, shows you a link
 on the console, and waits; you fill the form, the value goes into the vault and never through
