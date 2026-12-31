@@ -664,7 +664,9 @@ jobs:
           # A second client installs it from the internal registry: the package is there.
           mkdir -p /tmp/install && cd /tmp/install
           npm pack @modelcontextprotocol/server-filesystem@2.6.0 --registry http://localhost:4873
-          tar -tzf modelcontextprotocol-server-filesystem-2.6.0.tgz | head -5
+          # `|| true`: head closes the pipe, tar reports a write error for it, and `set -e` would
+          # fail the step on a listing that succeeded.
+          tar -tzf modelcontextprotocol-server-filesystem-2.6.0.tgz | head -5 || true
       - name: a worker installs the approved server from the registry and holds a session
         run: |
           set -euo pipefail
