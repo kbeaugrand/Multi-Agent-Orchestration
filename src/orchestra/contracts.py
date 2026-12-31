@@ -40,6 +40,11 @@ KNOWN_TOOLS: frozenset[str] = frozenset(
         "audit.classify",
         "code.run",
         "web.fetch",
+        # A mailbox is reached on its own protocol, and only with a grant (#236).
+        "mail.list",
+        "mail.search",
+        "mail.fetch",
+        "mail.send",
     }
 )
 
@@ -59,6 +64,13 @@ TOOL_DOCS: dict[str, str] = {
     ),
     "code.run": 'args {"script": "<python source>", "timeout_s": 30}: run Python offline in a scratch '
     "directory; returns exit code, stdout, stderr and created files",
+    "mail.list": 'args {"folder": "INBOX"}: the folders of the mailbox the contract grants',
+    "mail.search": 'args {"text": "invoice", "folder": "INBOX"}: message numbers whose text '
+    "matches, in a folder opened read-only",
+    "mail.fetch": 'args {"id": "12", "folder": "INBOX"}: one message, by number, read without '
+    "marking it seen",
+    "mail.send": 'args {"to": ["you@example.com"], "subject": "...", "body": "..."}: send to a '
+    "recipient the contract names, and to no other",
     "web.fetch": 'args {"url": "https://host/path", "method": "GET", "body": "", '
     '"content_type": "application/json", "selectors": {"password": "#pass"}, "submit": "#go", '
     '"credential": "<request id>"}: call one URL through the allowlisted proxy; returns '
