@@ -1378,7 +1378,7 @@ jobs:
           '
       - name: keep what the browser server said
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mcp-browser-output
           path: mcp-browser.log
@@ -1386,7 +1386,7 @@ jobs:
 
       - name: keep the run report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: run-report
           path: workspace/runs/**/report.md
