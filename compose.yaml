@@ -920,6 +920,9 @@ services:
       # console only builds the link a person clicks.
       ORCH_QUEUE_DIR: /queue
       ORCH_VAULT_REQUEST_URL: "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
+      # What a million tokens cost, for the analytics page. Empty is a legitimate setting: the
+      # page then shows tokens and says cost is not configured, rather than a confident zero.
+      ORCH_MODEL_PRICES: "${ORCH_MODEL_PRICES:-}"
     ports:
       - "127.0.0.1:${ORCH_CONSOLE_PORT:-8080}:8080"
     cap_drop:

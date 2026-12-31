@@ -306,6 +306,192 @@ class PerformanceTest(unittest.TestCase):
             started = _time.monotonic()
             status_runs, _ = console.render("/runs?limit=25")
             table = _time.monotonic() - started
-        self.assertEqual((status, status_runs), (200, 200))
+            started = _time.monotonic()
+            status_chart, _ = console.render("/analytics")
+            chart = _time.monotonic() - started
+        self.assertEqual((status, status_runs, status_chart), (200, 200, 200))
         self.assertLess(home, 1.0, f"the home page took {home:.2f}s")
         self.assertLess(table, 1.0, f"the runs table took {table:.2f}s")
+        self.assertLess(chart, 1.0, f"the analytics page took {chart:.2f}s")
+
+
+class AnalyticsTest(unittest.TestCase):
+    """Tokens, models, cost and errors over a window, held against a fixture (#232, slice 3)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        catalog = open_catalog(self.workspace)
+        for index in range(4):
+            catalog.append(session_id=f"run-{index}", actor="lead", kind="session_started",
+                           model="gpt-lead")
+            catalog.append(session_id=f"run-{index}", actor="lead", kind="session_finished",
+                           data={"status": "failed" if index == 1 else "accepted",
+                                 "units_total": 2, "units_accepted": 2, "attempts": 2,
+                                 "tokens": 1000})
+        catalog.close()
+        connection = sqlite3.connect(catalog_path(self.workspace))
+        try:
+            # Two days of traffic: run-0 and run-1 yesterday, run-2 and run-3 today.
+            for index in range(4):
+                started = NOW - timedelta(days=1 if index < 2 else 0, hours=1)
+                connection.execute(
+                    "UPDATE sessions SET started_at=?, ended_at=? WHERE id=?",
+                    (_iso(started), _iso(started + timedelta(minutes=2)), f"run-{index}"),
+                )
+            rows = [
+                ("run-0", "2026-12-30T09:00:00+00:00", "gpt-lead", 600, 400),
+                ("run-1", "2026-12-30T10:00:00+00:00", "gpt-lead", 200, 100),
+                ("run-2", "2026-12-31T09:00:00+00:00", "cheap-model", 1000, 500),
+                ("run-3", "2026-12-31T09:30:00+00:00", "cheap-model", 300, 200),
+            ]
+            connection.executemany(
+                "INSERT INTO exchanges (session_id, ts, actor, kind, model, prompt, response, data,"
+                " tokens_in, tokens_out, prev_hash, hash) VALUES (?,?, 'lead','answer',?,'','','{}',"
+                " ?,?, 'x', ?)",
+                [(run, ts, model, tokens_in, tokens_out, f"h{index}")
+                 for index, (run, ts, model, tokens_in, tokens_out) in enumerate(rows)],
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        # A failed unit with a message that carries an id and a path: two runs, one bug.
+        run_dir = self.workspace / "runs" / "run-1"
+        run_dir.mkdir(parents=True)
+        registry = sqlite3.connect(run_dir / "registry.sqlite")
+        try:
+            registry.execute("CREATE TABLE tasks (id TEXT, last_error TEXT, updated_at TEXT)")
+            registry.executemany(
+                "INSERT INTO tasks VALUES (?,?,?)",
+                [("t1", "ProviderError: HTTP 500 from /v1/chat at 09:41", "2026-12-30T10:00:00+00:00"),
+                 ("t2", "ProviderError: HTTP 500 from /v1/chat at 10:03", "2026-12-30T10:05:00+00:00")],
+            )
+            registry.commit()
+        finally:
+            registry.close()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_the_days_sum_to_the_total(self) -> None:
+        from orchestra.console_stats import analytics
+
+        stats = analytics(self.workspace, now=NOW, prices=None)
+        self.assertEqual(stats.tokens, 3300)
+        self.assertEqual(sum(day.tokens for day in stats.days), 3300)
+        self.assertEqual(len(stats.days), 30)
+        self.assertEqual(stats.days[-1].day, "2026-12-31")
+        self.assertEqual(stats.days[-1].tokens, 2000)  # run-2 and run-3
+        self.assertEqual(stats.days[-2].tokens, 1300)  # run-0 and run-1
+
+    def test_the_models_sum_to_the_total_and_their_shares_to_one(self) -> None:
+        from orchestra.console_stats import analytics
+
+        stats = analytics(self.workspace, now=NOW, prices=None)
+        self.assertEqual(sum(use.tokens for use in stats.per_model), stats.tokens)
+        self.assertAlmostEqual(sum(use.share for use in stats.per_model), 1.0)
+        lead = next(use for use in stats.per_model if use.model == "gpt-lead")
+        self.assertEqual(lead.tokens, 1300)
+        # The catalog records one exchange per appended event, so the four session events
+        # attributed to gpt-lead count here as well as the two answers.
+        self.assertEqual(lead.exchanges, 6)
+        self.assertAlmostEqual(lead.share, 1300 / 3300, places=4)
+
+    def test_failed_runs_are_counted_per_day(self) -> None:
+        from orchestra.console_stats import analytics
+
+        stats = analytics(self.workspace, now=NOW, prices=None)
+        self.assertEqual(stats.errors_total, 1)
+        self.assertEqual(stats.days[-2].errors, 1)
+        self.assertEqual(stats.days[-2].sessions, 2)
+        self.assertEqual(stats.days[-1].errors, 0)
+
+    def test_cost_is_computed_from_the_price_table(self) -> None:
+        from orchestra.console_stats import PriceTable, analytics
+
+        prices = PriceTable({"gpt-lead": (3.0, 15.0), "cheap-model": (1.0, 2.0)})
+        stats = analytics(self.workspace, now=NOW, prices=prices)
+        lead = next(cost for cost in stats.costs if cost.model == "gpt-lead")
+        # 800 in at $3/M + 500 out at $15/M
+        self.assertAlmostEqual(lead.amount or 0, 800 / 1_000_000 * 3 + 500 / 1_000_000 * 15)
+        cheap = next(cost for cost in stats.costs if cost.model == "cheap-model")
+        self.assertAlmostEqual(cheap.amount or 0, 1300 / 1_000_000 * 1 + 700 / 1_000_000 * 2)
+        self.assertAlmostEqual(stats.total_cost or 0,
+                               (lead.amount or 0) + (cheap.amount or 0))
+
+    def test_a_model_without_a_price_is_not_counted_as_free(self) -> None:
+        from orchestra.console_stats import PriceTable, analytics
+
+        stats = analytics(self.workspace, now=NOW,
+                          prices=PriceTable({"gpt-lead": (3.0, 15.0)}))
+        self.assertEqual(stats.unpriced, ("cheap-model",))
+        self.assertAlmostEqual(stats.total_cost or 0, 800 / 1_000_000 * 3 + 500 / 1_000_000 * 15)
+
+    def test_no_price_table_means_no_cost_at_all(self) -> None:
+        from orchestra.console_stats import analytics, price_table
+
+        stats = analytics(self.workspace, now=NOW, prices=price_table(""))
+        self.assertFalse(stats.prices.configured)
+        self.assertIsNone(stats.total_cost)
+        self.assertTrue(all(cost.amount is None for cost in stats.costs))
+        self.assertIsNone(stats.as_dict()["cost"]["total"])
+
+    def test_a_price_table_that_cannot_be_read_says_why(self) -> None:
+        from orchestra.console_stats import price_table
+
+        broken = price_table("{not json")
+        self.assertFalse(broken.configured)
+        self.assertIn("not valid JSON", broken.error)
+        wrong_shape = price_table('["gpt-lead"]')
+        self.assertIn("JSON object", wrong_shape.error)
+        bad_entry = price_table('{"gpt-lead": {"in": "free"}}')
+        self.assertIn("gpt-lead", bad_entry.error)
+        # One number for both directions is a legitimate table.
+        flat = price_table('{"gpt-lead": 2.5}')
+        self.assertEqual(flat.prices["gpt-lead"], (2.5, 2.5))
+
+    def test_errors_group_by_shape_not_by_timestamp(self) -> None:
+        from orchestra.console_stats import analytics, error_signature
+
+        self.assertEqual(error_signature("HTTP 500 from /v1/chat at 09:41"),
+                         error_signature("HTTP 500 from /v1/chat at 10:03"))
+        self.assertNotEqual(error_signature("HTTP 500 from /v1/chat"),
+                            error_signature("HTTP 401 from /v1/chat"))
+        self.assertEqual(error_signature("run id 9f8e7d6c-1234-5678-9abc-def012345678 lost"),
+                         "run id <id> lost")
+        stats = analytics(self.workspace, now=NOW, prices=None)
+        signature = next(sig for sig in stats.signatures
+                         if sig.signature.startswith("ProviderError"))
+        self.assertEqual(signature.count, 2)
+        # The failed run itself is a signature too: a run that dies before its units report
+        # anything is exactly the failure a person must still see.
+        self.assertTrue(any(sig.signature == "session status: failed" for sig in stats.signatures))
+
+    def test_the_page_and_the_api_agree(self) -> None:
+        import json as _json
+
+        from orchestra.web import Console
+
+        console = Console(self.workspace)
+        status, body = console.render("/api/analytics")
+        self.assertEqual(status, 200)
+        payload = _json.loads(body)
+        self.assertEqual(payload["tokens"], 3300)
+        self.assertEqual(sum(day["tokens"] for day in payload["days"]), 3300)
+        self.assertFalse(payload["cost"]["configured"])
+        self.assertIsNone(payload["cost"]["total"])
+        status, page = console.render("/analytics")
+        self.assertEqual(status, 200)
+        self.assertIn("Tokens per day", page)
+        self.assertIn("bar-in", page)
+        self.assertIn("2026-12-31", page)
+        self.assertIn("Cost is not shown", page)
+
+    def test_an_empty_workspace_is_zeroes_not_an_error(self) -> None:
+        from orchestra.console_stats import analytics
+
+        empty = analytics(self.workspace / "nothing-here", now=NOW, prices=None)
+        self.assertEqual(empty.tokens, 0)
+        self.assertEqual(empty.sessions_total, 0)
+        self.assertEqual(empty.per_model, ())
+        self.assertEqual(len(empty.days), 30)

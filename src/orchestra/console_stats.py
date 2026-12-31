@@ -18,9 +18,11 @@ Three decisions shape it:
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,11 @@ WINDOWS: tuple[tuple[str, int], ...] = (("24h", 24), ("7d", 24 * 7), ("30d", 24 
 SUCCESS_STATUSES = frozenset({"accepted", "ok", "done", "success"})
 #: A session with no end time and this status is running now.
 RUNNING = "running"
+#: A row of the ledger that can be attributed to a model. A session event is recorded as an
+#: exchange with no model and no tokens; a "(none)" row in a model table would claim a model
+#: did work, and counting it in the share would shrink every real model's share. So a row with
+#: neither a model nor tokens is not a model call, and both pages use this one definition.
+MODEL_CALL = "(model != '' OR tokens_in != 0 OR tokens_out != 0)"
 
 
 def _now() -> datetime:
@@ -238,8 +245,8 @@ def _read(connection: sqlite3.Connection, moment: datetime, recent: int) -> Over
         ModelSlice(str(row["model"] or "(none)"), int(row["exchanges"]),
                    int(row["tokens_in"] or 0), int(row["tokens_out"] or 0))
         for row in connection.execute(
-            "SELECT model, COUNT(*) AS exchanges, SUM(tokens_in) AS tokens_in,"
-            " SUM(tokens_out) AS tokens_out FROM exchanges GROUP BY model"
+            f"SELECT model, COUNT(*) AS exchanges, SUM(tokens_in) AS tokens_in,"  # noqa: S608
+            f" SUM(tokens_out) AS tokens_out FROM exchanges WHERE {MODEL_CALL} GROUP BY model"
             " ORDER BY (SUM(tokens_in) + SUM(tokens_out)) DESC"
         )
     ]
@@ -432,3 +439,393 @@ def human_tokens(count: int) -> str:
         if value >= limit:
             return f"{value / limit:.1f}{suffix}"
     return str(int(value))
+
+
+# -- analytics ---------------------------------------------------------------
+#
+# Everything below answers the questions a person asks about a week of runs rather than about
+# one run: what did it cost, which model did the work, and what keeps failing the same way.
+
+#: Prices live in the environment, as JSON of model -> {"in": x, "out": y} in dollars per
+#: million tokens. Absent means "nobody told me what a token costs", which the page says out
+#: loud; a confident zero would be worse than no number at all.
+PRICES_ENV = "ORCH_MODEL_PRICES"
+#: The page charts this many days by default. One definition, so the chart and the totals agree.
+ANALYTICS_DAYS = 30
+
+
+@dataclass(frozen=True)
+class PriceTable:
+    """What a million tokens cost, per model, or the reason that is unknown."""
+
+    prices: dict[str, tuple[float, float]] = field(default_factory=dict)
+    error: str = ""
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.prices)
+
+
+def _price_pair(price: object) -> tuple[float, float] | None:
+    if isinstance(price, dict):
+        raw_in, raw_out = price.get("in"), price.get("out")
+    elif isinstance(price, (list, tuple)) and len(price) == 2:
+        raw_in, raw_out = price
+    elif isinstance(price, (int, float)) and not isinstance(price, bool):
+        # One number for both directions: a provider that charges the same in and out.
+        return float(price), float(price)
+    else:
+        return None
+    try:
+        return float(raw_in), float(raw_out)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def price_table(raw: str | None = None) -> PriceTable:
+    """Read `ORCH_MODEL_PRICES`, and say why when it cannot be used.
+
+    A price table that half-parses is worse than none: a cost computed from two of three models
+    looks authoritative and is wrong. So one bad entry disables the whole table, and the reason
+    is reported next to it.
+    """
+    text = (os.environ.get(PRICES_ENV, "") if raw is None else raw).strip()
+    if not text:
+        return PriceTable()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return PriceTable(error=f"{PRICES_ENV} is not valid JSON ({exc.msg}); cost is not shown")
+    if not isinstance(parsed, dict):
+        return PriceTable(error=f"{PRICES_ENV} must be a JSON object of model -> price")
+    prices: dict[str, tuple[float, float]] = {}
+    for model, price in parsed.items():
+        pair = _price_pair(price)
+        if pair is None:
+            return PriceTable(
+                error=f"{PRICES_ENV}: {model} has no usable in/out price; cost is not shown"
+            )
+        prices[str(model)] = pair
+    return PriceTable(prices)
+
+
+def _cost_of(prices: tuple[float, float], tokens_in: int, tokens_out: int) -> float:
+    price_in, price_out = prices
+    return tokens_in / 1_000_000 * price_in + tokens_out / 1_000_000 * price_out
+
+
+@dataclass(frozen=True)
+class DayPoint:
+    """One day of the chart: what it burned, how many runs, how many of them failed."""
+
+    day: str
+    tokens_in: int = 0
+    tokens_out: int = 0
+    sessions: int = 0
+    errors: int = 0
+
+    @property
+    def tokens(self) -> int:
+        return self.tokens_in + self.tokens_out
+
+
+@dataclass(frozen=True)
+class ModelUse:
+    """One model over the window, with the share of the tokens it is responsible for."""
+
+    model: str
+    exchanges: int
+    tokens_in: int
+    tokens_out: int
+    share: float = 0.0
+
+    @property
+    def tokens(self) -> int:
+        return self.tokens_in + self.tokens_out
+
+
+@dataclass(frozen=True)
+class ModelCost:
+    """What one model cost, or `None` when no price is configured for it."""
+
+    model: str
+    tokens_in: int
+    tokens_out: int
+    amount: float | None = None
+
+
+@dataclass(frozen=True)
+class ErrorSignature:
+    """A failure message with its volatile parts folded, so the same bug counts once."""
+
+    signature: str
+    count: int
+    last_seen: str
+    sample: str
+
+
+@dataclass(frozen=True)
+class Analytics:
+    """The analytics page, computed once: a chart, a model split, a cost, and the repeat
+    offenders."""
+
+    days: tuple[DayPoint, ...] = ()
+    per_model: tuple[ModelUse, ...] = ()
+    costs: tuple[ModelCost, ...] = ()
+    signatures: tuple[ErrorSignature, ...] = ()
+    prices: PriceTable = field(default_factory=PriceTable)
+    sessions_total: int = 0
+    errors_total: int = 0
+    tokens: int = 0
+    generated_at: str = ""
+
+    @property
+    def unpriced(self) -> tuple[str, ...]:
+        return tuple(cost.model for cost in self.costs if cost.amount is None)
+
+    @property
+    def total_cost(self) -> float | None:
+        """The sum of what is priced, or `None` when nothing is.
+
+        Models without a price are left out rather than counted as free, and the page names
+        them next to the total so the number is never read as the whole bill.
+        """
+        known = [cost.amount for cost in self.costs if cost.amount is not None]
+        if not known:
+            return None
+        return sum(known)
+
+    def as_dict(self) -> dict[str, Any]:
+        total_cost = self.total_cost
+        return {
+            "days": [
+                {"day": day.day, "tokens_in": day.tokens_in, "tokens_out": day.tokens_out,
+                 "tokens": day.tokens, "sessions": day.sessions, "errors": day.errors}
+                for day in self.days
+            ],
+            "per_model": [
+                {"model": use.model, "exchanges": use.exchanges, "tokens_in": use.tokens_in,
+                 "tokens_out": use.tokens_out, "tokens": use.tokens, "share": round(use.share, 4)}
+                for use in self.per_model
+            ],
+            "cost": {
+                "configured": self.prices.configured,
+                "error": self.prices.error,
+                "per_model": [
+                    {"model": cost.model, "amount": None if cost.amount is None
+                     else round(cost.amount, 6)}
+                    for cost in self.costs
+                ],
+                "unpriced": list(self.unpriced),
+                "total": None if total_cost is None else round(total_cost, 6),
+            },
+            "errors": {
+                "total": self.errors_total,
+                "signatures": [
+                    {"signature": sig.signature, "count": sig.count, "last_seen": sig.last_seen,
+                     "sample": sig.sample}
+                    for sig in self.signatures
+                ],
+            },
+            "sessions_total": self.sessions_total,
+            "tokens": self.tokens,
+            "generated_at": self.generated_at,
+        }
+
+
+#: Digits that are an identifier rather than a fact. A run id, a millisecond count or a request
+#: id makes every occurrence of one bug look like a different bug; a status code does not, so
+#: short numbers stay.
+_LONG_NUMBER = re.compile(r"\d{4,}")
+_HEX = re.compile(r"0x[0-9a-fA-F]+")
+_UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+_PATH = re.compile(r"(?:/[^\s:,;'\"]+)+")
+#: A clock time is the most common volatile part of an error message: "failed at 09:41" and
+#: "failed at 10:03" are one bug, and the person fixing it wants one row.
+_CLOCK = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b")
+
+
+def error_signature(text: str) -> str:
+    """The shape of a failure message: same bug, same signature.
+
+    A run that fails with "HTTP 500 from host at 09:41:02" and one that fails at 10:03:55 are
+    one problem with two timestamps, and a person fixing them wants one row, not two.
+    """
+    line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    line = _CLOCK.sub("<time>", line)
+    line = _UUID.sub("<id>", line)
+    line = _HEX.sub("<hex>", line)
+    line = _QUOTED.sub("<value>", line)
+    line = _PATH.sub("<path>", line)
+    line = _LONG_NUMBER.sub("<n>", line)
+    line = " ".join(line.split())
+    return line[:160] or "(no message)"
+
+
+def _run_errors(workspace: Path, session_id: str) -> list[tuple[str, str]]:
+    """(last_error, updated_at) for the units of one run that recorded a failure."""
+    path = Path(workspace) / "runs" / session_id / "registry.sqlite"
+    if not path.is_file():
+        return []
+    try:
+        connection = sqlite3.connect(
+            f"file:{path}?{_uri_for(path, os.geteuid())}", uri=True, timeout=1
+        )
+    except (OSError, sqlite3.Error):
+        return []
+    try:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(
+            "SELECT last_error, updated_at FROM tasks"
+            " WHERE last_error IS NOT NULL AND last_error != ''"
+        ).fetchall()
+        return [(str(row["last_error"]), str(row["updated_at"] or "")) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        connection.close()
+
+
+def analytics(
+    workspace: Path,
+    *,
+    now: datetime | None = None,
+    days: int = ANALYTICS_DAYS,
+    prices: PriceTable | None = None,
+) -> Analytics:
+    """Tokens, models, cost and errors over the last `days` days, in one pass.
+
+    Same contract as `overview`: read-only, a snapshot when the catalogue belongs to someone
+    else, and zeroes rather than an exception when the data cannot be read.
+    """
+    moment = now or _now()
+    span = max(1, min(365, days))
+    table = price_table() if prices is None else prices
+    start = (moment - timedelta(days=span - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    labels = [(start + timedelta(days=offset)).date().isoformat() for offset in range(span)]
+    empty = Analytics(
+        days=tuple(DayPoint(label) for label in labels),
+        prices=table,
+        generated_at=moment.isoformat(timespec="seconds"),
+    )
+    try:
+        connection = _connect(workspace)
+    except sqlite3.Error:
+        return empty
+    if connection is None:
+        return empty
+    try:
+        return _read_analytics(connection, Path(workspace), moment, start, labels, table)
+    except sqlite3.Error:
+        return empty
+    finally:
+        connection.close()
+
+
+def _read_analytics(
+    connection: sqlite3.Connection,
+    workspace: Path,
+    moment: datetime,
+    start: datetime,
+    labels: list[str],
+    table: PriceTable,
+) -> Analytics:
+    since = start.isoformat(timespec="seconds")
+    days = {label: DayPoint(label) for label in labels}
+
+    def point(day: str) -> DayPoint:
+        return days.setdefault(day, DayPoint(day))
+
+    total = 0
+    for row in connection.execute(
+        "SELECT substr(ts, 1, 10) AS day, COALESCE(SUM(tokens_in), 0) AS i,"
+        " COALESCE(SUM(tokens_out), 0) AS o FROM exchanges WHERE ts >= ? GROUP BY day",
+        (since,),
+    ):
+        day = point(str(row["day"]))
+        days[day.day] = DayPoint(day.day, int(row["i"]), int(row["o"]), day.sessions, day.errors)
+        total += int(row["i"]) + int(row["o"])
+
+    sessions = [
+        dict(row) for row in connection.execute(
+            "SELECT id, status, started_at, ended_at FROM sessions WHERE started_at >= ?", (since,)
+        )
+    ]
+    for session in sessions:
+        started = _parse(str(session.get("started_at", "")))
+        if started is None:
+            continue
+        day = point(started.date().isoformat())
+        failed = bool(session.get("ended_at")) and (
+            str(session.get("status", "")) not in SUCCESS_STATUSES
+        )
+        days[day.day] = DayPoint(day.day, day.tokens_in, day.tokens_out,
+                                 day.sessions + 1, day.errors + (1 if failed else 0))
+
+    models: list[ModelUse] = []
+    for row in connection.execute(
+        f"SELECT model, COUNT(*) AS exchanges, COALESCE(SUM(tokens_in), 0) AS i,"  # noqa: S608
+        f" COALESCE(SUM(tokens_out), 0) AS o FROM exchanges WHERE ts >= ? AND {MODEL_CALL}"
+        " GROUP BY model"
+        " ORDER BY (COALESCE(SUM(tokens_in), 0) + COALESCE(SUM(tokens_out), 0)) DESC",
+        (since,),
+    ):
+        models.append(ModelUse(str(row["model"] or "(none)"), int(row["exchanges"]),
+                               int(row["i"]), int(row["o"])))
+    per_model = tuple(
+        ModelUse(use.model, use.exchanges, use.tokens_in, use.tokens_out,
+                 (use.tokens / total) if total else 0.0)
+        for use in models
+    )
+
+    costs = tuple(
+        ModelCost(
+            use.model, use.tokens_in, use.tokens_out,
+            _cost_of(table.prices[use.model], use.tokens_in, use.tokens_out)
+            if use.model in table.prices else None,
+        )
+        for use in per_model
+    )
+
+    counts: dict[str, list[Any]] = {}
+    for session in sessions:
+        failed = bool(session.get("ended_at")) and (
+            str(session.get("status", "")) not in SUCCESS_STATUSES
+        )
+        if not failed:
+            continue
+        # A run that failed without a unit-level message still has a status worth counting: a
+        # person reading "what keeps failing" wants the run failures too, not only the units'.
+        key = error_signature(f"session status: {session.get('status', '')}")
+        seen_at = str(session.get("ended_at") or session.get("started_at") or "")
+        entry = counts.setdefault(key, [0, seen_at, f"run {session.get('id', '')}"])
+        entry[0] += 1
+        if str(seen_at) > str(entry[1]):
+            entry[1] = seen_at
+    for session in sessions:
+        for message, seen_at in _run_errors(workspace, str(session.get("id", ""))):
+            key = error_signature(message)
+            entry = counts.setdefault(key, [0, seen_at, message])
+            entry[0] += 1
+            if str(seen_at) > str(entry[1]):
+                entry[1] = seen_at
+    signatures = tuple(
+        ErrorSignature(key, int(value[0]), str(value[1]), str(value[2]))
+        for key, value in sorted(counts.items(), key=lambda item: (-item[1][0], item[0]))[:15]
+    )
+
+    points = tuple(days[label] for label in labels)
+    return Analytics(
+        days=points,
+        per_model=per_model,
+        costs=costs,
+        signatures=signatures,
+        prices=table,
+        sessions_total=len(sessions),
+        # Run failures only: a unit that failed and was then fixed by a retry is a working run,
+        # and counting it here would make "errors" mean two different things on two pages.
+        errors_total=sum(point.errors for point in points),
+        tokens=total,
+        generated_at=moment.isoformat(timespec="seconds"),
+    )
