@@ -221,7 +221,7 @@ USER 10001
 # npm is configured to talk to the internal registry and nothing else. The registry is where an
 # approval put the package; a worker that reached npmjs directly would be a second, unaudited
 # source of code.
-FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS nodejs
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS nodejs
 
 FROM base AS agent
 
