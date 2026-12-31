@@ -60,16 +60,36 @@ class RegistryServiceTest(unittest.TestCase):
         definition = self.text.split("\n  registry:\n", 1)[1]
         self.assertIn("internal: true", definition.split("\n  registryegress:", 1)[0])
 
-    def test_only_the_registry_has_a_way_out(self) -> None:
-        # `registryegress` is a bridge with a gateway, and the registry is its only member. A
-        # worker on it would be a worker with a route to the internet.
-        self.assertIn("- registryegress", self.registry)
-        others = [
-            line
-            for line in self.text.splitlines()
-            if "registryegress" in line and line.strip().startswith("- registryegress")
+    def test_the_registry_itself_has_no_way_out(self) -> None:
+        # It has no uplink, so it needs no route: the publisher is what fetches (#260).
+        self.assertNotIn("registryegress", self.registry)
+
+    def test_the_publisher_is_the_only_one_with_a_route_out(self) -> None:
+        publisher = block(self.text, "mcp-publisher")
+        self.assertIn("- registryegress", publisher)
+        members = [
+            name
+            for name in ("console", "orchestra", "orchestra-cli", "registry", "mcp-publisher")
+            if "- registryegress" in block(self.text, name)
         ]
-        self.assertEqual(len(others), 1, "another service joins the registry's egress network")
+        self.assertEqual(members, ["mcp-publisher"], "another service can reach the internet")
+
+    def test_the_publisher_holds_its_own_credential(self) -> None:
+        publisher = block(self.text, "mcp-publisher")
+        self.assertIn("ORCH_REGISTRY_TOKEN", publisher)
+        # And the lead does not: a lead with the publish credential could install a server
+        # without anyone approving it.
+        for name in ("orchestra", "orchestra-cli", "console"):
+            with self.subTest(service=name):
+                self.assertNotIn("ORCH_REGISTRY_TOKEN", block(self.text, name))
+
+    def test_the_publisher_and_the_lead_share_the_mailbox(self) -> None:
+        publisher = block(self.text, "mcp-publisher")
+        for subpath in ("requests", "outcomes"):
+            with self.subTest(subpath=subpath):
+                self.assertIn(f"subpath: {subpath}", publisher)
+        self.assertIn("ORCH_MCP_REQUESTS: /requests", publisher)
+        self.assertIn("ORCH_MCP_OUTCOMES: /outcomes", publisher)
 
     def test_the_operator_cli_installs_from_it(self) -> None:
         # `orchestra mcp install` runs here. The lead's own container gets the same network from

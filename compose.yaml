@@ -388,7 +388,6 @@ services:
       ORCH_REGISTRY_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
     networks:
       - registry
-      - registryegress
       # The object store. Read and write, and nothing else on it is reachable from here.
       - storage
     cap_drop:
@@ -400,6 +399,58 @@ services:
     restart: "no"
     depends_on:
       seaweedfs: {condition: service_started}
+
+  # The one process allowed to put an MCP package in the internal registry (#260). The lead asks
+  # it with a file; it fetches that exact version, checks the bytes against the integrity in the
+  # request, publishes, and answers. It is the only container with the publish credential and the
+  # only one with a route out of the stack for a package.
+  #
+  # A lead that could do this itself could install a server without anyone approving it: the
+  # approval would be a step it can skip. That is why the credential lives here.
+  mcp-publisher:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: agent
+    image: orchestra-demo:local
+    profiles: ["demo"]
+    command: ["python", "-m", "orchestra.entrypoints.mcp_publisher"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,mode=1777
+    volumes:
+      # The mailbox. Requests are written by the lead, answers by this process.
+      - type: volume
+        source: workspace
+        target: /requests
+        volume:
+          subpath: requests
+      - type: volume
+        source: workspace
+        target: /outcomes
+        volume:
+          subpath: outcomes
+    networks:
+      - registry
+      - registryegress
+    environment:
+      # Its own identity: not the store's, not the vault's, not the console's. One capability,
+      # one credential.
+      ORCH_REGISTRY_TOKEN: "${ORCH_REGISTRY_TOKEN:?set ORCH_REGISTRY_TOKEN in .env}"
+      ORCH_MCP_REGISTRY: "http://registry:4873"
+      ORCH_MCP_UPSTREAM: "${ORCH_MCP_UPSTREAM:-https://registry.npmjs.org}"
+      ORCH_MCP_REQUESTS: /requests
+      ORCH_MCP_OUTCOMES: /outcomes
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
+      registry: {condition: service_started}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    restart: "no"
 
   # The model relay. orchestra-llm's network is internal: true, so it has no gateway,
   # and on Docker Desktop host-gateway is an address off that network ("Network is
@@ -1116,8 +1167,9 @@ networks:
   registry:
     driver: bridge
     internal: true
-  # The registry's own way out, and only the registry joins it: it exists so an approval can
-  # publish a package, not so a worker can fetch one.
+  # The way out of the stack for an MCP package, and only the publisher joins it (#260). The
+  # registry has no uplink of its own, so it does not need a route at all: fetching is the
+  # publisher's job, and it is the only container that has one.
   registryegress:
     driver: bridge
   # The relay's way out, and only the relay joins it.

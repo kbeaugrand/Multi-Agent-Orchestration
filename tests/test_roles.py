@@ -136,7 +136,7 @@ class ScaffoldingTest(unittest.TestCase):
 
     def test_a_missing_workspace_directory_is_created_for_the_role(self) -> None:
         # The workspace of someone who upgraded: everything exists except the new directory.
-        for name in ("runs", "chats", "skills", "memory", "mcp", "state"):
+        for name in ("runs", "chats", "skills", "memory", "mcp", "requests", "outcomes", "state"):
             (self.workspace / name).mkdir()
         # The supervisor owns the run directory; this test is about the scaffolding only.
         (self.workspace / "runs" / "run-0000000001").mkdir()

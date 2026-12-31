@@ -112,6 +112,10 @@ LEAD = Role(
         Mount("memory", "/workspace/memory", "rw"),
         # MCP manifests: the lead installs one when a task asks for a tool.
         Mount("mcp", "/workspace/mcp", "rw"),
+        # The MCP publisher's mailbox (#260): the lead writes a request, and reads the answer.
+        # It does not hold the credential that acts on either - that is the publisher's alone.
+        Mount("requests", "/requests", "rw"),
+        Mount("outcomes", "/outcomes", "ro"),
         # The files the person owns: the agent keeps them current from its interactions
         # (#179), so this is writable - and only for the lead, which is the only role that
         # talks to a person. A unit that could rewrite them could rewrite how the agent
@@ -348,7 +352,21 @@ def prepare(
 #: trigger may create these empty, because they are scaffolding the workspace owns, and a
 #: run that cannot start after an upgrade is the worst failure this stack can have.
 #: Anything under ``runs/`` is not in this list on purpose: that directory belongs to the run.
-WORKSPACE_SCAFFOLDING = frozenset({"runs", "chats", "skills", "memory", "mcp", "state", "profile", "console"})
+WORKSPACE_SCAFFOLDING = frozenset(
+    {
+        "runs",
+        "chats",
+        "skills",
+        "memory",
+        "mcp",
+        # The MCP publisher's mailbox (#260): requests out, outcomes back.
+        "requests",
+        "outcomes",
+        "state",
+        "profile",
+        "console",
+    }
+)
 
 
 def prepare_workspace(workspace: Path) -> list[Path]:

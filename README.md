@@ -539,6 +539,7 @@ cp .env.example .env
 # ORCH_VAULT_TOKEN:     a long random value you choose. The vault container registers it with
 #                       the application policy on start; it is not a root token
 # ORCH_S3_ACCESS_KEY:   the store's access key (the page store, SeaweedFS)
+# ORCH_REGISTRY_TOKEN:   the MCP publisher's own credential, distinct from every other key
 # ORCH_S3_SECRET_KEY:   the store's secret key
 # ORCH_S3_CONSOLE_ACCESS_KEY:  the console's own store key, read-only, and a different value
 # ORCH_S3_CONSOLE_SECRET_KEY:  the console's own store secret
