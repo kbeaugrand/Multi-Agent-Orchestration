@@ -655,3 +655,113 @@ class NavigationTest(unittest.TestCase):
             for href, _label, _key in links:
                 status, _page = self.console.render(href)
                 self.assertEqual(status, 200, f"{href} did not render")
+
+
+class ChatViewTest(unittest.TestCase):
+    """The conversation a run had, as the console can show it (#232)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        open_catalog(self.workspace).close()
+        # Real epochs, an hour apart: the list is ordered by when a conversation last spoke,
+        # and a fixture with 1970 timestamps could not tell two of them apart.
+        base = datetime(2026, 12, 31, 9, 0, tzinfo=timezone.utc).timestamp()
+        self._conversation("run-chat", [
+            (base, "person", {"type": "message", "text": "what is this repo about?"}),
+            (base + 1, "orchestrator", {"type": "say", "text": "a multi-agent orchestration demo"}),
+            (base + 2, "orchestrator", {"type": "ask", "id": "q1", "text": "shall I go deeper?",
+                                        "choices": ["yes", "no"]}),
+            (base + 3, "person", {"type": "answer", "id": "q1", "text": "yes"}),
+        ])
+        self._conversation("run-waiting", [
+            (base + 3600, "person", {"type": "message", "text": "run the audit"}),
+            (base + 3601, "orchestrator", {"type": "ask", "id": "q2", "text": "which repository?"}),
+        ])
+
+    def _conversation(self, run_id: str, records: list[tuple[float, str, dict]]) -> None:
+        import json as _json
+
+        directory = self.workspace / "runs" / run_id
+        directory.mkdir(parents=True)
+        lines = [
+            _json.dumps({"at": at, "from": speaker, "message": message}) for at, speaker, message in records
+        ]
+        (directory / "console.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a_conversation_is_read_in_order(self) -> None:
+        from orchestra.console_stats import conversation
+
+        found = conversation(self.workspace, "run-chat")
+        self.assertIsNotNone(found)
+        assert found is not None
+        self.assertEqual([turn.kind for turn in found.turns],
+                         ["message", "say", "ask", "answer"])
+        self.assertEqual(found.turns[0].speaker, "person")
+        self.assertEqual(found.turns[2].choices, ("yes", "no"))
+        self.assertIsNone(found.pending_question)  # the question was answered
+
+    def test_a_question_nobody_answered_is_the_one_thing_to_show(self) -> None:
+        from orchestra.console_stats import conversations
+
+        found = {item.run_id: item for item in conversations(self.workspace)}
+        waiting = found["run-waiting"].pending_question
+        self.assertIsNotNone(waiting)
+        assert waiting is not None
+        self.assertEqual(waiting.text, "which repository?")
+        self.assertIsNone(found["run-chat"].pending_question)
+        # Newest activity first: run-waiting spoke last.
+        self.assertEqual(list(found), ["run-waiting", "run-chat"])
+
+    def test_a_run_without_a_console_has_no_conversation(self) -> None:
+        from orchestra.console_stats import conversation
+
+        self.assertIsNone(conversation(self.workspace, "run-nothing"))
+
+    def test_a_half_written_last_line_is_not_an_error(self) -> None:
+        from orchestra.console_stats import conversation
+
+        path = self.workspace / "runs" / "run-chat" / "console.log"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('{"at": 1004.0, "from": "person", "mess')  # a killed run
+        found = conversation(self.workspace, "run-chat")
+        assert found is not None
+        self.assertEqual(len(found.turns), 4)
+
+    def test_the_page_lists_conversations_and_shows_one(self) -> None:
+        import json as _json
+
+        from orchestra.web import Console
+
+        console = Console(self.workspace)
+        status, page = console.render("/chat")
+        self.assertEqual(status, 200)
+        self.assertIn("run-waiting", page)
+        self.assertIn("waiting for you", page)
+        status, page = console.render("/chat/run-chat")
+        self.assertEqual(status, 200)
+        self.assertIn("what is this repo about?", page)
+        self.assertIn("shall I go deeper?", page)
+        status, page = console.render("/chat/run-waiting")
+        self.assertIn("Answer it with", page)
+        self.assertIn("orchestra chat", page)
+        status, _ = console.render("/chat/run-nothing")
+        self.assertEqual(status, 404)
+        payload = _json.loads(console.render("/api/chat")[1])
+        self.assertEqual([item["run_id"] for item in payload], ["run-waiting", "run-chat"])
+        payload = _json.loads(console.render("/api/chat/run-waiting")[1])
+        self.assertEqual(payload["pending_question"]["text"], "which repository?")
+        self.assertEqual(console.render("/api/chat/run-nothing")[0], 404)
+
+    def test_the_console_still_cannot_write_into_a_conversation(self) -> None:
+        from orchestra.web import Console
+
+        console = Console(self.workspace)
+        # There is no POST handler and no route that accepts one: the console renders pages and
+        # answers reads. A test that said "no write route exists" is worth having because the
+        # chat view is the first page where a person will want one.
+        self.assertFalse(hasattr(console, "post"))
+        self.assertFalse(hasattr(console, "send"))
