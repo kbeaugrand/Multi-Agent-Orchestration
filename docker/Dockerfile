@@ -201,18 +201,16 @@ FROM verdaccio/verdaccio:7.2.1@sha256:066adb1fff3cb19118d2a67165f59b12cf32b2d54f
 ARG REGISTRY_S3_PLUGIN_VERSION=12.1.3
 
 USER root
-# Installed next to Verdaccio itself, not only in its plugin directory: the registry resolves a
-# storage plugin through Node's own module resolution, and a package sitting in
-# `/verdaccio/plugins/node_modules` was not found ("package not found, try to install
-# verdaccio-aws-s3-storage with a package manager") even with `plugins:` pointing there. The
-# registry then kept packages in local storage, which reads as a working registry until the
-# container is replaced.
-RUN global=$(npm root -g) \
- && cd "$global" \
+# Installed into Verdaccio's own package, not into its plugin directory: the registry resolves a
+# storage plugin through Node's module resolution from its own code, and a package sitting in
+# `/verdaccio/plugins/node_modules` was not found even with `plugins:` pointing there. Installing
+# into the global root instead is worse - npm prunes the packages it finds there and removes
+# Verdaccio itself ("verdaccio: not found"), so the install goes into the package that needs it.
+RUN vdir=$(dirname "$(dirname "$(readlink -f "$(command -v verdaccio)")")") \
+ && cd "$vdir" \
  && npm install --no-fund --no-audit --omit=dev \
         "verdaccio-aws-s3-storage@${REGISTRY_S3_PLUGIN_VERSION}" \
- && chown -R 10001:65533 "$global"
-
+ && chown -R 10001:65533 "$vdir"
 USER 10001
 
 # Node for the worker image (#260). An MCP server that comes from npm needs a runtime, and the
