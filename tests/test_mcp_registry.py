@@ -13,6 +13,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -87,83 +88,82 @@ class FetchIntoRegistryTest(unittest.TestCase):
         self.calls = calls
         return execute
 
-    def test_the_approved_version_is_fetched_from_outside_and_published_inside(self) -> None:
-        record_path = mcpmod.install(
-            manifest(),
-            install_dir=self.install_dir,
-            approved=True,
-            approver="user",
-            get_json=self.get_json(payload(integrity=digest(b"a tarball"))),
-            run=self.npm(),
+    def test_the_install_asks_the_publisher_and_records_its_answer(self) -> None:
+        # The lead asks; the publisher acts. What lands in the record is what the publisher said
+        # it did, not what the lead hoped (#260).
+        outcomes = Path(self._tmp.name) / "outcomes"
+        requests = Path(self._tmp.name) / "requests"
+        result: dict = {}
+
+        def lead() -> None:
+            try:
+                result["path"] = mcpmod.install(
+                    manifest(), install_dir=self.install_dir, approved=True, approver="user",
+                    requests=requests, outcomes=outcomes, publish_timeout_s=5,
+                )
+            except Exception as exc:  # noqa: BLE001
+                result["error"] = exc
+
+        thread = threading.Thread(target=lead, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not list(requests.glob("*.json")):
+            time.sleep(0.01)
+        written = json.loads(next(iter(requests.glob("*.json"))).read_text(encoding="utf-8"))
+        mcpmod.record_publish_outcome(
+            written["request_id"], published=True, registry=mcpmod.DEFAULT_REGISTRY,
+            integrity="sha512-abc", directory=outcomes,
         )
-        record = json.loads(record_path.read_text(encoding="utf-8"))
+        thread.join(5)
+        self.assertNotIn("error", result)
+        record = json.loads(Path(result["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(record["registry"]["integrity"], "sha512-abc")
         self.assertEqual(record["registry"]["version"], VERSION)
-        self.assertEqual(record["registry"]["registry"], mcpmod.DEFAULT_REGISTRY)
-        # The metadata came from the upstream, at the approved version, with the scope encoded.
-        self.assertEqual(self.urls, [f"{mcpmod.DEFAULT_UPSTREAM}/@modelcontextprotocol%2fserver-filesystem/{VERSION}"])
-        self.assertEqual(self.calls[0][:3], ["npm", "pack", f"{PACKAGE}@{VERSION}"])
-        self.assertEqual(self.calls[1][:2], ["npm", "publish"])
-        self.assertTrue(self.calls[1][2].endswith(".tgz"))
-        self.assertIn(mcpmod.DEFAULT_REGISTRY, self.calls[1])
+        self.assertEqual(written["package"], PACKAGE)
+        self.assertEqual(written["version"], VERSION)
+        self.assertEqual(written["approved_by"], "user")
+        self.assertNotIn("token", json.dumps(written).lower())
 
-    def test_the_tarball_must_match_the_integrity_the_upstream_reported(self) -> None:
-        # A tarball that is not what the registry described never reaches a worker.
-        expected = digest(b"a tarball")
-        with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.publish_into_registry(
-                manifest(), get_json=self.get_json(payload(integrity=expected)),
-                run=self.npm(tarball=b"something else"), token=TOKEN,
-            )
-        self.assertIn("does not match its integrity", str(caught.exception))
+    def test_a_refusal_from_the_publisher_refuses_the_install(self) -> None:
+        outcomes = Path(self._tmp.name) / "outcomes"
+        requests = Path(self._tmp.name) / "requests"
+        result: dict = {}
 
-    def test_publishing_needs_the_deployment_token(self) -> None:
-        with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.publish_into_registry(
-                manifest(), get_json=self.get_json(payload()), run=self.npm(), token="",
-            )
-        self.assertIn(mcpmod.TOKEN_ENV, str(caught.exception))
+        def lead() -> None:
+            try:
+                result["path"] = mcpmod.install(
+                    manifest(), install_dir=self.install_dir, approved=True, approver="user",
+                    requests=requests, outcomes=outcomes, publish_timeout_s=5,
+                )
+            except Exception as exc:  # noqa: BLE001
+                result["error"] = exc
 
-    def test_an_upstream_that_answers_another_version_refuses_the_install(self) -> None:
-        with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.publish_into_registry(
-                manifest(), get_json=self.get_json(payload(version="9.9.9")), run=self.npm(), token=TOKEN,
-            )
-        self.assertIn("answered version 9.9.9", str(caught.exception))
-
-    def test_a_package_without_a_sha512_integrity_is_refused(self) -> None:
-        with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.publish_into_registry(
-                manifest(), get_json=self.get_json(payload(integrity="")), run=self.npm(), token=TOKEN,
-            )
-        self.assertIn("sha512", str(caught.exception))
-
-    def test_a_failed_fetch_refuses_the_install_and_leaves_nothing_behind(self) -> None:
-        with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.install(
-                manifest(), install_dir=self.install_dir, approved=True, approver="user",
-                get_json=self.get_json(payload(integrity=digest(b"a tarball"))),
-                run=self.npm(returncode=1, stderr="404 Not Found"),
-            )
-        self.assertIn("404 Not Found", str(caught.exception))
+        thread = threading.Thread(target=lead, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not list(requests.glob("*.json")):
+            time.sleep(0.01)
+        written = json.loads(next(iter(requests.glob("*.json"))).read_text(encoding="utf-8"))
+        mcpmod.record_publish_outcome(
+            written["request_id"], published=False,
+            detail="the tarball does not match its integrity", directory=outcomes,
+        )
+        thread.join(5)
+        self.assertIn("does not match its integrity", str(result.get("error")))
         self.assertFalse((self.install_dir / "filesystem-workspace.json").exists())
 
-    def test_a_failed_publish_refuses_the_install(self) -> None:
-        calls: list[list[str]] = []
-
-        def execute(argv, **kwargs):
-            calls.append(list(argv))
-            if argv[1] == "pack":
-                where = Path(argv[argv.index("--pack-destination") + 1])
-                (where / "server-filesystem-2.6.0.tgz").write_bytes(b"a tarball")
-                return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-            return type("Done", (), {"returncode": 1, "stdout": "", "stderr": "401 unauthorized"})()
-
+    def test_silence_from_the_publisher_refuses_the_install(self) -> None:
+        # Nobody answered: nothing was published, so nothing is installed. A timeout that
+        # installed anyway would be the exact failure this design removes.
         with self.assertRaises(mcpmod.McpError) as caught:
             mcpmod.install(
                 manifest(), install_dir=self.install_dir, approved=True, approver="user",
-                get_json=self.get_json(payload(integrity=digest(b"a tarball"))), run=execute,
+                requests=Path(self._tmp.name) / "requests",
+                outcomes=Path(self._tmp.name) / "outcomes",
+                publish_timeout_s=0.2,
             )
-        self.assertIn("401 unauthorized", str(caught.exception))
+        self.assertIn("did not answer", str(caught.exception))
+        self.assertFalse((self.install_dir / "filesystem-workspace.json").exists())
 
     def test_a_server_that_ships_in_the_image_is_not_fetched(self) -> None:
         record_path = mcpmod.install(
@@ -327,3 +327,63 @@ class MetadataDiscoveryTest(unittest.TestCase):
     def test_it_returns_no_bytes_to_hand_on(self) -> None:
         found = mcpmod.metadata_from_upstream(PACKAGE, get_json=self.registry())
         self.assertEqual(set(found), {"package", "version", "integrity", "versions", "source"})
+
+
+class PublishMailboxTest(unittest.TestCase):
+    """The request and the outcome: what the lead may write, and what it may read (#260)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.requests = Path(self._tmp.name) / "requests"
+        self.outcomes = Path(self._tmp.name) / "outcomes"
+
+    def test_the_request_carries_what_the_lead_read_and_who_approved(self) -> None:
+        request = mcpmod.request_publish(
+            manifest(), directory=self.requests, run_id="r1", approved_by="user",
+        )
+        written = json.loads((self.requests / f"{request['request_id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["package"], PACKAGE)
+        self.assertEqual(written["version"], VERSION)
+        self.assertEqual(written["run"], "r1")
+        self.assertEqual(written["approved_by"], "user")
+        self.assertEqual(written["manifest_sha256"], manifest().digest())
+
+    def test_a_server_with_no_package_has_nothing_to_publish(self) -> None:
+        with self.assertRaises(mcpmod.McpError):
+            mcpmod.request_publish(manifest(package=""), directory=self.requests)
+
+    def test_an_outcome_is_none_until_the_publisher_decides(self) -> None:
+        request = mcpmod.request_publish(manifest(), directory=self.requests)
+        self.assertIsNone(mcpmod.publish_outcome(request["request_id"], directory=self.outcomes))
+
+    def test_a_published_outcome_is_read_back(self) -> None:
+        request = mcpmod.request_publish(manifest(), directory=self.requests)
+        mcpmod.record_publish_outcome(
+            request["request_id"], published=True, registry="http://registry:4873",
+            integrity="sha512-abc", directory=self.outcomes,
+        )
+        outcome = mcpmod.await_publish(request["request_id"], directory=self.outcomes, timeout_s=1)
+        self.assertEqual(outcome["integrity"], "sha512-abc")
+
+    def test_the_publisher_refuses_a_request_whose_integrity_does_not_match(self) -> None:
+        # What the publisher does with a request: fetch, compare, publish or refuse. The lead
+        # cannot get past this by claiming a hash.
+        request = mcpmod.request_publish(manifest(), directory=self.requests)
+        with self.assertRaises(mcpmod.McpError):
+            mcpmod.publish_into_registry(
+                manifest(), get_json=lambda url, timeout_s: {
+                    "version": VERSION, "dist": {"integrity": digest(b"the real tarball")},
+                },
+                run=self._npm(tarball=b"something else"), token=TOKEN,
+            )
+        self.assertIsNone(mcpmod.publish_outcome(request["request_id"], directory=self.outcomes))
+
+    def _npm(self, tarball: bytes = b"a tarball"):
+        def execute(argv, **kwargs):
+            if argv[1] == "pack":
+                where = Path(argv[argv.index("--pack-destination") + 1])
+                (where / "pkg.tgz").write_bytes(tarball)
+            return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        return execute

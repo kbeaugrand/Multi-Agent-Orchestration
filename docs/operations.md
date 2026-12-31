@@ -263,6 +263,34 @@ If the registry's answer changes between the proposal and the approval, the inte
 and the install is refused: the artifact is no longer the one the person saw, and that is the
 right outcome.
 
+### Who is allowed to publish, and why it is not the lead
+
+A lead that could read npm and publish into the registry could install a server without anyone
+approving it: the approval would be a step it can skip, and the registry would afterwards look
+like the package had been approved. So the two powers are split, and the split is the guarantee.
+
+| Component | Reads metadata | Fetches the tarball | Publishes | Holds `ORCH_REGISTRY_TOKEN` |
+| --- | --- | --- | --- | --- |
+| lead | yes | no | no | no |
+| console | no | no | no | no |
+| `mcp-publisher` | yes | yes | yes | yes, its own |
+| operator CLI | no | no | no | no |
+
+The lead asks; the publisher acts:
+
+1. the lead reads metadata and asks the person, naming the package, version and integrity it read;
+2. the approval writes a **request** (`ORCH_MCP_REQUESTS`, default `/requests`): package, version,
+   manifest hash, run, who approved - and no credential of any kind;
+3. **`mcp-publisher`** reads it, fetches that version, checks the bytes against the integrity the
+   upstream reports, publishes into the internal registry, and writes an **outcome**
+   (`ORCH_MCP_OUTCOMES`, default `/outcomes`);
+4. the lead reads the outcome and continues - it installs from the registry with anonymous read,
+   or carries on without the server and records the alternative.
+
+A refusal and silence both refuse the install: `await_publish` raises with the publisher's reason,
+or says nothing was published within the timeout, so nothing was installed. A lead that lies about
+a hash gets a refusal from the publisher, not an installation.
+
 ### Where a server's package comes from
 
 A server that ships in the image (`echo-local`) is nothing to fetch. A server that comes from npm
