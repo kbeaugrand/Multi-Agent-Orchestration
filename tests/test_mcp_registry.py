@@ -365,6 +365,12 @@ class RealRegistryTest(unittest.TestCase):
         # npm is told which registry to talk to, on both sides.
         self.assertIn(base, calls[0])
         self.assertIn("http://registry:4873", calls[1])
+        # The closure is resolved against the public registry, named on the command line: an
+        # image whose environment points npm at the internal one must not be asked what the
+        # package needs, because the answer is "not here" (#260).
+        install = [call for call in calls if call[1] == "install"][0]
+        self.assertIn(base, install)
+        self.assertIn("--userconfig", install)
         # And the closure travels with it: the registry has no uplink, so a package whose
         # dependencies were not published is one no worker can install.
         self.assertEqual(published["dependencies"], 1)

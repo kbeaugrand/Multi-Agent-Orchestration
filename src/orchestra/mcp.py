@@ -392,9 +392,13 @@ def _dependency_closure(
         json.dumps({"name": "orchestra-mcp-closure", "version": "0.0.0", "private": True}),
         encoding="utf-8",
     )
+    # `--registry` on the command line, not only in the `.npmrc`: an environment variable in the
+    # image (`NPM_CONFIG_REGISTRY`, how the worker points at the internal registry) outranks a
+    # project `.npmrc`, and the resolution then asks the internal registry for a package that is
+    # not there yet - which is the 404 this whole function exists to avoid (#260).
     resolved = execute(
         ["npm", "install", f"{package}@{version}", "--package-lock-only", "--ignore-scripts",
-         "--no-audit", "--no-fund"],
+         "--no-audit", "--no-fund", "--registry", upstream, "--userconfig", str(closure_dir / ".npmrc")],
         cwd=str(closure_dir), capture_output=True, text=True, timeout=timeout_s, check=False,
     )
     if getattr(resolved, "returncode", 1) != 0:
