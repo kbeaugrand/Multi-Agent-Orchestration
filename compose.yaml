@@ -904,6 +904,13 @@ services:
         source: queue
         target: /queue
         read_only: true
+      # The one thing the console may write: the task inbox (#243). Its own volume, mounted
+      # here and in run-supervisor, so "start a run" cannot become "write anywhere in the queue".
+      # A path of its own rather than a subpath of the read-only queue mount: a writable volume
+      # nested inside a read-only one is exactly the kind of mount to avoid.
+      - type: volume
+        source: runtasks
+        target: /tasks
     networks:
       - console
       # Read-only use of the graph, for the memory page. The console already reads the
@@ -930,6 +937,9 @@ services:
       # Where the requests are, and where the page that answers them is published: the
       # console only builds the link a person clicks.
       ORCH_QUEUE_DIR: /queue
+      # Where the task inbox is, for both sides of "start a run": the console writes here, and
+      # run-supervisor reads here. One name, so the two cannot disagree.
+      ORCH_CONSOLE_TASKS: /tasks
       ORCH_VAULT_REQUEST_URL: "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
       # What a million tokens cost, for the analytics page. Empty is a legitimate setting: the
       # page then shows tokens and says cost is not configured, rather than a confident zero.
@@ -944,6 +954,40 @@ services:
     mem_limit: 128m
     restart: "no"
 
+  # The run supervisor a person starts from Orchestra (#243). The console cannot start a
+  # container - a request that names an image and a command line is more power than "start a
+  # session" needs - so it writes a task, and this process turns the task into a run.
+  #
+  # It is the demo's supervisor with a loop instead of a command line: same image, same mounts,
+  # same credentials, same supervise() call. One task at a time, on purpose: two leads at once
+  # would be a different, larger thing, and the page says "one at a time" rather than pretending.
+  run-supervisor:
+    <<: *orchestra
+    profiles: ["demo"]
+    command: ["python", "-m", "orchestra.entrypoints.console_runs"]
+    restart: unless-stopped
+    volumes:
+      - type: volume
+        source: workspace
+        target: /workspace/runs
+        volume:
+          subpath: runs
+      - type: volume
+        source: workspace
+        target: /workspace/state
+        volume:
+          subpath: state
+      - type: volume
+        source: workspace
+        target: /workspace/console
+        volume:
+          subpath: console
+      - queue:/queue
+      - type: volume
+        source: runtasks
+        target: /tasks
+    environment:
+      ORCH_CONSOLE_TASKS: /tasks
 volumes:
   # The workspace itself: runs, chat history, skills, memory, MCP manifests, the profile
   # files and the catalog. A named volume rather than a directory on the machine, so the
@@ -951,6 +995,9 @@ volumes:
   # reach a path the person happens to have (#184). `make docker-fetch` copies one run out,
   # `make docker-workspace-backup` archives the whole thing.
   workspace:
+  # Tasks Orchestra asked for (#243). Its own volume so the console can write it and nothing
+  # else in the queue, and so a task survives a restart of either side.
+  runtasks:
   queue:
   schedule:
   fired:

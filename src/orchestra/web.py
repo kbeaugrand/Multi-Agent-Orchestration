@@ -21,11 +21,12 @@ import json
 import os
 import os as _os
 import re
+import secrets
 import sqlite3
 import time
 import urllib.parse
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -295,6 +296,55 @@ class Console:
         #: Where a run writes a credential request (#229). The console only reads it, and it
         #: is where the person finds the link to the one page that writes the vault.
         self.queue_dir = queue_dir
+        #: A form the console did not issue must not be able to ask for a run. The token is per
+        #: server start and embedded in every write form; a page on another origin cannot read
+        #: it, and the origin check refuses the POST even if it guesses.
+        self.csrf_token = secrets.token_urlsafe(24)
+        #: Where a task Orchestra asks for is written. Its own path, because the console mounts
+        #: only that directory writable: the rest of the queue stays read-only for it (#243).
+        configured = os.environ.get("ORCH_CONSOLE_TASKS", "").strip()
+        self.tasks_dir = Path(configured) if configured else (
+            Path(queue_dir) / "tasks" if queue_dir else Path("")
+        )
+
+    # -- asking for work ----------------------------------------------------
+    def submit_task(self, *, task: str, token: str, origin: str, host: str) -> tuple[bool, str]:
+        """Ask for a run. Returns (accepted, the task id or the reason).
+
+        Three checks, and each answers a different question: is this form ours (the token), did it
+        come from this page (the origin), and is there a queue to put it in. The console writes a
+        task and nothing else: the image and the command line belong to the deployment, and a page
+        that could name them would be a page that describes containers (#243).
+        """
+        if not self.queue_dir:
+            return False, "this console has no queue, so it cannot ask for a run"
+        if not token or not secrets.compare_digest(token, self.csrf_token):
+            return False, "that form was not issued by this console; reload the page and try again"
+        if origin and urllib.parse.urlsplit(origin).netloc != host:
+            return False, f"a request from {origin} is not this console"
+        text = " ".join((task or "").split())
+        if not text:
+            return False, "a run needs a task"
+        if len(text) > 2000:
+            return False, "that task is longer than 2000 characters; start a smaller one"
+        folder = Path(self.tasks_dir)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            task_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"
+            target = folder / f"{task_id}.json"
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {"task": text, "source": "orchestra",
+                     "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
+            tmp.replace(target)  # atomic: the supervisor never reads half a task
+        except OSError as exc:
+            return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
+        return True, task_id
 
     # -- data ---------------------------------------------------------------
     def _catalog_or_none(self) -> Catalog | None:
@@ -609,8 +659,23 @@ class Console:
             needs = f"""<p class="muted">{day.errors} error(s) in the last 24 hours,
 {waiting} request(s) waiting for you - <a href="/credentials">credentials</a>,
 <a href="/runs?errors=1">failed runs</a>.</p>"""
+        start = ""
+        if self.queue_dir:
+            start = f"""<h2>Start a run</h2>
+<form method="post" action="/runs/new" class="filters">
+  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  <label class="field grow">
+    <span>task</span>
+    <input type="text" name="task" maxlength="2000" required
+           placeholder="what should the team do?" />
+  </label>
+  <button type="submit">Start</button>
+</form>
+<p class="muted">The page sends the task. The image and the command line belong to the
+deployment, and one run runs at a time.</p>"""
         body = f"""{cards}
 {needs}
+{start}
 <h2>Tokens by model</h2>
 <table><thead><tr><th>model</th><th>exchanges</th><th>in</th><th>out</th><th>total</th></tr></thead>
 <tbody>{models}</tbody></table>
@@ -2099,6 +2164,59 @@ the predicate is on the arrow; the sentence, the source and the state are in the
 
 class _Handler(BaseHTTPRequestHandler):
     console: Console
+
+    def do_POST(self):  # noqa: N802
+        """The one write the console accepts: asking for a run (#243).
+
+        Two things make this safe enough to exist. The form carries a token only this server
+        issued, and the origin is checked against the Host header: a page on another origin can
+        neither read the token nor pass the check. A refusal is a page that says why.
+        """
+        route = unquote(urlparse(self.path).path).rstrip("/") or "/"
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 64_000:
+            self._send(413, "text/html", "<p>that form is too large</p>")
+            return
+        body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(body, keep_blank_values=True)
+
+        def one(name: str) -> str:
+            return (form.get(name) or [""])[0]
+
+        if route == "/runs/new":
+            accepted, detail = self.console.submit_task(
+                task=one("task"),
+                token=one("csrf"),
+                origin=self.headers.get("Origin", ""),
+                host=self.headers.get("Host", ""),
+            )
+            if accepted:
+                self.send_response(303)
+                self.send_header("Location", f"/runs?queued={urllib.parse.quote(detail)}")
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            page = self.console.render("/")
+            reason = (
+                '<p class="pill warn">The run was not started.</p>'
+                f'<p class="muted">{html.escape(detail)}</p>'
+            )
+            self._send(400, "text/html", page[1].replace("<main>", f"<main>{reason}", 1))
+            return
+        self._send(404, "text/html", "<p>no such action</p>")
+
+    def _send(self, status: int, content_type: str, body: str) -> None:
+        payload = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
 
     def do_GET(self):  # noqa: N802
         status, body = self.console.render(self.path)
