@@ -362,9 +362,14 @@ def _fetch_and_publish(
         raise McpError(
             f"{package}@{version} does not match its integrity: expected {integrity}, got {actual}"
         )
+    # `--no-provenance`: a package can ask for a provenance statement in its own `publishConfig`
+    # (`@hono/node-server` does), and npm then refuses to publish outside a CI provider with
+    # "Automatic provenance generation not supported for provider: null". The tarball is the
+    # evidence here - it was checked against the integrity npm reported - not a signature npm
+    # would attach to it (#260).
     published = execute(
         ["npm", "publish", str(tarball), "--registry", internal, "--userconfig", str(npmrc),
-         "--ignore-scripts"],
+         "--ignore-scripts", "--no-provenance"],
         capture_output=True, text=True, timeout=timeout_s, check=False,
     )
     if getattr(published, "returncode", 1) != 0:

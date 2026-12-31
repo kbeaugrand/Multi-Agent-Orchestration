@@ -386,6 +386,9 @@ class RealRegistryTest(unittest.TestCase):
         # npm is told which registry to talk to, on both sides.
         self.assertIn(base, calls[0])
         self.assertIn("http://registry:4873", calls[1])
+        # And it publishes the tarball as it is: a package that asks for provenance in its own
+        # publishConfig would otherwise make npm refuse outside a CI provider (#260).
+        self.assertIn("--no-provenance", calls[1])
         # The closure is resolved against the public registry, named on the command line: an
         # image whose environment points npm at the internal one must not be asked what the
         # package needs, because the answer is "not here" (#260).
