@@ -1695,13 +1695,38 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
     return 0 if chain.intact else 1
 
 
+def _open_in_browser(url: str) -> bool:
+    """Hand the URL to whatever browser this machine has, and say whether it worked.
+
+    A missing browser is not a reason to stop serving: the person still has the URL in the
+    terminal, and a container with no browser is the normal case, not a failure.
+    """
+    from webbrowser import open_new_tab
+
+    try:
+        return bool(open_new_tab(url))
+    except Exception:  # noqa: BLE001 - a browser that cannot start must not stop the server
+        return False
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
-    """Serve the read-only console."""
+    """Serve Orchestra: the pages, and the door to a run.
+
+    A person who wants the interface should not have to enter chat mode to get it, and should not
+    have to carry a URL from one window to another: the server says where it is, and `--open` puts
+    it in the browser. Nothing else is required, and nothing here writes.
+    """
     from .web import serve
 
     config = Config.from_env()
     server = serve(config.workspace, args.host, args.port)
-    print(f"Orchestra on http://{args.host}:{server.server_port}  (Ctrl-C to stop)", flush=True)
+    url = f"http://{args.host}:{server.server_port}"
+    print(f"Orchestra on {url}  (Ctrl-C to stop)", flush=True)
+    if args.open:
+        if _open_in_browser(url):
+            print(f"opened {url} in the browser", flush=True)
+        else:
+            print("no browser could be opened here; the URL above works", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1823,9 +1848,13 @@ def build_parser() -> argparse.ArgumentParser:
     catalog.add_argument("--export", default="", help="also write the whole catalog to this JSON file")
     catalog.set_defaults(func=_cmd_catalog)
 
-    serve = sub.add_parser("serve", help="serve the read-only console")
+    serve = sub.add_parser("serve", help="serve Orchestra (the pages, not a chat session)")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8080)
+    serve.add_argument(
+        "--open", action="store_true",
+        help="also open the URL in the browser; without one, the URL is printed",
+    )
     serve.set_defaults(func=_cmd_serve)
 
     export = sub.add_parser("export", help="write the console as static HTML")
