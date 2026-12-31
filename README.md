@@ -105,7 +105,7 @@ src/orchestra/
   contracts.py        the four-field contract and its validation
   registry.py         SQLite task registry, the only shared state
   catalog.py          append-only session/agent/skill log with a hash chain
-  web.py              the read-only console (serve or static export)
+  web.py              the console: it shows a run, and can start or answer one
   sandbox.py          path jail, write quota, atomic writes
   budget.py           tokens / wallclock / units
   artifacts.py        content-addressed references
@@ -165,7 +165,7 @@ Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
 
 ```sh
 docker compose --profile demo run --rm orchestra-cli catalog    # sessions, agents, skills, chain status and head hash
-docker compose --profile demo up -d console      # Orchestra, the read-only interface, on http://127.0.0.1:8080
+docker compose --profile demo up -d console      # Orchestra on http://127.0.0.1:8080: read, start and answer a run
 make docker-up  # the whole stack, console included, on http://127.0.0.1:8080 (no run)
 docker compose --profile demo run --rm orchestra-cli export --out /workspace/console     # the same pages as static HTML, for a machine with no port
 ```
@@ -173,10 +173,13 @@ docker compose --profile demo run --rm orchestra-cli export --out /workspace/con
 `make docker-up` starts the scheduler, the trigger and a `console`
 service that serves the `workspace` volume. That service is the only container in this repo
 that publishes a port, and the port is bound to `127.0.0.1`: nothing off the machine
-can reach it. It holds no Docker socket, joins no agent network, opens the catalog
-read-only and cannot change a run - it only shows one. Its workspace mount is
-read-write because SQLite's WAL needs a shared-memory file next to the database; the
-process itself never appends. A published port
+can reach it. It holds no Docker socket, joins no agent network, and opens the catalog
+read-only: it never appends to it. Its workspace mount is read-write because SQLite's WAL
+needs a shared-memory file next to the database, and because it writes exactly two things -
+a task file in `queue/tasks/` when a person starts a run, and a turn when they answer one.
+Every write route carries a CSRF token and an origin check, and the page never names an
+image or a command line: the console asks for work, it does not describe a container.
+A published port
 needs an ordinary bridge network, so the container does have a route in principle;
 nothing in it needs one, and `docs/security-model.md` states the trade-off instead
 of claiming "no container publishes a port".
