@@ -524,7 +524,7 @@ jobs:
           sys.exit(0 if value == "kept-across-a-restart" else 1)
           PY
 
-  registry (verdaccio):
+  registry:
     name: registry (verdaccio)
     runs-on: ubuntu-latest
     # The real registry, the real store and a real package, because every claim here is about what
