@@ -7,9 +7,12 @@ import re
 import tempfile
 import unittest
 import urllib.error
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
+from orchestra.entrypoints import bucket
 from orchestra.publish import (
     PublishError,
     S3Client,
@@ -25,6 +28,64 @@ ACCESS = "test-access-key"
 SECRET = "test-secret-key"  # noqa: S105 - a fixture, not a secret
 OTHER_SECRET = "another-secret-key"  # noqa: S105 - a fixture, not a secret
 FIXED = datetime(2026, 12, 29, 12, 0, 0, tzinfo=timezone.utc)
+
+
+class BucketInitWaitTest(unittest.TestCase):
+    """A store that has just started is waited for, not failed on (#292).
+
+    `registry-bucket` runs as soon as the store's container starts, and its S3 gateway needs a
+    few seconds more. One attempt made the init exit non-zero on a fresh start, and the registry
+    that waits for it never started either: four containers down, one cause.
+    """
+
+    def setUp(self) -> None:
+        self.env = mock.patch.dict(
+            os.environ,
+            {
+                "ORCH_S3_URL": "http://store:8333",
+                "ORCH_S3_ACCESS_KEY": "k",
+                "ORCH_S3_SECRET_KEY": "s",
+            },
+        )
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def _run(self, client: object, wait: float = 5.0) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(bucket, "S3Client", return_value=client), \
+                mock.patch.object(bucket.time, "sleep", return_value=None), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = bucket.main(["--bucket", "mcp", "--registry-state", "--wait", str(wait)])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_a_store_that_answers_on_the_third_attempt_is_used(self) -> None:
+        client = mock.Mock()
+        client.ensure_bucket.side_effect = [
+            PublishError("cannot reach the store"),
+            PublishError("cannot reach the store"),
+            None,
+        ]
+        code, printed = self._run(client)
+        self.assertEqual(code, 0)
+        self.assertEqual(client.ensure_bucket.call_count, 3)
+        self.assertIn("waiting for the store", printed)
+        self.assertIn("bucket mcp: ready", printed)
+
+    def test_a_store_that_never_answers_is_a_sentence_with_the_address(self) -> None:
+        client = mock.Mock()
+        client.ensure_bucket.side_effect = PublishError("connection refused")
+        code, printed = self._run(client, wait=0.0)
+        self.assertEqual(code, 1)
+        self.assertIn("never answered", printed)
+        self.assertIn("http://store:8333", printed)
+        self.assertIn("docker compose run --rm registry-bucket", printed)
+
+    def test_the_seed_runs_once_the_bucket_is_there(self) -> None:
+        client = mock.Mock()
+        client.get.side_effect = PublishError("missing")
+        code, _ = self._run(client)
+        self.assertEqual(code, 0)
+        self.assertTrue(client.put.called)
 
 
 class FakeResponse:
