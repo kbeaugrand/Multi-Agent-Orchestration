@@ -19,6 +19,7 @@ not a request nobody can answer.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,15 @@ from .webactions import Action
 DEFAULT_BASE_URL = "http://127.0.0.1:8099"
 #: The prefix the page service may write and the run may read.
 CREDENTIAL_PREFIX = "ORCH_CREDENTIAL_"
+#: The field names the fixed form renders as a credential (#234). A name outside this set would
+#: be rendered as a plain text input and stored as if it were a credential, so it is refused.
+FORM_FIELDS: tuple[str, ...] = ("username", "password", "token", "api_key")
+#: What a person means when they do not say which fields: the pair a sign-in form asks for.
+DEFAULT_FIELDS: tuple[str, ...] = ("username", "password")
+#: A site is a host, not a sentence: "gmail.com", not "my gmail password".
+HOST = re.compile(
+    r"^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$", re.IGNORECASE
+)
 
 
 class FlowError(RuntimeError):
@@ -66,12 +76,68 @@ def ask(
     reason: str,
     ttl_s: float = DEFAULT_TTL_S,
     env: dict[str, str] | None = None,
+    reuse: bool = True,
 ) -> CredentialRequest:
-    """Write a request and return it, link included. The link is what the person clicks."""
-    request = store(queue_dir).create(
+    """Write a request and return it, link included. The link is what the person clicks.
+
+    Asking again for the same site and the same fields while the first request is still waiting
+    returns that request (#234): a person who repeats themselves gets one form, not three, and a
+    worker that retries an action does not fill the page with duplicates.
+    """
+    requests = store(queue_dir)
+    if reuse:
+        wanted = tuple(name.lower() for name in fields)
+        for pending_request in requests.pending():
+            if pending_request.site.lower() != site.lower():
+                continue
+            if tuple(name.lower() for name in pending_request.fields) != wanted:
+                continue
+            return pending_request
+    return requests.create(
         site=site, fields=fields, run_id=run_id, unit=unit, reason=reason, ttl_s=ttl_s
     )
-    return request
+
+
+def parse_ask(raw: str) -> tuple[str, tuple[str, ...], str] | None:
+    """The credential ask a lead's answer carries, checked, or None when it carries none (#234).
+
+    ``{"credential": {"site": "gmail.com", "fields": ["username", "password"], "reason": "..."}}``
+
+    Raises :class:`FlowError` with a reason a person can act on: a site that is not a host, or a
+    field the fixed form does not render.
+    """
+    from .jsonio import JSONExtractionError, extract_json
+
+    try:
+        data = extract_json(raw) if isinstance(raw, str) else raw
+    except JSONExtractionError:
+        return None
+    if not isinstance(data, dict) or "credential" not in data:
+        return None
+    asked = data["credential"]
+    if not isinstance(asked, dict):
+        raise FlowError("'credential' must be an object with a site and, optionally, fields")
+    unknown = set(asked) - {"site", "fields", "reason"}
+    if unknown:
+        raise FlowError(f"'credential' may only name site, fields and reason, not {sorted(unknown)}")
+    site = str(asked.get("site", "")).strip().lower()
+    if not site or not HOST.match(site):
+        raise FlowError(
+            f"a site is a host such as gmail.com, not {site or 'an empty value'!r}: name the "
+            "service the credential is for"
+        )
+    raw_fields = asked.get("fields", list(DEFAULT_FIELDS))
+    if not isinstance(raw_fields, list) or not raw_fields:
+        raise FlowError("fields must be a nonempty list, such as [\"username\", \"password\"]")
+    fields = tuple(str(name).strip().lower() for name in raw_fields)
+    rejected = [name for name in fields if name not in FORM_FIELDS]
+    if rejected:
+        raise FlowError(
+            f"the form renders {', '.join(FORM_FIELDS)}, so it cannot ask for "
+            f"{', '.join(rejected)}"
+        )
+    reason = " ".join(str(asked.get("reason", "")).split())[:400]
+    return site, fields, reason or f"a credential for {site}"
 
 
 def link(request: CredentialRequest, env: dict[str, str] | None = None) -> str:
