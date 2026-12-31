@@ -1572,11 +1572,19 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
             else '<p><strong>verify failed:</strong> an entry no longer matches its digest. '
             "The store was edited outside the orchestrator.</p>"
         )
-        refusals = sum(
-            1
-            for exchange in self._catalog().exchanges()
-            if str(getattr(exchange, "kind", "")) == "memory_refused"
-        )
+        # The catalogue is only asked how many refusals it recorded: a memory page without one
+        # still has the graph, the entries and the verify result to show (#245).
+        refusals = 0
+        refusals_catalog = self._catalog_or_none()
+        if refusals_catalog is not None:
+            try:
+                refusals = sum(
+                    1
+                    for exchange in refusals_catalog.exchanges()
+                    if str(getattr(exchange, "kind", "")) == "memory_refused"
+                )
+            finally:
+                refusals_catalog.close()
         counted = f"{len(entries)} {'entry' if len(entries) == 1 else 'entries'}"
         knowledge_sections = self._knowledge_sections(entities, themes, relations, membership)
         body = f"""<h1>Long-term memory</h1>
@@ -2002,11 +2010,13 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         write("skills.html", self.page_skills())
         write("chain.html", self.page_chain())
 
-        catalog = self._catalog()
-        try:
-            session_ids = [session["id"] for session in catalog.sessions()]
-        finally:
-            catalog.close()
+        catalog = self._catalog_or_none()
+        session_ids = []
+        if catalog is not None:
+            try:
+                session_ids = [session["id"] for session in catalog.sessions()]
+            finally:
+                catalog.close()
         for session_id in session_ids:
             page = self.page_session(session_id)
             if page is not None:
