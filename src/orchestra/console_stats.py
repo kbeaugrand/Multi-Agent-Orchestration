@@ -1040,3 +1040,131 @@ def catalog_view(
         agents=tuple(agents), skills=tuple(skills), window_days=span,
         generated_at=moment.isoformat(timespec="seconds"),
     )
+
+
+# -- the conversation --------------------------------------------------------
+#
+# A run started with its console on writes the whole exchange to `console.log` next to its
+# socket: who spoke, what they said, and what the lead asked. The console reads that file and
+# nothing else. It is a view of the conversation, not a way into it - answering still happens
+# through `orchestra chat`, because a page that could write would stop being a page that
+# cannot change a run.
+
+#: Who said a turn. The transcript records the direction, and the two sides are not symmetric:
+#: one asks and one answers.
+PERSON = "person"
+ORCHESTRATOR = "orchestrator"
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    """One line of the conversation, with what it was and when it was said."""
+
+    at: str
+    speaker: str
+    kind: str
+    text: str
+    choices: tuple[str, ...] = ()
+
+    @property
+    def from_person(self) -> bool:
+        return self.speaker == PERSON
+
+
+@dataclass(frozen=True)
+class Conversation:
+    """One run's conversation, oldest turn first."""
+
+    run_id: str
+    turns: tuple[ChatTurn, ...] = ()
+    path: str = ""
+
+    @property
+    def last_at(self) -> str:
+        return self.turns[-1].at if self.turns else ""
+
+    @property
+    def pending_question(self) -> ChatTurn | None:
+        """The last question the lead asked that nobody has answered since.
+
+        A conversation where the lead is waiting is the one thing on this page that needs a
+        person, so the page says so rather than leaving them to read the whole exchange.
+        """
+        open_ask: ChatTurn | None = None
+        for turn in self.turns:
+            # The lead asks one thing at a time and waits for it, so any turn from the person
+            # closes the question that was open. Matching question ids would be stricter than
+            # the protocol is: a plain message from the person also answers the ask.
+            if turn.from_person:
+                open_ask = None
+            elif turn.kind == "ask":
+                open_ask = turn
+        return open_ask
+
+    def as_dict(self) -> dict[str, Any]:
+        pending = self.pending_question
+        return {
+            "run_id": self.run_id,
+            "turns": [
+                {"at": turn.at, "speaker": turn.speaker, "kind": turn.kind, "text": turn.text,
+                 "choices": list(turn.choices)}
+                for turn in self.turns
+            ],
+            "turns_count": len(self.turns),
+            "last_at": self.last_at,
+            "pending_question": None if pending is None else {"text": pending.text,
+                                                              "at": pending.at},
+        }
+
+
+def _chat_turn(record: dict[str, Any]) -> ChatTurn | None:
+    message = record.get("message")
+    if not isinstance(message, dict):
+        return None
+    text = str(message.get("text") or "").strip()
+    if not text:
+        return None
+    # The transcript records the moment as an epoch float. A line without one is still worth
+    # showing, so it takes the moment the page was rendered rather than 1970.
+    try:
+        stamp = float(record.get("at") or 0.0)
+    except (TypeError, ValueError):
+        stamp = 0.0
+    try:
+        moment = datetime.fromtimestamp(stamp, tz=timezone.utc) if stamp > 0 else _now()
+    except (OSError, OverflowError, ValueError):
+        moment = _now()
+    choices = message.get("choices")
+    return ChatTurn(
+        at=moment.isoformat(timespec="seconds"),
+        speaker=str(record.get("from") or ""),
+        kind=str(message.get("type") or ""),
+        text=text,
+        choices=tuple(str(choice) for choice in choices) if isinstance(choices, list) else (),
+    )
+
+
+def conversation(workspace: Path, run_id: str) -> Conversation | None:
+    """One run's conversation, or `None` when the run never had a console."""
+    from .console_link import Transcript
+
+    path = Path(workspace) / "runs" / run_id / "console.log"
+    if not path.is_file():
+        return None
+    turns = [turn for turn in (_chat_turn(record) for record in Transcript(path).entries())
+             if turn is not None]
+    return Conversation(run_id=run_id, turns=tuple(turns), path=str(path))
+
+
+def conversations(workspace: Path) -> tuple[Conversation, ...]:
+    """Every run that has a conversation, the most recently active first."""
+    runs = Path(workspace) / "runs"
+    if not runs.is_dir():
+        return ()
+    found: list[Conversation] = []
+    for path in runs.glob("*/console.log"):
+        conversation_ = conversation(Path(workspace), path.parent.name)
+        if conversation_ is not None and conversation_.turns:
+            found.append(conversation_)
+    found.sort(key=lambda item: item.last_at, reverse=True)
+    return tuple(found)

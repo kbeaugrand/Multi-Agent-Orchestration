@@ -83,6 +83,12 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 tr.refused td { color: #ffb4b4; }
 .warn { color: #ffd479; border-color: #4d3d1f; background: #251f10; }
 .live { color: #7dd3fc; border-color: #1d3f52; background: #0d2230; }
+.chat { display: flex; flex-direction: column; gap: 10px; max-width: 900px; }
+.turn { border: 1px solid #23262f; border-radius: 10px; padding: 10px 14px; background: #12151c; }
+.turn.me { border-color: #24405f; background: #101a26; }
+.turn .who { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #9aa2b1;
+             display: flex; gap: 10px; margin-bottom: 4px; }
+.turn .said { white-space: pre-wrap; }
 .navgroup { display: inline-flex; align-items: baseline; gap: 10px; margin-right: 22px; }
 .navgroup .group { color: #5d6472; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
 .search input { background: #12151c; border: 1px solid #23262f; border-radius: 6px; color: #e6e8ee;
@@ -212,7 +218,11 @@ DASH = '<span class="muted">-</span>'
 #: Four groups instead of eleven flat links (#232). A person looking for "the numbers" and a
 #: person looking for "the vault" are asking different questions, and the nav should say so.
 NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
-    ("Monitor", (("/", "Flight deck", "home"), ("/live", "Live", "live"))),
+    ("Monitor", (
+        ("/", "Flight deck", "home"),
+        ("/live", "Live", "live"),
+        ("/chat", "Chat", "chat"),
+    )),
     ("Runs", (("/runs", "Runs", "runs"), ("/analytics", "Analytics", "analytics"))),
     ("Catalog", (
         ("/catalog", "Agents & skills", "catalog"),
@@ -574,6 +584,85 @@ class Console:
 <table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tokens</th>
 <th>duration</th><th>models</th></tr></thead><tbody>{rows}</tbody></table>"""
         return Page("Flight deck", body, "home")
+
+    def page_chat(self, run_id: str | None = None) -> Page | None:
+        """The conversation a run had with its person, as the console can show it (#232).
+
+        This is a view of `console.log`, the transcript the console link already writes. It does
+        not talk to the socket and it cannot answer a question: the console is read-only by
+        construction, and a page that could write into a live run would stop being that. When
+        the lead is waiting for an answer, the page says so and points at the terminal, which is
+        the one place that can give it.
+        """
+        from .console_stats import conversation, conversations
+
+        if run_id is None:
+            found = conversations(self.workspace)
+            rows = "".join(
+                f"""<tr>
+  <td><a href="/chat/{esc(item.run_id)}"><span class="mono">{esc(item.run_id)}</span></a></td>
+  <td>{len(item.turns)}</td>
+  <td class="muted mono">{esc(item.last_at)}</td>
+  <td>{'<span class="pill warn">waiting for you</span>'
+       if item.pending_question is not None else ''}</td>
+</tr>"""
+                for item in found
+            ) or '<tr><td colspan="4" class="muted">no run has had a conversation yet</td></tr>'
+            body = f"""<p class="muted">A run started with its console on writes the exchange to
+<code>console.log</code>. This page reads it. Answering a question still happens in a terminal,
+with <code>orchestra chat</code>: the console cannot write into a run.</p>
+<table><thead><tr><th>run</th><th>turns</th><th>last turn</th><th></th></tr></thead>
+<tbody>{rows}</tbody></table>"""
+            return Page("Chat", body, "chat")
+
+        thread = conversation(self.workspace, run_id)
+        if thread is None:
+            return None
+        pending = thread.pending_question
+        waiting = (
+            f'<p class="pill warn">The lead asked something and is waiting: '
+            f'"{esc(pending.text)}". Answer it with <span class="mono">orchestra chat</span>.</p>'
+            if pending is not None else ""
+        )
+        bubbles = "".join(
+            f"""<div class="turn {"me" if turn.from_person else "them"}">
+  <div class="who">{esc("you" if turn.from_person else "orchestra")}
+    <span class="muted mono">{esc(turn.at)}</span>
+    <span class="muted mono">{esc(turn.kind)}</span></div>
+  <div class="said">{esc(turn.text)}</div>
+  {''.join(f'<span class="pill">{esc(choice)}</span>' for choice in turn.choices)}
+</div>"""
+            for turn in thread.turns
+        ) or '<p class="muted">this run has a console log with nothing in it yet</p>'
+        body = f"""<p class="muted"><a href="/chat">all conversations</a> - run
+<span class="mono">{esc(thread.run_id)}</span>, {len(thread.turns)} turn(s),
+last at <span class="mono">{esc(thread.last_at)}</span>.</p>
+{waiting}
+<div class="chat">{bubbles}</div>"""
+        page = Page(f"Chat {run_id}", body, "chat")
+        page.refresh_s = 10 if self._run_is_running(run_id) else 0
+        return page
+
+    def _run_is_running(self, run_id: str) -> bool:
+        """A conversation that is still going refreshes itself; a finished one does not."""
+        from .console_stats import _connect
+
+        connection = None
+        try:
+            connection = _connect(self.workspace)
+        except Exception:  # noqa: BLE001 - a page must render whatever the catalogue does
+            return False
+        if connection is None:
+            return False
+        try:
+            row = connection.execute(
+                "SELECT status FROM sessions WHERE id = ?", (run_id,)
+            ).fetchone()
+        except Exception:  # noqa: BLE001
+            return False
+        finally:
+            connection.close()
+        return bool(row) and str(row["status"]) == "running"
 
     def page_analytics(self) -> Page:
         """Where the tokens went, what they cost, and what keeps failing (#232).
@@ -1721,6 +1810,28 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             from .console_stats import analytics
 
             return 200, json.dumps(analytics(self.workspace).as_dict(), indent=2)
+        if route == "/chat":
+            page = self.page_chat()
+            assert page is not None  # the list page always renders
+            return 200, self._shell(page)
+        if route.startswith("/chat/"):
+            page = self.page_chat(route.split("/", 2)[2])
+            if page is None:
+                return 404, self._shell(Page("Not found", "<p>no conversation for this run</p>"))
+            return 200, self._shell(page)
+        if route == "/api/chat":
+            from .console_stats import conversations
+
+            return 200, json.dumps(
+                [item.as_dict() for item in conversations(self.workspace)], indent=2
+            )
+        if route.startswith("/api/chat/"):
+            from .console_stats import conversation
+
+            found = conversation(self.workspace, route.split("/", 3)[3])
+            if found is None:
+                return 404, json.dumps({"error": "no conversation for this run"})
+            return 200, json.dumps(found.as_dict(), indent=2)
         if route == "/catalog":
             return 200, self._shell(self.page_catalog())
         if route == "/api/catalog":
