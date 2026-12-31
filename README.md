@@ -802,8 +802,21 @@ the chain, that projections rebuild from the log, and that a second session reus
 the registered skill; the console tests cover every page, HTML escaping, the JSON API
 and the static export.
 
-CI runs lint, types and tests on Python 3.11 and 3.12, then builds the images and
-runs the isolation check inside the container.
+CI is not one job. `tests (python 3.11)` and `tests (python 3.12)` run ruff, mypy, the
+full suite and the coverage number, and check that no fixture secret reached the workspace.
+Then one job per service, each against the real thing rather than a stub: `llm profile` (the
+orchestrator reaches a model through the relay and nothing else), `web profile` (a page on an
+allowlisted host loads and is captured, a host outside it is refused and recorded, the browser
+has no route out but the proxy), `memory (neo4j)`, `vault (openbao)`, `registry (verdaccio)`,
+`pages (seaweedfs)`, `shared (seaweedfs)`, and `container isolation`, which checks the isolation
+claims from inside the container. `windows transport` runs the console link where there is no
+Unix socket and no peer credentials.
+
+`security.yml` answers the other question - is the repository itself clean: `dependencies
+(pip-audit)`, `static analysis (bandit)`, `secret scan (gitleaks)`, and the coverage number on
+every pull request. `codeql.yml` runs the `security-and-quality` pack on every push to `main`, on
+every pull request, and weekly. [docs/operations.md](docs/operations.md) says what a maintainer
+does when one of them fires.
 
 ## What this demo does not claim
 
