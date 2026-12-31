@@ -889,7 +889,7 @@ services:
   # from nothing else, and the password comes from .env - compose refuses to start
   # without it, so no literal can end up in this file.
   neo4j:
-    image: neo4j:5.26.0-community
+    image: neo4j:5.26.35-community
     restart: "no"
     environment:
       NEO4J_AUTH: "neo4j/${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
