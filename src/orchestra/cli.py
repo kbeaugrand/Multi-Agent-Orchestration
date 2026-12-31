@@ -1801,6 +1801,35 @@ def _open_in_browser(url: str) -> bool:
         return False
 
 
+def _serve_notes(workspace: Path, *, chosen: bool) -> list[str]:
+    """What this console is showing, and where the runs are when it is showing nothing (#275).
+
+    `orchestra serve` reads a workspace directory, and its default is the path the containers use
+    (`/workspace`). On a host that is usually not where the runs are: the stack keeps its own
+    workspace in a docker volume and serves its own console. A page of zeroes with no explanation
+    reads as "it does not work", so the command names the directory it reads and, when that
+    directory holds nothing, says where the runs actually are.
+    """
+    from .catalog import catalog_path
+
+    notes = [f"showing {workspace}"]
+    if not workspace.is_dir():
+        notes.append(
+            "that directory does not exist yet: it appears with the first run, or point the "
+            "console somewhere else with --workspace (or ORCH_WORKSPACE)"
+        )
+        return notes
+    if not catalog_path(workspace).is_file():
+        notes.append("no catalogue there yet: the pages fill in with the first run")
+        if not chosen:
+            notes.append(
+                "the stack keeps its own workspace in a docker volume and serves its own "
+                "console: `make docker-up` - http://127.0.0.1:8080 by default, the same port as "
+                "this one, so stop this first or pass --port"
+            )
+    return notes
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     """Serve Orchestra: the pages, and the door to a run.
 
@@ -1811,9 +1840,14 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     from .web import serve
 
     config = Config.from_env()
-    server = serve(config.workspace, args.host, args.port)
+    asked = str(getattr(args, "workspace", "") or "").strip()
+    chosen = bool(asked or os.environ.get("ORCH_WORKSPACE", "").strip())
+    workspace = Path(asked).expanduser().resolve() if asked else config.workspace
+    server = serve(workspace, args.host, args.port)
     url = f"http://{args.host}:{server.server_port}"
     print(f"Orchestra on {url}  (Ctrl-C to stop)", flush=True)
+    for note in _serve_notes(workspace, chosen=chosen):
+        print(note, flush=True)
     if args.open:
         if _open_in_browser(url):
             print(f"opened {url} in the browser", flush=True)
@@ -1943,6 +1977,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="serve Orchestra (the pages, not a chat session)")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8080)
+    serve.add_argument(
+        "--workspace", default="",
+        help="the workspace to show (default: ORCH_WORKSPACE, or /workspace inside the stack)",
+    )
     serve.add_argument(
         "--open", action="store_true",
         help="also open the URL in the browser; without one, the URL is printed",
