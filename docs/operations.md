@@ -488,8 +488,15 @@ Docker images (the base images in `docker/`, and the services `compose.yaml` nam
 dependency pull request is a normal pull request: it runs every gate, and one that moves a pinned
 digest is read before it merges, because a digest change is a different image rather than a patch.
 
-CodeQL is not configured yet: code scanning on a private repository needs GitHub Advanced
-Security, and the repository's visibility is a decision for its owner.
+**CodeQL** (`.github/workflows/codeql.yml`) runs the `security-and-quality` query pack on every
+push to `main`, on every pull request, and weekly: it finds the patterns bandit does not model and
+a reviewer does not see. It runs on the free plan because this repository is public; on a private
+one, code scanning needs GitHub Advanced Security, and the job fails with that message rather than
+passing silently - a check that quietly stops checking is worse than no check.
+
+A CodeQL finding is triaged like a bandit skip: fix it, or dismiss it in the Security tab **with
+the reason it is safe here**. The scan itself is not configurable to ignore a file: an ignored file
+is a file nobody scans.
 
 ## Reading a failure
 
