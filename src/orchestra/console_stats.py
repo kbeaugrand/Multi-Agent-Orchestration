@@ -55,7 +55,12 @@ def _connect(workspace: Path) -> sqlite3.Connection | None:
     path = catalog_path(Path(workspace))
     if not path.is_file():
         return None
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        # A console that cannot open the catalogue shows zeroes; it does not fail the page the
+        # person is looking at, and it never blocks a run that is writing.
+        return None
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -187,40 +192,52 @@ def overview(workspace: Path, *, now: datetime | None = None, recent: int = 10) 
     moment = now or _now()
     empty = Overview(0, 0, tuple(WindowStats(label, hours, 0, 0, 0, 0) for label, hours in WINDOWS),
                      0.0, 0.0, 0, 0, 0, (), (), moment.isoformat(timespec="seconds"))
-    connection = _connect(workspace)
+    try:
+        connection = _connect(workspace)
+    except sqlite3.Error:
+        return empty
     if connection is None:
         return empty
     try:
-        sessions = [dict(row) for row in connection.execute("SELECT * FROM sessions")]
-        models = [
-            ModelSlice(str(row["model"] or "(none)"), int(row["exchanges"]),
-                       int(row["tokens_in"] or 0), int(row["tokens_out"] or 0))
-            for row in connection.execute(
-                "SELECT model, COUNT(*) AS exchanges, SUM(tokens_in) AS tokens_in,"
-                " SUM(tokens_out) AS tokens_out FROM exchanges GROUP BY model"
-                " ORDER BY (SUM(tokens_in) + SUM(tokens_out)) DESC"
-            )
-        ]
-        windows: list[WindowStats] = []
-        for label, hours in WINDOWS:
-            since = (moment - timedelta(hours=hours)).isoformat(timespec="seconds")
-            tokens = connection.execute(
-                "SELECT COALESCE(SUM(tokens_in),0) AS i, COALESCE(SUM(tokens_out),0) AS o"
-                " FROM exchanges WHERE ts >= ?", (since,)
-            ).fetchone()
-            in_window = [
-                session for session in sessions
-                if (_parse(str(session.get("started_at", ""))) or moment) >= moment - timedelta(hours=hours)
-            ]
-            errors = sum(
-                1 for session in in_window
-                if str(session.get("ended_at") or "")
-                and str(session.get("status", "")) not in SUCCESS_STATUSES
-            )
-            windows.append(WindowStats(label, hours, errors, len(in_window),
-                                       int(tokens["i"] or 0), int(tokens["o"] or 0)))
+        return _read(connection, moment, recent)
+    except sqlite3.Error:
+        # A run holds the catalogue while it works. A reader that loses that race answers
+        # zeroes for a page render; it does not raise into the console, and it cannot be
+        # allowed to make a session fail.
+        return empty
     finally:
         connection.close()
+
+
+def _read(connection: sqlite3.Connection, moment: datetime, recent: int) -> Overview:
+    sessions = [dict(row) for row in connection.execute("SELECT * FROM sessions")]
+    models = [
+        ModelSlice(str(row["model"] or "(none)"), int(row["exchanges"]),
+                   int(row["tokens_in"] or 0), int(row["tokens_out"] or 0))
+        for row in connection.execute(
+            "SELECT model, COUNT(*) AS exchanges, SUM(tokens_in) AS tokens_in,"
+            " SUM(tokens_out) AS tokens_out FROM exchanges GROUP BY model"
+            " ORDER BY (SUM(tokens_in) + SUM(tokens_out)) DESC"
+        )
+    ]
+    windows: list[WindowStats] = []
+    for label, hours in WINDOWS:
+        since = (moment - timedelta(hours=hours)).isoformat(timespec="seconds")
+        tokens = connection.execute(
+            "SELECT COALESCE(SUM(tokens_in),0) AS i, COALESCE(SUM(tokens_out),0) AS o"
+            " FROM exchanges WHERE ts >= ?", (since,)
+        ).fetchone()
+        in_window = [
+            session for session in sessions
+            if (_parse(str(session.get("started_at", ""))) or moment) >= moment - timedelta(hours=hours)
+        ]
+        errors = sum(
+            1 for session in in_window
+            if str(session.get("ended_at") or "")
+            and str(session.get("status", "")) not in SUCCESS_STATUSES
+        )
+        windows.append(WindowStats(label, hours, errors, len(in_window),
+                                   int(tokens["i"] or 0), int(tokens["o"] or 0)))
 
     durations: list[float] = []
     rows: list[RunRow] = []

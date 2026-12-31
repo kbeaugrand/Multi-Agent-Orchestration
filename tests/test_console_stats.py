@@ -126,6 +126,25 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(payload["windows"][1]["label"], "7d")
         self.assertEqual(payload["recent"][0]["id"], "run-3")
 
+    def test_a_catalogue_a_run_is_writing_answers_zeroes_instead_of_raising(self) -> None:
+        # A run holds the catalogue while it works; a console page must not turn that into an
+        # exception, and a page render must never be able to fail a session.
+        import sqlite3
+
+        from orchestra import console_stats
+
+        def broken(_path: object) -> sqlite3.Connection:
+            raise sqlite3.OperationalError("database is locked")
+
+        original = console_stats._connect
+        console_stats._connect = broken  # type: ignore[assignment]
+        try:
+            stats = overview(self.workspace, now=NOW)
+        finally:
+            console_stats._connect = original
+        self.assertEqual(stats.sessions_total, 0)
+        self.assertEqual(stats.window("7d").tokens, 0)
+
     def test_an_empty_workspace_is_zeroes_not_an_error(self) -> None:
         empty = overview(Path(self._tmp.name) / "nothing-here", now=NOW)
         self.assertEqual(empty.sessions_total, 0)
