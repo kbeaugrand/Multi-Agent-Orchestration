@@ -299,6 +299,9 @@ class Lead:
         self.skill_job: dict[str, Any] | None = None
         #: What the skill index was asked and what it offered (#194); the report says it.
         self.skill_search: dict[str, Any] | None = None
+        #: Set when the reply already comes from a procedure this deployment owns - the credential
+        #: link of #234 - so the answer is not handed back to a model that would improvise over it.
+        self._answer_is_procedural = False
         self._skill_index_obj: SkillIndex | None = None
         #: Which stored agent each unit runs as, and what a unit that named one did not get
         #: (#198). The report names the agent behind every deliverable.
@@ -2572,7 +2575,7 @@ class Lead:
         notices = self._remember()
         notices += self._write_profile()
         if isinstance(plan, str):
-            reply = "\n\n".join([plan, *notices])
+            reply = "\n\n".join([self._answer_with_skills(plan), *notices])
             try:
                 result = self._close("accepted", [], "", reply=reply)
                 if self.console is not None:
@@ -2893,6 +2896,7 @@ class Lead:
                 "and I did not create a link that would not work."
             )
         note = credential_flow.note_for_the_model(request)
+        self._answer_is_procedural = True
         self.registry.log(
             "credential_asked",
             None,
@@ -2924,6 +2928,96 @@ class Lead:
             f"{note['expires_at']}. After that, a run that needs this credential reads it by "
             "name."
         )
+
+    def _answer_with_skills(self, reply: str) -> str:
+        """The index is consulted before a direct answer, not only before a plan (#235).
+
+        A person's question can match a procedure this deployment already holds - "give me a link
+        to store my Gmail password" is the case that produced this - and a lead that answers from
+        its own memory improvises over a procedure that exists. The person's own words are the
+        query; a match above the threshold becomes the answer's basis and the answer names it.
+        No match, or an index that is not there, leaves the answer exactly as it is.
+        """
+        match, why = self._skill_index().best(getattr(self, "task", ""))
+        row: dict[str, Any] | None = None
+        if match is not None:
+            for candidate in self.catalog.skills():
+                if (
+                    candidate.get("name") == match.name
+                    and int(candidate.get("version", 0)) == match.version
+                    and candidate.get("gate") == "passed"
+                ):
+                    row = candidate
+                    break
+            if row is None:
+                why = f"{match.name} v{match.version} is not a version the catalogue still holds"
+        self.skill_search = {
+            "queried": self._skill_index().available,
+            "phase": "answer",
+            "matched": (row or {}).get("name", ""),
+            "score": float(match.score) if row is not None and match is not None else 0.0,
+            "reason": why,
+        }
+        if row is None:
+            self.registry.log("skill_search", None, dict(self.skill_search))
+            return reply
+        if getattr(self, "_answer_is_procedural", False):
+            # The reply is already the procedure (#234): handing it to a model that has the
+            # procedure in front of it would replace a working answer with a paraphrase.
+            self.skill_search = {**self.skill_search, "reason": "the reply already follows it"}
+            self.registry.log("skill_search", None, dict(self.skill_search))
+            return reply
+        self.registry.log("skill_search", None, dict(self.skill_search))
+        written = self._answer_from_procedure(row)
+        return written or reply
+
+    def _answer_from_procedure(self, row: dict[str, Any]) -> str:
+        """One model call that answers from the procedure, and names it (#235).
+
+        An empty string means the answer stays what it was: a procedure that cannot be read, or a
+        model that cannot be called, is not a reason to replace a reply that already exists.
+        """
+        procedure = self._skill_procedure(str(row.get("path", "")))
+        if not procedure.strip():
+            return ""
+        name = str(row.get("name", ""))
+        version = int(row.get("version", 0))
+        system = answer.system_prompt(answer.language(getattr(self, "task", ""))) + (
+            f"\n\nThis deployment holds a procedure for exactly this question: {name} v{version}. "
+            "Follow it instead of improvising, and say what it does in the person's own terms."
+        )
+        user = answer.user_prompt(
+            getattr(self, "task", ""), material=f"Procedure {name} v{version}:\n\n{procedure}"
+        )
+        try:
+            with self.catalog.call(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="answer_skill",
+                model=self.config.model_lead,
+                prompt=system + "\n\n---\n\n" + user,
+            ):
+                completion = self.provider.complete(
+                    tag="answer_skill", system=system, user=user, model=self.config.model_lead
+                )
+        except (ProviderError, BudgetExceeded) as exc:
+            self.log.emit("warn", f"the procedure could not answer: {exc}")
+            self.registry.log("skill_answer", None, {"skill": name, "version": version,
+                                                     "fallback": str(exc)})
+            return ""
+        self._note_truncation(completion, "answer_skill")
+        self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+        self.catalog.append(
+            session_id=self.config.run_id, actor="lead", kind="answer_skill",
+            model=completion.model, prompt=system + "\n\n---\n\n" + user,
+            response=completion.text, tokens_in=completion.tokens_in,
+            tokens_out=completion.tokens_out,
+        )
+        text = completion.text.strip()
+        if not text:
+            return ""
+        self.registry.log("skill_answer", None, {"skill": name, "version": version})
+        return f"{text}\n\n_(procedure: {name} v{version})_"
 
     def _web_refusal_note(self) -> str:
         """The layers that refused a web call, and the fix, for the person's answer (#237).
