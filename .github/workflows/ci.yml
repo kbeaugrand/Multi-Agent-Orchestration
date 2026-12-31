@@ -559,7 +559,9 @@ jobs:
           ORCH_S3_URL: http://localhost:8333
           ORCH_S3_ACCESS_KEY: ci-registry-access
           ORCH_S3_SECRET_KEY: ci-registry-secret
-        run: python -m orchestra.entrypoints.bucket --bucket mcp
+        run: |
+          python -m orchestra.entrypoints.bucket --bucket mcp \
+            --registry-state --key-prefix registry
       - name: build the registry
         # The Dockerfile lives under docker/, not at the context root.
         run: docker build -f docker/Dockerfile --target registry -t orchestra-registry:ci .

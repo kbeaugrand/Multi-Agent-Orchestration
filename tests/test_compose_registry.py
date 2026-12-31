@@ -256,3 +256,26 @@ class RegistryBootstrapTest(unittest.TestCase):
         # registry answered with, which is what a publish uses.
         self.assertIn("publish-token", module)
         self.assertIn("write_text(token", module)
+
+
+class RegistryStateTest(unittest.TestCase):
+    """The registry's own state object exists before the registry starts (#260).
+
+    Its storage plugin reads that object at start; when it is missing it tries to *create* it with a
+    `HeadObject`, which answers 404 for the very object it wanted to create, and the plugin throws
+    from a promise nobody awaits - Verdaccio dies before it answers its first request.
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_the_bucket_init_creates_the_registry_state(self) -> None:
+        bucket = block(self.text, "registry-bucket")
+        self.assertIn("--registry-state", bucket)
+        self.assertIn("--key-prefix", bucket)
+
+    def test_the_state_it_writes_is_the_one_the_plugin_reads(self) -> None:
+        from orchestra.entrypoints import bucket as bucketmod
+
+        self.assertEqual(bucketmod.REGISTRY_STATE["name"], "verdaccio")
+        self.assertEqual(bucketmod.REGISTRY_STATE["list"], [])

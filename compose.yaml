@@ -360,7 +360,14 @@ services:
       dockerfile: docker/Dockerfile
       target: bucket
     image: orchestra-bucket:local
-    command: ["--bucket", "${ORCH_REGISTRY_BUCKET:-mcp}"]
+    command:
+      - "--bucket"
+      - "${ORCH_REGISTRY_BUCKET:-mcp}"
+      # The registry's own state object: its storage plugin crashes on a missing key, so it is
+      # created here rather than discovered by a plugin that cannot handle a 404 (#260).
+      - "--registry-state"
+      - "--key-prefix"
+      - "${ORCH_REGISTRY_KEY_PREFIX:-registry}"
     restart: "no"
     read_only: true
     tmpfs:
