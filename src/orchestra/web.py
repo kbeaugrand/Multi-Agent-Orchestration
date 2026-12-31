@@ -464,9 +464,14 @@ class Console:
         Every number here comes from `console_stats.overview`, the same pass the runs table and
         the analytics page use, so two pages cannot disagree about what "this week" cost.
         """
-        from .console_stats import human_duration, human_tokens, overview
+        from .console_stats import Overview, human_duration, human_tokens, overview
 
-        stats = overview(self.workspace)
+        try:
+            stats = overview(self.workspace)
+        except Exception:  # noqa: BLE001 - a page render must never fail a run
+            # The flight deck is a view. Whatever goes wrong reading the numbers, the person
+            # gets the page with zeroes and the run keeps its own state.
+            stats = Overview(0, 0, (), 0.0, 0.0, 0, 0, 0, (), (), "")
         waiting = self._pending_credentials()
         day = stats.window("24h")
         week = stats.window("7d")

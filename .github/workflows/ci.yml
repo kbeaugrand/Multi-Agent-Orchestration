@@ -1005,7 +1005,7 @@ jobs:
               | head -20 | while IFS= read -r line; do
                 echo "::error::${line//\%/%25}"
               done
-            head -25 /tmp/session.log | while IFS= read -r line; do
+            head -60 /tmp/session.log | while IFS= read -r line; do
               echo "::error::${line//\%/%25}"
             done
             exit 1
