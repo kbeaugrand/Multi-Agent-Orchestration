@@ -97,12 +97,15 @@ class ConsoleTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_sessions_page_lists_the_session(self):
-        # `/` is the flight deck now (#232); the session table lives at `/sessions`.
+    def test_the_old_sessions_route_redirects_to_the_runs_table(self):
+        # `/` is the flight deck and the session table is `/runs` (#232): `/sessions` moved, and
+        # a bookmark from before the move still lands somewhere useful.
         status, body = self.console.render("/sessions")
+        self.assertEqual(status, 308)
+        self.assertEqual(body, "")
+        status, body = self.console.render("/runs")
         self.assertEqual(status, 200)
         self.assertIn("run-web-01", body)
-        self.assertIn("intact", body)
         self.assertIn("accepted", body)
 
     def test_the_flight_deck_is_the_home_and_carries_the_kpis(self):

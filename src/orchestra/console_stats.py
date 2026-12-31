@@ -829,3 +829,214 @@ def _read_analytics(
         tokens=total,
         generated_at=moment.isoformat(timespec="seconds"),
     )
+
+
+# -- the catalog page --------------------------------------------------------
+#
+# Agents and skills are two tables with one question in common: which versions exist, which
+# are still offered, and which ones actually ran. The counts come from what the stack records
+# and nothing else: a version with no recorded use says zero, and a use the catalogue cannot
+# attribute is not guessed at.
+
+#: What an agent's gate says when it is still offered. Anything else was retired (#198).
+AGENT_ACTIVE = "active"
+#: A skill is offered when its gate passed; retirement rewrites the same column.
+SKILL_ACTIVE = "passed"
+RETIRED = "retired"
+
+
+@dataclass(frozen=True)
+class AgentRow:
+    """One prompt version, with how often the orchestrator picked it."""
+
+    role: str
+    version: int
+    gate: str
+    model: str
+    registered_at: str
+    selected: int = 0
+    last_selected: str = ""
+
+    @property
+    def active(self) -> bool:
+        return self.gate == AGENT_ACTIVE
+
+
+@dataclass(frozen=True)
+class SkillRow:
+    """One skill version: when it was produced, in which run, and how often it was reused."""
+
+    name: str
+    version: int
+    gate: str
+    task_kind: str
+    produced_at: str
+    produced_in: str
+    reused: int = 0
+    last_reused: str = ""
+
+    @property
+    def active(self) -> bool:
+        return self.gate == SKILL_ACTIVE
+
+
+@dataclass(frozen=True)
+class CatalogView:
+    """The catalog page: both tables, their counts, and the window the counts cover."""
+
+    agents: tuple[AgentRow, ...] = ()
+    skills: tuple[SkillRow, ...] = ()
+    window_days: int = ANALYTICS_DAYS
+    generated_at: str = ""
+
+    @property
+    def agents_active(self) -> int:
+        return sum(1 for agent in self.agents if agent.active)
+
+    @property
+    def agents_retired(self) -> int:
+        return sum(1 for agent in self.agents if agent.gate == RETIRED)
+
+    @property
+    def skills_active(self) -> int:
+        return sum(1 for skill in self.skills if skill.active)
+
+    @property
+    def skills_retired(self) -> int:
+        return sum(1 for skill in self.skills if skill.gate == RETIRED)
+
+    @property
+    def skills_other(self) -> int:
+        """A gate that is neither passed nor retired: rejected, or a kind nobody has met."""
+        return sum(
+            1 for skill in self.skills if skill.gate not in {SKILL_ACTIVE, RETIRED}
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "agents": [
+                {"role": agent.role, "version": agent.version, "gate": agent.gate,
+                 "model": agent.model, "registered_at": agent.registered_at,
+                 "selected": agent.selected, "last_selected": agent.last_selected}
+                for agent in self.agents
+            ],
+            "skills": [
+                {"name": skill.name, "version": skill.version, "gate": skill.gate,
+                 "task_kind": skill.task_kind, "produced_at": skill.produced_at,
+                 "produced_in": skill.produced_in, "reused": skill.reused,
+                 "last_reused": skill.last_reused}
+                for skill in self.skills
+            ],
+            "counts": {
+                "agents": len(self.agents),
+                "agents_active": self.agents_active,
+                "agents_retired": self.agents_retired,
+                "skills": len(self.skills),
+                "skills_active": self.skills_active,
+                "skills_retired": self.skills_retired,
+                "skills_other": self.skills_other,
+            },
+            "window_days": self.window_days,
+            "generated_at": self.generated_at,
+        }
+
+
+def _run_agent_selections(workspace: Path, session_id: str) -> list[tuple[str, int, str]]:
+    """(name, version, ts) for every stored agent this run picked for a unit.
+
+    The choice is recorded in the run's own registry, not in the catalogue: a unit's exchanges
+    carry the unit's actor, so the catalogue alone cannot say which stored agent ran.
+    """
+    path = Path(workspace) / "runs" / session_id / "registry.sqlite"
+    if not path.is_file():
+        return []
+    try:
+        connection = sqlite3.connect(
+            f"file:{path}?{_uri_for(path, os.geteuid())}", uri=True, timeout=1
+        )
+    except (OSError, sqlite3.Error):
+        return []
+    try:
+        rows = connection.execute(
+            "SELECT ts, payload FROM events WHERE kind = 'unit_agent_selected'"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        connection.close()
+    out: list[tuple[str, int, str]] = []
+    for ts, payload in rows:
+        try:
+            data = json.loads(payload or "{}")
+        except json.JSONDecodeError:
+            continue
+        name = str(data.get("name") or "")
+        if not name:
+            continue
+        try:
+            version = int(data.get("version") or 0)
+        except (TypeError, ValueError):
+            version = 0
+        out.append((name, version, str(ts or "")))
+    return out
+
+
+def catalog_view(
+    workspace: Path, *, now: datetime | None = None, days: int = ANALYTICS_DAYS
+) -> CatalogView:
+    """Both tables, with the usage the stack actually records and nothing it does not."""
+    moment = now or _now()
+    span = max(1, min(365, days))
+    since = (moment - timedelta(days=span)).isoformat(timespec="seconds")
+    try:
+        connection = _connect(workspace)
+    except sqlite3.Error:
+        return CatalogView(window_days=span, generated_at=moment.isoformat(timespec="seconds"))
+    if connection is None:
+        return CatalogView(window_days=span, generated_at=moment.isoformat(timespec="seconds"))
+    try:
+        selections: dict[tuple[str, int], list[str]] = {}
+        for (session_id,) in connection.execute(
+            "SELECT id FROM sessions WHERE started_at >= ?", (since,)
+        ):
+            for name, version, ts in _run_agent_selections(Path(workspace), str(session_id)):
+                selections.setdefault((name, version), []).append(ts)
+        agents = []
+        for row in connection.execute("SELECT * FROM agents ORDER BY role, version"):
+            seen = sorted(selections.get((str(row["role"]), int(row["version"])), []))
+            agents.append(AgentRow(
+                role=str(row["role"]), version=int(row["version"]), gate=str(row["gate"]),
+                model=str(row["model"] or ""), registered_at=str(row["created_at"] or ""),
+                selected=len(seen), last_selected=seen[-1] if seen else "",
+            ))
+        reuse: dict[tuple[str, int], list[str]] = {}
+        for ts, data in connection.execute(
+            "SELECT ts, data FROM exchanges WHERE kind = 'skill_reused' AND ts >= ?", (since,)
+        ):
+            try:
+                payload = json.loads(data or "{}")
+            except json.JSONDecodeError:
+                continue
+            try:
+                key = (str(payload.get("name") or ""), int(payload.get("version") or 0))
+            except (TypeError, ValueError):
+                continue
+            if key[0]:
+                reuse.setdefault(key, []).append(str(ts or ""))
+        skills = []
+        for row in connection.execute("SELECT * FROM skills ORDER BY name, version"):
+            used = sorted(reuse.get((str(row["name"]), int(row["version"])), []))
+            skills.append(SkillRow(
+                name=str(row["name"]), version=int(row["version"]), gate=str(row["gate"]),
+                task_kind=str(row["task_kind"] or ""), produced_at=str(row["created_at"] or ""),
+                produced_in=str(row["session_id"] or ""), reused=len(used),
+                last_reused=used[-1] if used else "",
+            ))
+    except sqlite3.Error:
+        return CatalogView(window_days=span, generated_at=moment.isoformat(timespec="seconds"))
+    finally:
+        connection.close()
+    return CatalogView(
+        agents=tuple(agents), skills=tuple(skills), window_days=span,
+        generated_at=moment.isoformat(timespec="seconds"),
+    )
