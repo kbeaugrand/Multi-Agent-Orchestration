@@ -696,10 +696,14 @@ jobs:
           npm install --no-audit --no-fund --no-save @modelcontextprotocol/server-filesystem@2.6.0
           bin=$(node -e "const p=require('./node_modules/@modelcontextprotocol/server-filesystem/package.json'); console.log(typeof p.bin === 'string' ? p.bin : Object.values(p.bin)[0])")
           echo "server entry: $bin"
+          echo "the session reads this line" > /tmp/mcp/hello.txt
+          # initialize, then list, then *call* a tool: a server that lists its tools and cannot
+          # read a file has answered a handshake, not a request (#260).
           printf '%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
             '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/tmp/mcp/hello.txt"}}}' \
           | node "node_modules/@modelcontextprotocol/server-filesystem/$bin" /tmp/mcp
           SH
           docker run --rm --network ci-registry -v /tmp/session.sh:/session.sh:ro \
@@ -707,6 +711,8 @@ jobs:
           head -40 /tmp/session.out
           grep -q '"serverInfo"' /tmp/session.out || { echo "the server never answered initialize"; exit 1; }
           grep -q 'read_file' /tmp/session.out || { echo "the server answered no tools"; exit 1; }
+          grep -q 'the session reads this line' /tmp/session.out \
+            || { echo "the server listed a tool it could not call"; exit 1; }
           echo "the approved server installed from the internal registry and answered a session"
       - name: the registry is the only source
         run: |
