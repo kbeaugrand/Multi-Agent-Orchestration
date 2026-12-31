@@ -330,19 +330,28 @@ class ConsoleServer:
         # container as the agent uid (#166), and the supervisor - which started it and holds
         # the workspace - is root; the socket's 0600 mode is what keeps everyone else out,
         # and root can open it whatever this check says.
+        def refuse(text: str) -> bool:
+            """Tell the caller why, and close - without letting their timing kill the console.
+
+            A caller that closes before reading (a liveness probe does exactly that) makes
+            `sendall` raise, and an exception here ended `serve_forever`: one probe could take
+            down a run's console link. The refusal is marked, so a caller that does read can
+            tell "not taken" from "taken, no answer yet".
+            """
+            with contextlib.suppress(OSError):
+                connection.sendall(encode({"type": "say", "text": text, "refused": True}))
+            connection.close()
+            return False
+
         if (
             uid is not None
             and self.expect_uid is not None
             and uid not in {self.expect_uid, 0}
         ):
-            connection.sendall(encode({"type": "say", "text": "this console is not for your uid"}))
-            connection.close()
-            return False
+            return refuse("this console is not for your uid")
         with self._lock:
             if self._attached:
-                connection.sendall(encode({"type": "say", "text": "someone is already attached"}))
-                connection.close()
-                return False
+                return refuse("someone is already attached")
             self._attached = True
         session = Session(connection, threading.Lock(), self.transcript)
         self.session = session

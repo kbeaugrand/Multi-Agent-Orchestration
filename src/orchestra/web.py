@@ -33,6 +33,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .catalog import Catalog, CatalogUnavailable, catalog_path, open_catalog
+from .console_stats import conversation
 
 #: A live page reloads itself every couple of seconds. A reload throws away which
 #: sections the person had opened, which made reading a running session impossible:
@@ -350,6 +351,56 @@ class Console:
         except OSError as exc:
             return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
         return True, task_id
+
+    def submit_message(self, *, run_id: str, text: str, token: str, origin: str,
+                       host: str) -> tuple[bool, str]:
+        """Say something in a run's conversation. Returns (accepted, the reason when not).
+
+        The console talks to the run the way `orchestra chat` does - the same socket, the same
+        messages - because a second transport would be a second set of rules. It is the uid the
+        lead uses, so the peer check accepts it; the transport's one-client rule still applies,
+        and a refusal is reported rather than retried.
+        """
+        from .console_link import ConsoleClient, ConsoleLinkError
+
+        if not token or not secrets.compare_digest(token, self.csrf_token):
+            return False, "that form was not issued by this console; reload the page and try again"
+        if origin and urllib.parse.urlsplit(origin).netloc != host:
+            return False, f"a request from {origin} is not this console"
+        said = " ".join((text or "").split())
+        if not said:
+            return False, "a message needs something to say"
+        if len(said) > 4000:
+            return False, "that message is longer than 4000 characters"
+        path = self.workspace / "runs" / run_id / "console.sock"
+        if not path.exists():
+            return False, "this run has no console: it was not started with one"
+        thread = conversation(self.workspace, run_id)
+        pending = thread.pending_question if thread is not None else None
+        # A question is answered by naming it: the lead is waiting on an id, and a plain message
+        # would leave it waiting while the person believes they answered.
+        message = (
+            {"type": "answer", "id": pending.ref, "text": said} if pending is not None and pending.ref
+            else {"type": "message", "text": said}
+        )
+        client = ConsoleClient(path)
+        try:
+            client.connect()
+            client.send(message)
+            # The console has one seat. A terminal already holding it answers with a refusal,
+            # and a page that closed the socket without reading would report a delivery that
+            # never happened - so read briefly, and believe a refusal when one comes back.
+            try:
+                answer = client.receive(timeout=0.5)
+            except (TimeoutError, OSError):
+                answer = None
+            if isinstance(answer, dict) and answer.get("refused"):
+                return False, f"the run did not take the message: {answer.get('text', 'refused')}"
+        except ConsoleLinkError as exc:
+            return False, f"the run did not take the message: {exc}"
+        finally:
+            client.close()
+        return True, said
 
     # -- data ---------------------------------------------------------------
     def _catalog_or_none(self) -> Catalog | None:
@@ -738,11 +789,24 @@ with <code>orchestra chat</code>: the console cannot write into a run.</p>
 </div>"""
             for turn in thread.turns
         ) or '<p class="muted">this run has a console log with nothing in it yet</p>'
+        reply = ""
+        if (self.workspace / "runs" / run_id / "console.sock").exists():
+            reply = f"""<form method="post" action="/chat/{esc(run_id)}" class="filters">
+  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  <label class="field grow">
+    <span>your message</span>
+    <input type="text" name="text" maxlength="4000" required placeholder="say something" />
+  </label>
+  <button type="submit">Send</button>
+</form>
+<p class="muted">This is the same conversation a terminal attaches to: one of them holds it at a
+time, and the run has to be started with its console on.</p>"""
         body = f"""<p class="muted"><a href="/chat">all conversations</a> - run
 <span class="mono">{esc(thread.run_id)}</span>, {len(thread.turns)} turn(s),
 last at <span class="mono">{esc(thread.last_at)}</span>.</p>
 {waiting}
-<div class="chat">{bubbles}</div>"""
+<div class="chat">{bubbles}</div>
+{reply}"""
         page = Page(f"Chat {run_id}", body, "chat")
         page.refresh_s = 10 if self._run_is_running(run_id) else 0
         return page
@@ -2250,6 +2314,30 @@ class _Handler(BaseHTTPRequestHandler):
         def one(name: str) -> str:
             return (form.get(name) or [""])[0]
 
+        if route.startswith("/chat/") and len(route) > len("/chat/"):
+            run_id = route.split("/", 2)[2]
+            accepted, detail = self.console.submit_message(
+                run_id=run_id,
+                text=one("text"),
+                token=one("csrf"),
+                origin=self.headers.get("Origin", ""),
+                host=self.headers.get("Host", ""),
+            )
+            if accepted:
+                self.send_response(303)
+                self.send_header("Location", f"/chat/{urllib.parse.quote(run_id)}")
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            page = self.console.page_chat(run_id)
+            rendered = self.console._shell(page) if page is not None else "<p>unknown run</p>"
+            reason = (
+                '<p class="pill warn">The message was not sent.</p>'
+                f'<p class="muted">{html.escape(detail)}</p>'
+            )
+            self._send(400, "text/html", rendered.replace("<main>", f"<main>{reason}", 1))
+            return
         if route == "/runs/new":
             accepted, detail = self.console.submit_task(
                 task=one("task"),

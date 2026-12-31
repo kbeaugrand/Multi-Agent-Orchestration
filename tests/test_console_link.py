@@ -6,6 +6,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -178,3 +179,45 @@ class PeerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "no Unix domain sockets on this platform")
+class RefusalDoesNotKillTheConsoleTest(unittest.TestCase):
+    """A caller that leaves before reading must not take the console down with it (#243).
+
+    `sendall` raises when the peer has already closed - and a liveness probe does exactly that.
+    An exception out of `accept_one` ended `serve_forever`, so one probe could leave a run's
+    console link dead while the run was still going.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "runs" / "r1" / "console.sock"
+        self.seen: list[dict] = []
+        self.server = ConsoleServer(self.path, lambda message, session: self.seen.append(message)).open()
+        self.addCleanup(self.server.close)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.thread.join, 1)
+
+    def test_a_second_caller_that_closes_before_reading_leaves_the_console_alive(self) -> None:
+        held = ConsoleClient(self.path).connect()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and self.server.session is None:
+            time.sleep(0.01)
+        # The refusal cannot be delivered: this caller is gone before it could read it.
+        probe = ConsoleClient(self.path).connect()
+        probe.close()
+        time.sleep(0.2)
+        self.assertTrue(self.thread.is_alive(), "the console loop died on a refused caller")
+        held.close()
+        time.sleep(0.2)
+        # And the console still works: a real caller gets through afterwards.
+        client = ConsoleClient(self.path).connect()
+        self.addCleanup(client.close)
+        client.send({"type": "message", "text": "still there?"})
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not self.seen:
+            time.sleep(0.01)
+        self.assertEqual(self.seen, [{"type": "message", "text": "still there?"}])
