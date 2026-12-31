@@ -20,6 +20,7 @@ Files, because that is the only thing the console and this process share:
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from dataclasses import replace
@@ -36,7 +37,9 @@ POLL_S = 2.0
 
 
 def tasks_dir(queue_dir: Path) -> Path:
-    return Path(queue_dir) / "tasks"
+    """Where the console writes the tasks. One name for both sides: `ORCH_CONSOLE_TASKS`."""
+    configured = os.environ.get("ORCH_CONSOLE_TASKS", "").strip()
+    return Path(configured) if configured else Path(queue_dir) / "tasks"
 
 
 def _now() -> str:

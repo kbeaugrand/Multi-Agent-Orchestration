@@ -199,9 +199,10 @@ looks authoritative and is wrong.
 
 Orchestra can ask for a run: the form on the flight deck sends a task, and nothing else. The page
 never names an image or a command line - a request that describes a container is more power than
-"start a session" needs - so it writes `{"task": "..."}` into the `tasks/` inbox of the queue
-volume, and `run-supervisor` turns that task into a run with the same `supervise()` call
-`orchestra demo` uses, one task at a time.
+"start a session" needs - so it writes `{"task": "..."}` into the `tasks` inbox volume, and
+`run-supervisor` turns that task into a run with the same `supervise()` call `orchestra demo`
+uses, one task at a time. `ORCH_CONSOLE_TASKS` names that directory for both sides (in Compose,
+`/tasks`), so the console can write the inbox and nothing else in the queue.
 
 Two guards make the write route safe to have: every form carries a token this server issued at
 start-up, and a POST whose `Origin` is not the console's own is refused. Both are tested, and so is

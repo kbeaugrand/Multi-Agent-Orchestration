@@ -458,7 +458,11 @@ class StartRunServiceTest(unittest.TestCase):
         # The queue itself stays read-only: the console writes tasks, not results or secrets.
         self.assertIn("target: /queue\n        read_only: true", console)
         self.assertIn("source: runtasks", console)
-        self.assertIn("target: /queue/tasks", console)
+        self.assertIn("target: /tasks", console)
+        # Not a subpath of the read-only queue mount: a writable volume nested inside a
+        # read-only one is the kind of mount that works until it does not.
+        self.assertNotIn("target: /queue/tasks", console)
+        self.assertIn("ORCH_CONSOLE_TASKS: /tasks", console)
 
     def test_both_sides_share_the_inbox_volume(self) -> None:
         for name in ("console", "run-supervisor"):

@@ -300,6 +300,12 @@ class Console:
         #: server start and embedded in every write form; a page on another origin cannot read
         #: it, and the origin check refuses the POST even if it guesses.
         self.csrf_token = secrets.token_urlsafe(24)
+        #: Where a task Orchestra asks for is written. Its own path, because the console mounts
+        #: only that directory writable: the rest of the queue stays read-only for it (#243).
+        configured = os.environ.get("ORCH_CONSOLE_TASKS", "").strip()
+        self.tasks_dir = Path(configured) if configured else (
+            Path(queue_dir) / "tasks" if queue_dir else Path("")
+        )
 
     # -- asking for work ----------------------------------------------------
     def submit_task(self, *, task: str, token: str, origin: str, host: str) -> tuple[bool, str]:
@@ -321,7 +327,7 @@ class Console:
             return False, "a run needs a task"
         if len(text) > 2000:
             return False, "that task is longer than 2000 characters; start a smaller one"
-        folder = Path(self.queue_dir) / "tasks"
+        folder = Path(self.tasks_dir)
         try:
             folder.mkdir(parents=True, exist_ok=True)
             task_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"

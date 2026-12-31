@@ -906,9 +906,11 @@ services:
         read_only: true
       # The one thing the console may write: the task inbox (#243). Its own volume, mounted
       # here and in run-supervisor, so "start a run" cannot become "write anywhere in the queue".
+      # A path of its own rather than a subpath of the read-only queue mount: a writable volume
+      # nested inside a read-only one is exactly the kind of mount to avoid.
       - type: volume
         source: runtasks
-        target: /queue/tasks
+        target: /tasks
     networks:
       - console
       # Read-only use of the graph, for the memory page. The console already reads the
@@ -935,6 +937,9 @@ services:
       # Where the requests are, and where the page that answers them is published: the
       # console only builds the link a person clicks.
       ORCH_QUEUE_DIR: /queue
+      # Where the task inbox is, for both sides of "start a run": the console writes here, and
+      # run-supervisor reads here. One name, so the two cannot disagree.
+      ORCH_CONSOLE_TASKS: /tasks
       ORCH_VAULT_REQUEST_URL: "http://127.0.0.1:${ORCH_VAULT_REQUEST_PORT:-8099}"
       # What a million tokens cost, for the analytics page. Empty is a legitimate setting: the
       # page then shows tokens and says cost is not configured, rather than a confident zero.
@@ -980,7 +985,9 @@ services:
       - queue:/queue
       - type: volume
         source: runtasks
-        target: /queue/tasks
+        target: /tasks
+    environment:
+      ORCH_CONSOLE_TASKS: /tasks
 volumes:
   # The workspace itself: runs, chat history, skills, memory, MCP manifests, the profile
   # files and the catalog. A named volume rather than a directory on the machine, so the
