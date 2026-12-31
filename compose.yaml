@@ -443,6 +443,9 @@ services:
       ORCH_MCP_UPSTREAM: "${ORCH_MCP_UPSTREAM:-https://registry.npmjs.org}"
       ORCH_MCP_REQUESTS: /requests
       ORCH_MCP_OUTCOMES: /outcomes
+      # The same key the console signs with. A request it cannot verify is refused, whatever
+      # package and hash it names.
+      ORCH_MCP_REQUESTS_KEY: "${ORCH_MCP_REQUESTS_KEY:-}"
     depends_on:
       workspace-init: {condition: service_completed_successfully}
       registry: {condition: service_started}
@@ -1013,6 +1016,14 @@ services:
       - type: volume
         source: runtasks
         target: /tasks
+      # And the MCP mailbox (#260): the console is the only component that receives the person's
+      # click, so it is the one that writes the signed request. The lead mounts the same directory
+      # read-only, which is what makes "the lead cannot ask for a server nobody approved" a fact.
+      - type: volume
+        source: workspace
+        target: /requests
+        volume:
+          subpath: requests
       # The servers that are installed (#252). Read-only: the console lists them and never
       # installs one, because installing runs someone else's code and stays a decision.
       - type: volume
@@ -1050,6 +1061,10 @@ services:
       # Where the task inbox is, for both sides of "start a run": the console writes here, and
       # run-supervisor reads here. One name, so the two cannot disagree.
       ORCH_CONSOLE_TASKS: /tasks
+      # The mailbox, and the key only the console and the publisher hold: a signature is what
+      # tells the publisher a person approved, rather than a lead deciding on its own.
+      ORCH_MCP_REQUESTS: /requests
+      ORCH_MCP_REQUESTS_KEY: "${ORCH_MCP_REQUESTS_KEY:-}"
       # Where the installed servers are, and the index of the ones that could be installed.
       # Both, or the MCP page can only say "none installed" whatever the deployment holds: it
       # reads the directory, and the index is the answer to "what is available" (#252).

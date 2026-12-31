@@ -352,6 +352,25 @@ class Console:
             return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
         return True, task_id
 
+    def _record_mcp_approval(self, pending: Any, said: str, *, run: str = "") -> str:
+        """Write a signed publish request when the person approves an MCP install (#260).
+
+        The page is the component that received the person's click, so it is the one that signs.
+        The run never holds the key: a request it wrote itself would be unsigned, and the publisher
+        refuses those. `orchestra chat` plays the same role in a terminal, through the same
+        `mcp.record_approval`.
+        """
+        from . import mcp as mcpmod
+
+        if said.strip().lower() not in mcpmod.APPROVE_WORDS:
+            return ""
+        return mcpmod.record_approval(
+            getattr(pending, "details", None) or {},
+            key=os.environ.get(mcpmod.SIGNING_KEY_ENV, "").strip(),
+            run_id=run,
+            agent="console",
+        )
+
     def submit_message(self, *, run_id: str, text: str, token: str, origin: str,
                        host: str) -> tuple[bool, str]:
         """Say something in a run's conversation. Returns (accepted, the reason when not).
@@ -379,10 +398,24 @@ class Console:
         pending = thread.pending_question if thread is not None else None
         # A question is answered by naming it: the lead is waiting on an id, and a plain message
         # would leave it waiting while the person believes they answered.
-        message = (
-            {"type": "answer", "id": pending.ref, "text": said} if pending is not None and pending.ref
-            else {"type": "message", "text": said}
-        )
+        message: dict[str, Any]
+        if pending is not None and pending.kind == "validate" and pending.ref:
+            # A validation is answered yes or no, in the words `orchestra chat` already accepts.
+            # Anything else is a message, not an answer to the question.
+            lowered = said.strip().lower()
+            if lowered in {"y", "yes", "o", "oui"}:
+                # Before the answer goes out: the lead acts on it immediately, and the publisher
+                # has to find the request there when it does.
+                self._record_mcp_approval(pending, said, run=run_id)
+                message = {"type": "approve", "id": pending.ref}
+            elif lowered in {"n", "no", "non"}:
+                message = {"type": "deny", "id": pending.ref}
+            else:
+                message = {"type": "message", "text": said}
+        elif pending is not None and pending.ref:
+            message = {"type": "answer", "id": pending.ref, "text": said}
+        else:
+            message = {"type": "message", "text": said}
         client = ConsoleClient(path)
         try:
             client.connect()

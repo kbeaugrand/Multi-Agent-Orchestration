@@ -7,12 +7,15 @@ conversations with one person in them.
 
 from __future__ import annotations
 
+import json
+import os
 import socket
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from orchestra.console_link import ConsoleServer, Transcript
 from orchestra.web import Console
@@ -185,3 +188,136 @@ class OneSeatTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class McpApprovalSignatureTest(unittest.TestCase):
+    """The console signs an MCP approval, because it is the one that saw the person click (#260).
+
+    The lead reads the outcome and holds no key: a request it wrote itself would be unsigned, and
+    the publisher refuses those. That is the difference between "the lead may ask" and "the lead
+    may install".
+    """
+
+    KEY = "console-" + "signing-key-for-the-test"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.workspace = Path(self._tmp.name) / "workspace"
+        self.run_dir = self.workspace / "runs" / "r1"
+        self.run_dir.mkdir(parents=True)
+        self.requests = Path(self._tmp.name) / "requests"
+        self.console = Console(self.workspace)
+        self.seen: list[dict] = []
+        patcher = mock.patch.dict(
+            os.environ,
+            {"ORCH_MCP_REQUESTS": str(self.requests), "ORCH_MCP_REQUESTS_KEY": self.KEY},
+            clear=False,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def listen(self) -> None:
+        from orchestra.console_link import ConsoleServer
+
+        def handler(message: dict, session) -> None:
+            self.seen.append(message)
+
+        self.server = ConsoleServer(self.run_dir / "console.sock", handler).open()
+        self.addCleanup(self.server.close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def ask_install(self, **details) -> None:
+        from orchestra.console_link import Transcript
+
+        payload = {
+            "type": "validate",
+            "id": "mcp-install-filesystem-workspace",
+            "what": "install MCP server filesystem-workspace",
+            "details": {
+                "server": "filesystem-workspace",
+                "package": "@modelcontextprotocol/server-filesystem",
+                "version": "2.6.0",
+                "sha256": "abc123",
+                # The id the lead will wait on: the console signs under it, so the outcome the lead
+                # reads is the one for the question it asked.
+                "request_id": "filesystem-workspace-asked-1",
+                **details,
+            },
+        }
+        Transcript(self.run_dir / "console.log").append("lead", payload)
+
+    def say(self, text: str) -> tuple[bool, str]:
+        return self.console.submit_message(
+            run_id="r1", text=text, token=self.console.csrf_token, origin="", host=HOST,
+        )
+
+    def await_seen(self) -> list[dict]:
+        """Wait for the answer to land on the socket; the console writes it asynchronously."""
+        deadline = time.monotonic() + 5
+        while not self.seen and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.seen
+
+    def written(self) -> list[dict]:
+        if not self.requests.is_dir():
+            return []
+        return [json.loads(path.read_text(encoding="utf-8")) for path in self.requests.glob("*.json")]
+
+    def test_an_approval_writes_a_request_the_publisher_can_verify(self) -> None:
+        from orchestra import mcp as mcpmod
+
+        self.ask_install()
+        self.listen()
+        accepted, detail = self.say("yes")
+        self.assertTrue(accepted, detail)
+        written = self.written()
+        self.assertEqual(len(written), 1)
+        request = written[0]
+        self.assertEqual(request["server"], "filesystem-workspace")
+        self.assertEqual(request["package"], "@modelcontextprotocol/server-filesystem")
+        self.assertEqual(request["version"], "2.6.0")
+        self.assertEqual(request["approved_by"], "user")
+        self.assertEqual(request["request_id"], "filesystem-workspace-asked-1")
+        # The signature is the point: without it the publisher would refuse this request.
+        self.assertTrue(mcpmod.verify_request(request, self.KEY))
+        # And the shape is the lead's own: one builder, so a field cannot be written by one
+        # component and missing from the other.
+        self.assertEqual(
+            set(request) - {"signature"},
+            set(
+                mcpmod.request_payload(
+                    server="s", package="p", version="1", manifest_sha256="h"
+                )
+            ),
+        )
+        # And the approval still reaches the lead, as the link protocol spells it.
+        seen = self.await_seen()
+        self.assertEqual(seen[0]["type"], "approve")
+        self.assertEqual(seen[0]["id"], "mcp-install-filesystem-workspace")
+
+    def test_a_denial_writes_nothing(self) -> None:
+        self.ask_install()
+        self.listen()
+        self.say("no")
+        self.assertEqual(self.written(), [])
+
+    def test_an_approval_of_something_else_writes_nothing(self) -> None:
+        from orchestra.console_link import Transcript
+
+        Transcript(self.run_dir / "console.log").append(
+            "lead", {"type": "validate", "id": "v1", "what": "publish the page", "details": {}}
+        )
+        self.listen()
+        self.say("yes")
+        self.assertEqual(self.written(), [])
+
+    def test_without_a_key_no_request_is_written(self) -> None:
+        # An unsigned request would be refused by the publisher, so writing one would only produce
+        # a refusal the person did not cause.
+        with mock.patch.dict(os.environ, {"ORCH_MCP_REQUESTS_KEY": ""}, clear=False):
+            self.ask_install()
+            self.listen()
+            accepted, detail = self.say("yes")
+        self.assertTrue(accepted, detail)
+        self.assertEqual(self.written(), [])

@@ -467,6 +467,89 @@ def verify_request(payload: Mapping[str, Any], key: str) -> bool:
     return hmac.compare_digest(claimed, sign_request(payload, key))
 
 
+def request_payload(
+    *,
+    server: str,
+    package: str,
+    version: str,
+    manifest_sha256: str,
+    run_id: str = "",
+    agent: str = "lead",
+    approved_by: str = "user",
+    request_id: str = "",
+) -> dict[str, Any]:
+    """The body of a publish request, built in one place.
+
+    Two components write requests now - the lead when approval is not required, the console when a
+    person clicks - and the publisher reads both. One builder is what keeps them the same shape, so
+    a field added here cannot be written by one writer and silently missing from the other.
+    """
+    rid = request_id or f"{server}-{version}-{uuid.uuid4().hex[:10]}"
+    return {
+        "request_id": rid,
+        # The server's own name, which is what the record and the publisher need: the package
+        # name is not a valid server name (`@scope/name` has characters a name may not).
+        "server": server,
+        "package": package,
+        "version": version,
+        "manifest_sha256": manifest_sha256,
+        "run": run_id,
+        "agent": agent,
+        "approved_by": approved_by,
+        "requested_at": time.time(),
+    }
+
+
+#: The words a front-end accepts as an approval. One set, so the terminal and the page cannot
+#: disagree about what "yes" is.
+APPROVE_WORDS = frozenset({"y", "yes", "o", "oui"})
+
+
+def record_approval(
+    details: Mapping[str, Any],
+    *,
+    key: str = "",
+    directory: Path | None = None,
+    run_id: str = "",
+    agent: str = "",
+) -> str:
+    """Write the signed publish request for an install a person just approved.
+
+    Both front-ends call this: the web console when the person clicks, `orchestra chat` when they
+    type `y`. A front-end is the only component that receives the person's answer, so it is the
+    only one that can say a human approved - the run itself never holds the key, which is what
+    makes "a lead cannot approve a server for itself" a capability it lacks (#260).
+
+    Returns the request id, or an empty string when this is not an MCP install, no key is
+    configured, or the mailbox cannot be written. Silence is deliberate: an unsigned request would
+    only produce a refusal the person did not cause.
+    """
+    server = str(details.get("server") or "").strip()
+    package = str(details.get("package") or "").strip()
+    if not server or not package or not key:
+        return ""
+    payload = request_payload(
+        server=server,
+        package=package,
+        version=str(details.get("version") or ""),
+        manifest_sha256=str(details.get("sha256") or ""),
+        run_id=run_id,
+        agent=agent,
+        # The id the asker will wait on. The lead cannot write a request, so the id has to travel
+        # with the question: otherwise it would wait for an outcome keyed by an id nobody used.
+        request_id=str(details.get("request_id") or ""),
+    )
+    payload["signature"] = sign_request(payload, key)
+    where = Path(directory) if directory is not None else requests_dir()
+    try:
+        _write_once(where / f"{payload['request_id']}.json", payload)
+    except OSError:
+        # A mailbox that cannot be written must not swallow the answer: the lead would wait for
+        # an outcome that never comes, and the person would see nothing at all.
+        return ""
+    return str(payload["request_id"])
+
+
 def request_publish(
     manifest: Manifest,
     *,
@@ -489,21 +572,17 @@ def request_publish(
     where = Path(directory) if directory is not None else requests_dir()
     # A unique id per request: two approvals in the same millisecond must not collide, or the
     # second request would overwrite the first and one of them would never be answered.
-    rid = request_id or f"{manifest.name}-{manifest.version}-{uuid.uuid4().hex[:10]}"
-    request = {
-        "request_id": rid,
-        # The server's own name, which is what the record and the publisher need: the package
-        # name is not a valid server name (`@scope/name` has characters a name may not).
-        "server": manifest.name,
-        "package": manifest.package,
-        "version": manifest.version,
-        "manifest_sha256": manifest.digest(),
-        "run": run_id,
-        "agent": agent,
-        "approved_by": approved_by,
-        "requested_at": time.time(),
-    }
-    _write_once(where / f"{rid}.json", request)
+    request = request_payload(
+        server=manifest.name,
+        package=manifest.package,
+        version=manifest.version,
+        manifest_sha256=manifest.digest(),
+        run_id=run_id,
+        agent=agent,
+        approved_by=approved_by,
+        request_id=request_id,
+    )
+    _write_once(where / f"{request['request_id']}.json", request)
     return request
 
 
@@ -586,6 +665,7 @@ def install(
     requests: Path | None = None,
     outcomes: Path | None = None,
     publish_timeout_s: float = 120.0,
+    request_id: str = "",
 ) -> Path:
     """Record an installation. Refuses without approval unless that was turned off.
 
@@ -606,17 +686,31 @@ def install(
         # The publisher holds the credential; the lead holds the question. `run` and `get_json`
         # are still accepted so a deployment that has no publisher service can pass them, but the
         # default path is the mailbox - and the publisher is what checks the bytes.
-        request = request_publish(
-            manifest, directory=requests, run_id=str(getattr(manifest, "run_id", "") or ""),
-            agent=agent, approved_by=approver if approved else "none (approval disabled)",
-        )
-        outcome = await_publish(request["request_id"], directory=outcomes, timeout_s=publish_timeout_s)
+        #
+        # `request_id` is how the asker correlates: the front-end that received the person's answer
+        # signed the request under the id it put in the question, so this waits for that outcome
+        # instead of writing a request of its own - which the publisher would refuse, since a
+        # request this process writes carries no signature (#260).
+        signed = request_id.strip()
+        if not signed and os.environ.get(SIGNING_KEY_ENV, "").strip():
+            raise McpError(
+                f"no signed publish request for {manifest.package}@{manifest.version}: an approval "
+                f"comes from the front-end that received the person's answer, and this process "
+                f"holds {SIGNING_KEY_ENV}, so writing one here would be an approval it gave itself"
+            )
+        if not signed:
+            request = request_publish(
+                manifest, directory=requests, run_id=str(getattr(manifest, "run_id", "") or ""),
+                agent=agent, approved_by=approver if approved else "none (approval disabled)",
+            )
+            signed = str(request["request_id"])
+        outcome = await_publish(signed, directory=outcomes, timeout_s=publish_timeout_s)
         fetched = {
             "package": manifest.package,
             "version": manifest.version,
             "integrity": str(outcome.get("integrity") or ""),
             "registry": str(outcome.get("registry") or registry or registry_url()),
-            "request_id": request["request_id"],
+            "request_id": signed,
         }
     install_dir.mkdir(parents=True, exist_ok=True)
     record = {

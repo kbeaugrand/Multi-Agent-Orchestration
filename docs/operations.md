@@ -272,7 +272,7 @@ like the package had been approved. So the two powers are split, and the split i
 | Component | Reads metadata | Fetches the tarball | Publishes | Holds `ORCH_REGISTRY_TOKEN` |
 | --- | --- | --- | --- | --- |
 | lead | yes | no | no | no |
-| console | no | no | no | no |
+| console | no | no | no | no (it signs the request, it cannot publish) |
 | `mcp-publisher` | yes | yes | yes | yes, its own |
 | operator CLI | no | no | no | no |
 
@@ -280,7 +280,12 @@ The lead asks; the publisher acts:
 
 1. the lead reads metadata and asks the person, naming the package, version and integrity it read;
 2. the approval writes a **request** (`ORCH_MCP_REQUESTS`, default `/requests`): package, version,
-   manifest hash, run, who approved - and no credential of any kind;
+   manifest hash, run, who approved - and no credential of any kind. The component that received
+   the person's answer writes it: the **web console** when they click, **`orchestra chat`** when
+   they type `y` at the terminal. Both sign it with `ORCH_MCP_REQUESTS_KEY`; the publisher refuses
+   a request without a valid signature, and the lead mounts the mailbox read-only, so a lead cannot
+   write one for itself. A run on the host uses the same mailbox, at `<workspace>/requests` unless
+   `ORCH_MCP_REQUESTS` says otherwise;
 3. **`mcp-publisher`** reads it, fetches that version, checks the bytes against the integrity the
    upstream reports, publishes into the internal registry, and writes an **outcome**
    (`ORCH_MCP_OUTCOMES`, default `/outcomes`);
@@ -313,8 +318,14 @@ build, and not when a run starts:
   so an installed server traces back to what was approved.
 - A fetch or publish that fails refuses the install with its reason, and writes no record.
 
-Installing stays a decision: it runs code this repository did not write. `orchestra mcp install
---name NAME` asks first, and a run asks a person through the console before it uses a server.
+Installing stays a decision: it runs code this repository did not write. A run asks a person
+through the console before it uses a server. `orchestra mcp install --name NAME` is the operator's
+own approval - the person who typed the command is the person deciding - so it signs its request
+and waits for the publisher like any other approval, rather than installing into a directory of its
+own. It needs `ORCH_MCP_REQUESTS_KEY` and refuses without it, because an unsigned request would be
+refused by the publisher anyway and a record nothing published is worse than a refusal that says
+why. It also needs the two mailboxes mounted: `ORCH_MCP_REQUESTS` (default `/requests`) and
+`ORCH_MCP_OUTCOMES` (default `/outcomes`), the same volumes the console and the publisher share.
 
 ## Starting a run from Orchestra
 

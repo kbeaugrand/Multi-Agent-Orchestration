@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -2350,10 +2351,22 @@ class Lead:
         for wanted in candidates:
             if wanted.name in installed:
                 continue
+            # The request id travels with the question: the front-end that receives the person's
+            # answer signs the request under this id, and this only waits for the outcome. The
+            # lead writes no request - a request it wrote itself would be unsigned, and the
+            # publisher refuses those (#260).
+            request_id = f"{wanted.name}-{wanted.version}-{uuid.uuid4().hex[:10]}" if required else ""
             decision = "auto" if not required else self._ask_person(
                 f"mcp-install-{wanted.name}",
                 f"install MCP server {wanted.name}",
-                {"server": wanted.name, "sha256": wanted.digest(), "argv": [wanted.command, *wanted.args]},
+                {
+                    "server": wanted.name,
+                    "package": wanted.package,
+                    "version": wanted.version,
+                    "sha256": wanted.digest(),
+                    "request_id": request_id,
+                    "argv": [wanted.command, *wanted.args],
+                },
             )
             applied = (not required) or decision == "approve"
             record: dict[str, Any] = {
@@ -2375,6 +2388,7 @@ class Lead:
                         approver="user" if decision == "approve" else "lead",
                         require_approval=False,
                         agent="lead",
+                        request_id=request_id,
                     )
                 except mcpmod.McpError as exc:
                     self.registry.log("mcp_install", None, {**record, "applied": False, "refused": str(exc)})

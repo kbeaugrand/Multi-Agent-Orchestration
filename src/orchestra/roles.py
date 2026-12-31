@@ -112,9 +112,10 @@ LEAD = Role(
         Mount("memory", "/workspace/memory", "rw"),
         # MCP manifests: the lead installs one when a task asks for a tool.
         Mount("mcp", "/workspace/mcp", "rw"),
-        # The MCP publisher's mailbox (#260): the lead writes a request, and reads the answer.
-        # It does not hold the credential that acts on either - that is the publisher's alone.
-        Mount("requests", "/requests", "rw"),
+        # The MCP publisher's mailbox (#260). Both read-only, and that is the point: the console
+        # writes the request when a person approves, and the lead only reads the answer. A lead
+        # that could write a request could ask for a server nobody approved.
+        Mount("requests", "/requests", "ro"),
         Mount("outcomes", "/outcomes", "ro"),
         # The files the person owns: the agent keeps them current from its interactions
         # (#179), so this is writable - and only for the lead, which is the only role that
