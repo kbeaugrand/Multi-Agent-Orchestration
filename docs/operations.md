@@ -189,6 +189,21 @@ A model with no price is left out of the total and named next to it, and a table
 parsed shows no cost at all with the reason, because a total computed from half a price table
 looks authoritative and is wrong.
 
+## Starting a run from Orchestra
+
+Orchestra can ask for a run: the form on the flight deck sends a task, and nothing else. The page
+never names an image or a command line - a request that describes a container is more power than
+"start a session" needs - so it writes `{"task": "..."}` into the `tasks/` inbox of the queue
+volume, and `run-supervisor` turns that task into a run with the same `supervise()` call
+`orchestra demo` uses, one task at a time.
+
+Two guards make the write route safe to have: every form carries a token this server issued at
+start-up, and a POST whose `Origin` is not the console's own is refused. Both are tested, and so is
+the refusal of a form without the token.
+
+The outcome of each task is written to `tasks/done/<id>.json` - the run id and the exit code, or
+the reason it was refused - so a task that did not run says why rather than disappearing.
+
 ## A catalogue another uid owns
 
 `sqlite3.OperationalError: unable to open database file`, raised from

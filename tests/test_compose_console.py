@@ -439,3 +439,29 @@ class WorkspaceInitRepairTest(unittest.TestCase):
         operations = Path("docs/operations.md").read_text(encoding="utf-8")
         self.assertIn("chmod 0666 /workspace/state/catalog.sqlite*", operations)
         self.assertIn("A catalogue another uid owns", operations)
+
+
+class StartRunServiceTest(unittest.TestCase):
+    """The service that turns a task into a run, and the inbox the console may write (#243)."""
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_the_run_supervisor_runs_the_loop_with_the_supervisor_identity(self) -> None:
+        service = block(self.text, "run-supervisor")
+        self.assertIn('command: ["python", "-m", "orchestra.entrypoints.console_runs"]', service)
+        self.assertIn("<<: *orchestra", service)  # the same image, mounts and credentials
+        self.assertIn('profiles: ["demo"]', service)
+
+    def test_the_console_writes_the_inbox_and_nothing_else_in_the_queue(self) -> None:
+        console = block(self.text, "console")
+        # The queue itself stays read-only: the console writes tasks, not results or secrets.
+        self.assertIn("target: /queue\n        read_only: true", console)
+        self.assertIn("source: runtasks", console)
+        self.assertIn("target: /queue/tasks", console)
+
+    def test_both_sides_share_the_inbox_volume(self) -> None:
+        for name in ("console", "run-supervisor"):
+            with self.subTest(service=name):
+                self.assertIn("source: runtasks", block(self.text, name))
+        self.assertIn("\n  runtasks:", self.text)
