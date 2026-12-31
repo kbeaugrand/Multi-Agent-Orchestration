@@ -1065,6 +1065,9 @@ class ChatTurn:
     kind: str
     text: str
     choices: tuple[str, ...] = ()
+    #: The question id, on an `ask` and on the `answer` that closes it. A person answering from
+    #: the page has to name the question, or the lead is waiting for an id nobody sent.
+    ref: str = ""
 
     @property
     def from_person(self) -> bool:
@@ -1107,13 +1110,14 @@ class Conversation:
             "run_id": self.run_id,
             "turns": [
                 {"at": turn.at, "speaker": turn.speaker, "kind": turn.kind, "text": turn.text,
-                 "choices": list(turn.choices)}
+                 "choices": list(turn.choices), "ref": turn.ref}
                 for turn in self.turns
             ],
             "turns_count": len(self.turns),
             "last_at": self.last_at,
             "pending_question": None if pending is None else {"text": pending.text,
-                                                              "at": pending.at},
+                                                              "at": pending.at,
+                                                              "ref": pending.ref},
         }
 
 
@@ -1141,6 +1145,7 @@ def _chat_turn(record: dict[str, Any]) -> ChatTurn | None:
         kind=str(message.get("type") or ""),
         text=text,
         choices=tuple(str(choice) for choice in choices) if isinstance(choices, list) else (),
+        ref=str(message.get("id") or ""),
     )
 
 
