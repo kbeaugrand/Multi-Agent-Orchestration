@@ -298,6 +298,8 @@ class RegistryProfileTest(unittest.TestCase):
             with self.subTest(service=name):
                 self.assertNotIn("profiles:", block(self.text, name))
 
-    def test_a_run_brings_the_publisher_with_it(self) -> None:
-        # `compose run orchestra demo` starts only that service's dependencies.
-        self.assertIn("mcp-publisher: {condition: service_started}", block(self.text, "orchestra"))
+    def test_the_supervisor_does_not_wait_for_the_registry(self) -> None:
+        # Tempting, and wrong: `compose run orchestra demo` starts only that service's
+        # dependencies, so depending on the publisher would make a demo wait for the registry, its
+        # bucket and the store - and fail with them. A stack started with `up` has the publisher.
+        self.assertNotIn("mcp-publisher", block(self.text, "orchestra"))

@@ -282,10 +282,6 @@ services:
         condition: service_started
       # The proxy carries the web for this run's lead, so it comes up with the run (#210).
       webproxy: {condition: service_started}
-      # A run can ask for an MCP server, and the publisher is what acts on the approval (#260). A
-      # `compose run orchestra demo` starts only this service's dependencies, so without this the
-      # first approval would wait for a publisher nobody started.
-      mcp-publisher: {condition: service_started}
     environment: &demo-environment
       ORCH_NEO4J_URL: http://neo4j:7474
       ORCH_NEO4J_PASSWORD: "${ORCH_NEO4J_PASSWORD:?set ORCH_NEO4J_PASSWORD in .env}"
