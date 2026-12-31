@@ -279,3 +279,22 @@ class RegistryStateTest(unittest.TestCase):
 
         self.assertEqual(bucketmod.REGISTRY_STATE["name"], "verdaccio")
         self.assertEqual(bucketmod.REGISTRY_STATE["list"], [])
+
+
+class RegistryProfileTest(unittest.TestCase):
+    """Every service the registry needs is in the registry's profile (#260).
+
+    Compose validates the whole project even for `docker compose run workspace-init`: a service
+    without a profile that depends on a profiled one makes the file invalid - "service
+    registry-token depends on undefined service registry" - and every unrelated job fails with it.
+    Read as text, because the runner has no YAML parser (a test that imports one fails there and
+    passes here).
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+
+    def test_the_registry_services_share_one_profile(self) -> None:
+        for name in ("registry", "registry-bucket", "registry-token", "mcp-publisher"):
+            with self.subTest(service=name):
+                self.assertIn('profiles: ["demo"]', block(self.text, name))

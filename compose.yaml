@@ -360,6 +360,10 @@ services:
       dockerfile: docker/Dockerfile
       target: bucket
     image: orchestra-bucket:local
+    # The same profile as the registry it prepares: a service without one is part of every project,
+    # and compose then refuses the whole file - "service registry-token depends on undefined service
+    # registry" - because the registry is only there under this profile (#260).
+    profiles: ["demo"]
     command:
       - "--bucket"
       - "${ORCH_REGISTRY_BUCKET:-mcp}"
@@ -394,6 +398,9 @@ services:
       dockerfile: docker/Dockerfile
       target: bucket
     image: orchestra-bucket:local
+    # Same reason as `registry-bucket`: it depends on the registry, which only exists in this
+    # profile.
+    profiles: ["demo"]
     entrypoint: ["python", "-m", "orchestra.entrypoints.registry_token"]
     restart: "no"
     read_only: true
