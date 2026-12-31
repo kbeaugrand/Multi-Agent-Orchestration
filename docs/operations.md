@@ -371,6 +371,26 @@ docker compose --profile demo run --rm --no-deps --entrypoint sh orchestra -c \
 Repair the modes, do not delete the files: the catalogue is the run history, and removing a `-wal`
 throws away whatever the last writer had not checkpointed yet.
 
+## What GitHub checks, and what to do when one fires
+
+The `security` workflow watches the repository itself; the main CI proves the stack works. Four
+jobs, each its own failure (#263):
+
+| Job | What it answers | When it fails |
+| --- | --- | --- |
+| `dependencies (pip-audit)` | does a tool the suite runs on have a known CVE? | update it in `pyproject.toml`; the project itself has no runtime dependency |
+| `static analysis (bandit)` | is there a pattern in `src/` that is a vulnerability waiting for a caller? | fix it, or add a skip to `.github/bandit.yaml` **with the reason it is safe here** - a skip without a reason is a hole |
+| `secret scan (gitleaks)` | did a credential ever enter the history? | rotate the credential first, then clean up; the scan redacts what it finds |
+| `coverage` | how much of `src/orchestra` the suite exercises? | it does not fail: it posts the number on the pull request, so a change that adds a module and no test is visible in review |
+
+**Dependabot** opens grouped update pull requests weekly: Python, the GitHub Actions, and the
+Docker images (the base images in `docker/`, and the services `compose.yaml` names by tag). A
+dependency pull request is a normal pull request: it runs every gate, and one that moves a pinned
+digest is read before it merges, because a digest change is a different image rather than a patch.
+
+CodeQL is not configured yet: code scanning on a private repository needs GitHub Advanced
+Security, and the repository's visibility is a decision for its owner.
+
 ## Reading a failure
 
 - **`status: incomplete`** - at least one unit failed. Open `report.md`, look at the

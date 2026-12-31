@@ -1,0 +1,126 @@
+# The repository watching itself (#263).
+#
+# The main CI proves the stack works. This workflow asks a different question: what has changed
+# under it - a dependency with a CVE, a secret that slipped into the history, a pattern in the
+# code that is a vulnerability waiting for a caller. Each check is its own job, so a failure names
+# which one fired and the log names the file.
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # A CVE is published on a day nobody pushed. Weekly, which is the cadence asked for; the
+    # update itself arrives as a Dependabot PR.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    name: dependencies (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: audit what this project installs
+        run: |
+          # A fresh venv, so the audit covers this project's dependencies rather than whatever
+          # the runner image happens to preinstall. The project has no runtime dependency on
+          # purpose; the dev tools are what the suite runs on, and they are still a supply chain.
+          python -m venv /tmp/audit
+          /tmp/audit/bin/pip install -q --upgrade pip
+          /tmp/audit/bin/pip install -q -e '.[dev]'
+          /tmp/audit/bin/pip freeze --exclude-editable \
+            | grep -viE '^(pip|setuptools|wheel)==' > /tmp/audit/requirements.txt
+          test -s /tmp/audit/requirements.txt
+          python -m pip install -q pip-audit
+          pip-audit --requirement /tmp/audit/requirements.txt --progress-spinner off
+
+  static:
+    name: static analysis (bandit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: bandit, medium and above
+        run: |
+          python -m pip install -q bandit
+          # The skips live in .github/bandit.yaml, each with the reason it is safe here. Anything
+          # at medium or above that is not waived fails this job.
+          bandit -c .github/bandit.yaml -r src -ll
+
+  secrets:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history: a secret removed in a later commit is still a leaked secret, and
+          # rewriting the history is not something a scan can decide to do.
+          fetch-depth: 0
+      - name: install gitleaks
+        run: |
+          version=8.30.1
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz" \
+            | tar -xz -C /tmp gitleaks
+          /tmp/gitleaks version
+      - name: scan the history
+        run: |
+          # --redact: a finding is reported without the secret in it, because this job's log is
+          # as public as the repository.
+          /tmp/gitleaks detect --source . --redact --no-banner --exit-code 1 --verbose
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # The number belongs on the pull request, where a reviewer reads it, not only in a log.
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: run the suite under coverage
+        run: |
+          python -m pip install -q -e '.[dev]'
+          coverage run -m unittest discover -s tests
+          coverage report --skip-covered --omit='*/tests/*' | tee /tmp/coverage.txt
+          echo "total=$(coverage report --format=total --omit='*/tests/*')" >> "$GITHUB_OUTPUT"
+        id: report
+      - name: say the number
+        run: |
+          total="${{ steps.report.outputs.total }}"
+          {
+            echo "### coverage"
+            echo
+            echo "**${total}%** of \`src/orchestra\` is exercised by the suite."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ github.event_name }}" = "pull_request" ] && \
+             [ "${{ github.event.pull_request.head.repo.full_name }}" = "${{ github.repository }}" ]; then
+            # One comment, updated in place: a new comment per push is noise on the thread.
+            body=$(printf '<!-- coverage -->\n**coverage: %s%%**\n\n```\n%s\n```\n' \
+              "$total" "$(cat /tmp/coverage.txt)")
+            existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${{ github.event.pull_request.number }}/comments" \
+              --paginate --jq '.[] | select(.body | contains("<!-- coverage -->")) | .id' | head -1)
+            if [ -n "$existing" ]; then
+              gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" > /dev/null
+            else
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${{ github.event.pull_request.number }}/comments" \
+                -f body="$body" > /dev/null
+            fi
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
