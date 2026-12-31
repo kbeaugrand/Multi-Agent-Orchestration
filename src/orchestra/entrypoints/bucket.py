@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import sys
+import time
 
 from ..publish import PublishError, S3Client, config_from_env
 
@@ -32,6 +33,12 @@ def main(argv: list[str] | None = None) -> int:
         "--key-prefix",
         default=os.environ.get("ORCH_REGISTRY_KEY_PREFIX", "registry"),
         help="the registry's key prefix (default: ORCH_REGISTRY_KEY_PREFIX)",
+    )
+    parser.add_argument(
+        "--wait",
+        type=float,
+        default=60.0,
+        help="seconds to wait for the store to answer (default: 60; 0 fails on the first try)",
     )
     args = parser.parse_args(argv)
     bucket = (args.bucket or os.environ.get("ORCH_S3_BUCKET", "")).strip()
@@ -52,10 +59,33 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     client = S3Client(config)
-    client.ensure_bucket()
+    prefix = str(args.key_prefix or "").strip().strip("/")
+    # The store is a container that has just started: `depends_on: service_started` means the
+    # container exists, not that its S3 gateway answers yet. One attempt made this init fail on a
+    # fresh start, which kept the registry from starting at all (#292). So it waits, and says so.
+    deadline = time.monotonic() + max(0.0, float(args.wait))
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            client.ensure_bucket()
+            if args.registry_state:
+                _seed_registry_state(client, prefix=prefix)
+            break
+        except PublishError as exc:
+            if time.monotonic() >= deadline:
+                print(
+                    f"bucket: the store at {config.endpoint} never answered after {attempt} "
+                    f"attempt(s): {exc}\n"
+                    f"bucket: start it and run this again - "
+                    f"docker compose run --rm registry-bucket",
+                    file=sys.stderr,
+                )
+                return 1
+            if attempt == 1:
+                print(f"bucket: waiting for the store at {config.endpoint}: {exc}", flush=True)
+            time.sleep(1.0)
     print(f"bucket {bucket}: ready", flush=True)
-    if args.registry_state:
-        _seed_registry_state(client, prefix=str(args.key_prefix or "").strip().strip("/"))
     return 0
 
 
