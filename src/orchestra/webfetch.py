@@ -26,7 +26,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from .webproxy import DEFAULT_PORTS, decide, parse_allowlist
+from .protocols import Protocols
+from .webproxy import DEFAULT_PORTS
 from .webrefusal import LayerRefused
 
 #: A page larger than this is truncated, and the answer says so. Enough for an article, small
@@ -152,19 +153,21 @@ def fetch(
             layer="proxy", target=host,
             fix="set ORCH_WEB_PROXY to the proxy's host:port, and start the proxy service",
         )
-    rules = parse_allowlist(allowlist)
-    allowed, reason = decide(rules, host, port)
-    if not allowed:
+    # One decision function for every protocol (#236): the same call the proxy makes and the
+    # clients make, so the allowlist cannot mean two different things in two places.
+    protocols = Protocols.from_env()
+    decision = protocols.decide(scheme, host, port, allowlist=allowlist)
+    if not decision.allowed:
         raise FetchRefused(
-            reason, layer="allowlist", target=f"{host}:{port}",
-            fix=f"add {host} to ORCH_WEB_ALLOWED_HOSTS (it is the deployment's list, and a "
-                f"contract can only narrow it)",
+            decision.reason, layer="allowlist", target=f"{host}:{port}",
+            fix=f"{decision.fix} (it is the deployment's list, and a contract can only "
+                f"narrow it)",
         )
     if hosts.strip():
-        narrow, why = decide(parse_allowlist(hosts), host, port)
-        if not narrow:
+        narrowed = protocols.decide(scheme, host, port, allowlist=hosts)
+        if not narrowed.allowed:
             raise FetchRefused(
-                f"the contract does not grant this host: {why}", layer="contract",
+                f"the contract does not grant this host: {narrowed.reason}", layer="contract",
                 target=f"{host}:{port}",
                 fix=f"the unit's contract must grant {host} in web.hosts; the deployment's "
                     f"allowlist alone is not enough",
@@ -204,6 +207,6 @@ def fetch(
         bytes=len(raw),
         truncated=truncated,
         host=host,
-        rule=reason,
+        rule=decision.reason,
         method=verb,
     ).as_dict()

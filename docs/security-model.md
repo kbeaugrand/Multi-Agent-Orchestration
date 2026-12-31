@@ -208,6 +208,10 @@ declared protocol (`imap`, `smtp`) **and** the allowlist holds a `scheme://host:
 it. The clients in `netclients.py` reach their server only through that tunnel, require TLS, and
 can only perform the operations their declaration lists. No unit can call them yet (#236).
 
+`webfetch` asks `Protocols.decide` too, so a unit's HTTP door and the proxy's tunnel take their
+decision from the same function and the same allowlist: an entry written for a mailbox does not
+open the web, and an entry written for the web does not open a mailbox.
+
 The proxy sees a host and a port, not the bytes: once a tunnel is open it does not know which
 protocol runs inside it. The closed list of operations is enforced by the client. Note also that
 a bare `host` entry with no port has always let the proxy tunnel to any port of that host; write

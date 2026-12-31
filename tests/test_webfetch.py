@@ -190,6 +190,16 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(request.data, b'{"q": "x"}')
         self.assertEqual(page["method"], "POST")
 
+    def test_a_mailbox_entry_does_not_open_the_web(self) -> None:
+        """One allowlist, one meaning: an entry for a protocol is not an entry for the web (#236)."""
+        with self.assertRaises(FetchRefused) as caught:
+            fetch(
+                "https://imap.example.com/", allowlist="imap://imap.example.com:993",
+                proxy="proxy:3128",
+            )
+        self.assertEqual(caught.exception.layer, "allowlist")
+        self.assertIn("ORCH_WEB_ALLOWED_HOSTS", caught.exception.fix)
+
     def test_a_big_page_is_capped_and_says_so(self) -> None:
         page = self._fetch(_Answer(b"x" * 500), max_bytes=100)
         self.assertEqual(len(page["text"]), 100)
