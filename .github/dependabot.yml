@@ -1,0 +1,54 @@
+# Dependencies this repository actually has (#263). Every one of them is a risk surface: the
+# images the stack runs, the actions every job executes, and the tools the suite runs on.
+#
+# Grouped and weekly: a dependency PR per package per week is noise nobody reads, and a board
+# full of rotting dependency PRs is worse than none. Majors stay separate, because they are the
+# ones that need a person to read the changelog.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      python-patch-and-minor:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "python"]
+
+  # Every `uses:` line is a supply chain entry, and a tag can move.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "ci"]
+
+  # The base images the Dockerfile pins. A digest is pinned on purpose (see the MCP stages), and
+  # a pinned digest still has to move when the image is patched.
+  - package-ecosystem: docker
+    directory: "/docker"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "docker"]
+
+  # The images compose runs as services (verdaccio, seaweedfs, neo4j, openbao) are named by tag
+  # in compose.yaml, which is the file this entry reads.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "docker"]
+
+# No `npm` entry: the MCP servers are not installed from a package.json in this repository. They
+# are published into the internal registry at approval time (#260), with their dependency closure
+# resolved by npm then, and the version in data/mcp/index.json is what a person approves.

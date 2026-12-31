@@ -1,0 +1,26 @@
+# What the secret scan is told about this repository (#263).
+#
+# Both findings it started with are fixtures, and both are the point of this repository: a demo
+# corpus full of fake credentials for the agents to analyse, and dummy values a CI job hands to a
+# throwaway service. Neither is a secret, and neither is a reason to stop scanning the history.
+
+[extend]
+# Add to the default ruleset; this file is allowlists, not a replacement for the rules.
+useDefault = true
+
+[[allowlists]]
+description = "the demo corpus, whose material is fake credentials"
+paths = [
+  # The sample repository the demo tasks read: fake keys, a fake password, a fake config. That
+  # is what the agents are asked to find.
+  '''data/sample_repo/''',
+]
+
+[[allowlists]]
+description = "the CI doubles: an ephemeral database, store, vault, registry and signing key"
+regexes = [
+  # Literals in a public workflow file, used to start throwaway services in one job.
+  '''ci-(memory-password|pages-access|pages-secret|vault-token|vault-request-token|registry-token|console-access|console-secret|approval-signing-key|shared-[a-z0-9-]+)''',
+  '''sk-live-9f2b7c41aa0d4e6f''',
+  '''correct-horse-battery-staple''',
+]
