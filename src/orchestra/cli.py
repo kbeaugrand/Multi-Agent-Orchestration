@@ -1659,7 +1659,7 @@ def _cmd_catalog(args: argparse.Namespace) -> int:
     if not path.is_file():
         print("no catalog yet: run the demo first")
         return 0
-    catalog = open_catalog(config.workspace)
+    catalog = open_catalog(config.workspace, readonly=True)
     try:
         chain = catalog.verify()
         payload: dict[str, Any] = {
