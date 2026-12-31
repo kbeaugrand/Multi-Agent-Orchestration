@@ -186,6 +186,27 @@ A model with no price is left out of the total and named next to it, and a table
 parsed shows no cost at all with the reason, because a total computed from half a price table
 looks authoritative and is wrong.
 
+## A catalogue another uid owns
+
+`sqlite3.OperationalError: unable to open database file`, raised from
+`open_catalog` the moment a run starts, means the catalogue exists but the uid that runs the
+lead (10001) may not open it. The file is owned by root, almost always because something running
+as root opened it first: the console used to create it just by rendering a page (#245), and a CLI
+command that writes can still leave root-owned `-wal` and `-shm` files next to it.
+
+The console no longer opens the catalogue for writing, so the cause is gone there. For a
+workspace that is already in that state, `workspace-init` repairs a root-owned catalogue at every
+`docker compose up` (`chmod 0666`, the one lever available without `CAP_CHOWN`). To repair one
+without restarting the stack:
+
+```sh
+docker compose --profile demo run --rm --no-deps --entrypoint sh orchestra -c \
+  'chmod 0666 /workspace/state/catalog.sqlite*'
+```
+
+Repair the modes, do not delete the files: the catalogue is the run history, and removing a `-wal`
+throws away whatever the last writer had not checkpointed yet.
+
 ## Reading a failure
 
 - **`status: incomplete`** - at least one unit failed. Open `report.md`, look at the

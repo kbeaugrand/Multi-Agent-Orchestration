@@ -213,20 +213,40 @@ def _row_hash(prev_hash: str, row: Mapping[str, Any]) -> str:
     return hashlib.sha256((prev_hash + "|" + _canonical(material)).encode("utf-8")).hexdigest()
 
 
+class CatalogUnavailable(RuntimeError):
+    """The catalogue cannot be opened, and the message says what to do about it.
+
+    A bare `sqlite3.OperationalError: unable to open database file` is what a person saw when
+    the console had created the catalogue as root and the lead could not open it (#245). The
+    uid is the whole diagnosis, and it belongs in the message rather than in a traceback.
+    """
+
+
 class Catalog:
     """Append-only session/agent/skill registry."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, readonly: bool = False) -> None:
         self.path = Path(path)
+        self.readonly = readonly
         # The anchor records how far the chain got, outside SQLite. Without it a
         # deleted or replaced catalog looks exactly like a fresh one, and verify()
         # would call an empty database intact - the worst possible answer.
         self.anchor_path = self.path.parent / "catalog.anchor.json"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.executescript(SCHEMA)
-        self._migrate()
+        if readonly:
+            # A viewer opens what is already there and touches nothing: no directory, no
+            # schema, no mode. The console runs as root and the lead as the agent uid, so a
+            # viewer that created the file would leave it owned by root and the lead could
+            # never open its own catalogue (#245).
+            self._conn = _open_for_reading(self.path)
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(self.path, isolation_level=None, timeout=30)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.executescript(SCHEMA)
+            self._migrate()
+        except (OSError, sqlite3.Error) as exc:
+            raise CatalogUnavailable(_unwritable(self.path, exc)) from exc
         # Only the process that owns the store may touch it. A reader that does not own the
         # file cannot tighten its mode - the console opens the catalog the lead wrote, as a
         # uid that does not own it - and that is not a reason to fail the read.
@@ -666,8 +686,51 @@ def catalog_path(workspace: Path) -> Path:
     return Path(workspace) / "state" / "catalog.sqlite"
 
 
-def open_catalog(workspace: Path) -> Catalog:
-    return Catalog(catalog_path(workspace))
+def _open_for_reading(path: Path) -> sqlite3.Connection:
+    """Open an existing catalogue without the right to change it.
+
+    A read-only open of a WAL database creates the `-shm` index, owned by whoever opened it, so
+    a reader that does not own the file asks for a snapshot instead: no locks, no files, and no
+    way to leave the writer unable to open its own catalogue.
+    """
+    if not path.is_file():
+        raise CatalogUnavailable(
+            f"no catalogue at {path} yet: it appears with the first run"
+        )
+    try:
+        query = "mode=ro" if path.stat().st_uid == os.geteuid() else "mode=ro&immutable=1"
+        connection = sqlite3.connect(f"file:{path}?{query}", uri=True, timeout=5)
+    except (OSError, sqlite3.Error) as exc:
+        raise CatalogUnavailable(_unreadable(path, exc)) from exc
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def _unwritable(path: Path, exc: BaseException) -> str:
+    return (
+        f"cannot open the catalogue at {path}: {exc}. This process runs as uid {os.geteuid()}, "
+        "and the file (or the directory holding it) belongs to another uid. A catalogue created "
+        "by another user - an older console opened it as root - leaves a file this one cannot "
+        "open. Repair it once, then start again: see docs/operations.md, 'a catalogue another "
+        "uid owns'."
+    )
+
+
+def _unreadable(path: Path, exc: BaseException) -> str:
+    return (
+        f"cannot read the catalogue at {path}: {exc}. The file exists but this process "
+        f"(uid {os.geteuid()}) may not open it; see docs/operations.md, 'a catalogue another "
+        "uid owns'."
+    )
+
+
+def open_catalog(workspace: Path, *, readonly: bool = False) -> Catalog:
+    """The catalogue, for writing by default and for reading when a viewer asks.
+
+    `readonly=True` never creates the file, never migrates the schema and never changes its
+    mode: it is the only safe way for a process that does not own the workspace to look.
+    """
+    return Catalog(catalog_path(workspace), readonly=readonly)
 
 
 def export_json(catalog: Catalog, destination: Path) -> None:

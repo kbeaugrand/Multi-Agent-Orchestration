@@ -655,3 +655,52 @@ class NavigationTest(unittest.TestCase):
             for href, _label, _key in links:
                 status, _page = self.console.render(href)
                 self.assertEqual(status, 200, f"{href} did not render")
+
+
+class ReadOnlyCatalogTest(unittest.TestCase):
+    """A viewer opens the catalogue without the right to change it (#245)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        (self.workspace / "state").mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_reading_does_not_create_the_file(self) -> None:
+        from orchestra.catalog import CatalogUnavailable, catalog_path, open_catalog
+
+        with self.assertRaises(CatalogUnavailable) as caught:
+            open_catalog(self.workspace, readonly=True)
+        self.assertIn("no catalogue", str(caught.exception))
+        self.assertFalse(catalog_path(self.workspace).exists())
+        self.assertEqual(list((self.workspace / "state").iterdir()), [])
+
+    def test_reading_does_not_change_the_mode(self) -> None:
+        from orchestra.catalog import catalog_path, open_catalog
+
+        writer = open_catalog(self.workspace)
+        writer.append(session_id="run-1", actor="lead", kind="session_started", model="m")
+        writer.close()
+        path = catalog_path(self.workspace)
+        path.chmod(0o640)
+        reader = open_catalog(self.workspace, readonly=True)
+        try:
+            self.assertEqual(reader.counts()["sessions"], 1)
+        finally:
+            reader.close()
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+
+    def test_a_read_only_file_can_be_read(self) -> None:
+        from orchestra.catalog import catalog_path, open_catalog
+
+        writer = open_catalog(self.workspace)
+        writer.append(session_id="run-1", actor="lead", kind="session_started", model="m")
+        writer.close()
+        catalog_path(self.workspace).chmod(0o444)
+        reader = open_catalog(self.workspace, readonly=True)
+        try:
+            self.assertEqual(len(reader.sessions()), 1)
+        finally:
+            reader.close()

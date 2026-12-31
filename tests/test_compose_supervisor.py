@@ -9,6 +9,7 @@ CI has no PyYAML, so these tests read the file the way the other compose tests d
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -147,11 +148,12 @@ class AnchorsTest(unittest.TestCase):
         # Two blocks defining the same anchor is valid to a human reading them and fatal to
         # every `docker compose` command: the file does not parse at all.
         text = Path("compose.yaml").read_text(encoding="utf-8")
+        # A YAML anchor is `&name`. `&&` in a shell command is not one, and counting it made
+        # this test fail the first time a compose command chained three steps (#245).
         anchors = [
-            word[1:]
+            match.group(1)
             for line in text.splitlines()
-            for word in line.split()
-            if word.startswith("&")
+            for match in re.finditer(r"&([A-Za-z0-9_-]+)", line)
         ]
         self.assertEqual(len(anchors), len(set(anchors)), sorted(anchors))
 
