@@ -195,6 +195,29 @@ A model with no price is left out of the total and named next to it, and a table
 parsed shows no cost at all with the reason, because a total computed from half a price table
 looks authoritative and is wrong.
 
+## MCP servers, and what the console shows
+
+The MCP page answers two questions, and it used to answer only the second: **Available** is the
+index this repository ships (`data/mcp/index.json` - `echo-local`, `filesystem-readonly`,
+`sqlite-readonly`, `github-issues` and `playwright`), **Installed** is what has been installed
+with a decision. Nothing is installed in a fresh deployment, so a page built from the installed
+list alone says "none installed" while five servers sit one decision away - which reads as a
+broken feature, not as an empty one.
+
+The console reads both halves from the environment, and needs both:
+
+| Variable | Meaning |
+| --- | --- |
+| `ORCH_MCP_DIR` | where the installed servers are (`/workspace/mcp`) |
+| `ORCH_MCP_INDEX` | the index of servers that could be installed (`/data/mcp/index.json`) |
+
+Unset `ORCH_MCP_INDEX`, and the page says the console was not told where the index is instead
+of looking empty. The `needs` column carries what installing a server would take: the network
+(`playwright` is the only one that reaches the proxy), an image, or a secret by name.
+
+Installing stays a decision: it runs code this repository did not write. `orchestra mcp install
+--name NAME` asks first, and a run asks a person through the console before it uses a server.
+
 ## Starting a run from Orchestra
 
 Orchestra can ask for a run: the form on the flight deck sends a task, and nothing else. The page

@@ -487,3 +487,26 @@ class ConsoleUidTest(unittest.TestCase):
     def test_it_needs_no_capability_to_read_what_it_owns(self) -> None:
         self.assertNotIn("DAC_OVERRIDE", self.console)
         self.assertIn("read_only: true", self.console)  # the root filesystem, still
+
+
+class McpPageServiceTest(unittest.TestCase):
+    """The console is told where the MCP servers are, and where the index is (#252).
+
+    It reads the installed directory and the index; without both variables it can only say
+    "none installed", which is what a person reads as "MCP is broken".
+    """
+
+    def setUp(self) -> None:
+        self.console = block(Path("compose.yaml").read_text(encoding="utf-8"), "console")
+
+    def test_it_is_told_where_the_installed_servers_are(self) -> None:
+        self.assertIn("ORCH_MCP_DIR: /workspace/mcp", self.console)
+
+    def test_it_is_told_where_the_index_is(self) -> None:
+        self.assertIn("ORCH_MCP_INDEX: /data/mcp/index.json", self.console)
+        self.assertIn("- ./data:/data:ro", self.console)  # the file is inside the read-only mount
+
+    def test_it_reads_the_servers_and_cannot_install_one(self) -> None:
+        self.assertIn("target: /workspace/mcp", self.console)
+        self.assertIn("subpath: mcp", self.console)
+        self.assertIn("target: /workspace/mcp\n        read_only: true", self.console)
