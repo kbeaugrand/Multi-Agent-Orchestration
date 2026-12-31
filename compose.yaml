@@ -764,6 +764,8 @@ services:
     environment:
       # Empty means refuse everything: a missing setting must fail closed.
       ORCH_WEB_ALLOWED_HOSTS: ${ORCH_WEB_ALLOWED_HOSTS:-}
+      # Protocols besides the web that may be tunnelled (#236). Empty means the web alone.
+      ORCH_NET_PROTOCOLS: ${ORCH_NET_PROTOCOLS:-}
       ORCH_LOG_LEVEL: ${ORCH_LOG_LEVEL:-info}
     cap_drop:
       - ALL

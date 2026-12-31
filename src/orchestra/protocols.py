@@ -16,14 +16,14 @@ Three rules, and they are the whole design:
 * **the allowlist carries the protocol**: ``imap://imap.gmail.com:993`` is allowed for IMAP and
   nothing else, so a host reachable over HTTPS is not thereby reachable over IMAP;
 * **one decision function**: :meth:`Protocols.decide` answers for every protocol. The web proxy
-  and ``webfetch`` still call :func:`orchestra.webproxy.decide` directly; moving them here, and
-  adding the clients, is the next slice of #236.
+  and ``webfetch`` still call :func:`orchestra.webproxy.decide` directly; moving them here is the
+  next slice of #236. The clients of the other protocols are in ``netclients.py``.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from .webproxy import decide as decide_host
@@ -55,6 +55,8 @@ class Protocol:
     fields: tuple[str, ...] = ()
     operations: tuple[str, ...] = ()
     limits: Limits = field(default_factory=Limits)
+    #: Ports that speak TLS from the first byte; on the others a client upgrades with STARTTLS.
+    tls_ports: tuple[int, ...] = ()
 
     def allows(self, operation: str) -> bool:
         """Whether this declaration lists an operation. A closed set, checked by the client."""
@@ -78,6 +80,7 @@ IMAP = Protocol(
     fields=("username", "password"),
     # A reader: no store, no expunge, no append. A reader cannot delete a person's mail.
     operations=("list", "search", "fetch"),
+    tls_ports=(993,),
 )
 SMTP = Protocol(
     name="smtp",
@@ -85,6 +88,7 @@ SMTP = Protocol(
     tls="starttls",
     fields=("username", "password"),
     operations=("send",),
+    tls_ports=(465,),
 )
 DECLARED: tuple[Protocol, ...] = (HTTP, HTTPS, IMAP, SMTP)
 #: What is enabled when a deployment names nothing: the web, as before protocols existed.
@@ -218,3 +222,25 @@ class Protocols:
                 False, "allowlist", f"{name}: {why}", f"add {entry} to {ENV_ALLOWED}",
             )
         return Decision(True, "", why)
+
+    def tunnel(self, host: str, port: int, *, allowlist: str) -> tuple[str, str] | None:
+        """For the proxy: which non-web protocol admits a tunnel here, and why. None if none.
+
+        The proxy sees a host and a port, not a protocol, so it asks every enabled one. The web
+        keeps its own rules in the proxy and is not answered here.
+        """
+        for name in self._enabled:
+            if name in WEB:
+                continue
+            decision = self.decide(name, host, port, allowlist=allowlist)
+            if decision.allowed:
+                return name, decision.reason
+        return None
+
+
+def tunnel_rule(environment: Mapping[str, str] | None = None) -> Callable[[str, int], tuple[str, str] | None]:
+    """The proxy's second question, bound to this deployment's protocols and allowlist."""
+    env = os.environ if environment is None else environment
+    protocols = Protocols.from_env(env)
+    allowlist = str(env.get(ENV_ALLOWED, ""))
+    return lambda host, port: protocols.tunnel(host, port, allowlist=allowlist)

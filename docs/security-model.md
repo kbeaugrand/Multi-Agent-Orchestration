@@ -182,6 +182,18 @@ What the default now exposes, stated plainly:
 The egress claim does not change: the only container with a route to the internet is the
 proxy, and the only thing that decides what it may reach is the allowlist.
 
+## Protocols besides the web
+
+The proxy tunnels the web, as before, and nothing else unless `ORCH_NET_PROTOCOLS` names a
+declared protocol (`imap`, `smtp`) **and** the allowlist holds a `scheme://host:port` entry for
+it. The clients in `netclients.py` reach their server only through that tunnel, require TLS, and
+can only perform the operations their declaration lists. No unit can call them yet (#236).
+
+The proxy sees a host and a port, not the bytes: once a tunnel is open it does not know which
+protocol runs inside it. The closed list of operations is enforced by the client. Note also that
+a bare `host` entry with no port has always let the proxy tunnel to any port of that host; write
+`host:443` to keep a web entry to the web.
+
 ## Opening exactly one route
 
 The default service reaches the memory database and nothing else. Running against a
