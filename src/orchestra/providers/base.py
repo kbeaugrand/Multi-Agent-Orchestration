@@ -61,7 +61,13 @@ def streamed(
     that fails - a detached console, a closed terminal - never costs the answer.
     """
     stream = getattr(provider, "stream", None)
-    if stream is None:
+    if not callable(stream):
+        return provider.complete(**request)
+    try:
+        # A backend whose "stream" is not one - a test double, a provider that changed its
+        # mind - is called the plain way rather than failing a run over it.
+        writer = iter(stream(**request))
+    except TypeError:
         return provider.complete(**request)
 
     parts: list[str] = []
@@ -72,7 +78,6 @@ def streamed(
             with contextlib.suppress(Exception):
                 on_delta(piece)
 
-    writer = stream(**request)
     while True:
         try:
             piece = next(writer)

@@ -64,7 +64,7 @@ from ..memory import Entry, Neo4jLongTerm
 from ..neo4j_store import Neo4jError
 from ..observability import EventLog, render_report
 from ..profile import Profile, ProfileError
-from ..providers import ProviderError, build_provider
+from ..providers import ProviderError, build_provider, streamed
 from ..reconcile import LOCK_NAME, RunLock, reconcile_runs
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
 from ..sandbox import SandboxError, open_sandbox
@@ -460,13 +460,28 @@ class Lead:
                 model=self.config.model_lead,
                 prompt=system + "\n\n---\n\n" + prompt,
             ):
-                completion = self.provider.complete(
+                completion = streamed(
+                    self.provider,
+                    on_delta=lambda piece: self._token(piece, "plan"),
                     tag="plan",
                     system=system,
                     user=prompt,
                     model=self.config.model_lead,
                     metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
                 )
+                stopped = getattr(completion, "stream_error", "")
+                if isinstance(stopped, str) and stopped:
+                    # A stream that stopped leaves half a plan, which parses as nothing. Ask
+                    # once more without a stream rather than fail the run for a dropped socket.
+                    self.registry.log("plan_stream_error", None, {"error": stopped})
+                    self.log.emit("warn", f"the plan stream stopped: {stopped}")
+                    completion = self.provider.complete(
+                        tag="plan",
+                        system=system,
+                        user=prompt,
+                        model=self.config.model_lead,
+                        metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
+                    )
             self._note_truncation(completion, "plan")
             self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
             self.catalog.append(
@@ -2250,6 +2265,19 @@ class Lead:
         if getattr(self, "responder", None) is not None:
             self.responder.deliver(message)
 
+    def _token(self, text: str, phase: str = "lead") -> None:
+        """One piece of an answer as it is written: recorded as it arrives, and shown (#259).
+
+        Recorded per piece because that is what a page can follow while the run is going; the
+        console is told too, so a terminal shows the sentence being written rather than nothing
+        until it is done.
+        """
+        with contextlib.suppress(Exception):
+            self.registry.log("token", None, {"phase": phase, "text": text})
+        console = getattr(self, "console", None)
+        if console is not None:
+            console.notify({"type": "token", "text": text, "phase": phase})
+
     def _progress(self, unit: str, state: str, **extra: Any) -> None:
         console = getattr(self, "console", None)
         if console is not None:
@@ -3077,8 +3105,13 @@ class Lead:
                 model=self.config.model_lead,
                 prompt=system + "\n\n---\n\n" + user,
             ):
-                completion = self.provider.complete(
-                    tag="answer_skill", system=system, user=user, model=self.config.model_lead
+                completion = streamed(
+                    self.provider,
+                    on_delta=lambda piece: self._token(piece, "answer"),
+                    tag="answer_skill",
+                    system=system,
+                    user=user,
+                    model=self.config.model_lead,
                 )
         except (ProviderError, BudgetExceeded) as exc:
             self.log.emit("warn", f"the procedure could not answer: {exc}")

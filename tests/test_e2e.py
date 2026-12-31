@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -68,6 +69,22 @@ class EndToEndTests(unittest.TestCase):
         metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
         self.assertEqual(metrics["units_accepted"], 7)
         self.assertGreaterEqual(metrics["waves_count"], 2)
+
+    def test_the_plan_is_recorded_as_it_was_written(self):
+        """The streamed pieces are the run's own record, not a display that leaves no trace."""
+        self.assertEqual(main(["demo"]), 0)
+        run_dir = self.workspace / "runs" / "run-e2e-0001"
+        connection = sqlite3.connect(run_dir / "registry.sqlite")
+        try:
+            rows = connection.execute(
+                "SELECT payload FROM events WHERE kind = 'token' ORDER BY seq"
+            ).fetchall()
+        finally:
+            connection.close()
+        pieces = [json.loads(row[0]) for row in rows]
+        self.assertTrue(pieces, "the run streamed nothing")
+        self.assertEqual({piece["phase"] for piece in pieces}, {"plan"})
+        self.assertIn("units", "".join(piece["text"] for piece in pieces))
 
     def test_catalog_records_the_session_and_stays_intact(self):
         from orchestra.catalog import open_catalog
