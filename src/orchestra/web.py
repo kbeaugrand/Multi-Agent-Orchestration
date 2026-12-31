@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .catalog import Catalog, catalog_path, open_catalog
+from .catalog import Catalog, CatalogUnavailable, catalog_path, open_catalog
 
 #: A live page reloads itself every couple of seconds. A reload throws away which
 #: sections the person had opened, which made reading a running session impossible:
@@ -297,8 +297,25 @@ class Console:
         self.queue_dir = queue_dir
 
     # -- data ---------------------------------------------------------------
+    def _catalog_or_none(self) -> Catalog | None:
+        """The catalogue, or `None` when there is not one yet.
+
+        A page whose subject is not the catalogue - what is in flight, which schedules exist -
+        still has something to say before the first run writes one.
+        """
+        try:
+            return self._catalog()
+        except CatalogUnavailable:
+            return None
+
     def _catalog(self) -> Catalog:
-        return open_catalog(self.workspace)
+        """The catalogue, opened for reading only.
+
+        The console runs as root and the lead as the agent uid (#245). Opening the catalogue
+        read-write created it - and its WAL index - owned by root, and the lead then could not
+        open its own catalogue. A viewer opens what exists and never creates anything.
+        """
+        return open_catalog(self.workspace, readonly=True)
 
     def _run_json(self, session_id: str) -> dict[str, Any]:
         """Units of a run: the exported snapshot, or the live registry while it runs."""
@@ -970,11 +987,13 @@ last at <span class="mono">{esc(thread.last_at)}</span>.</p>
             return 0
 
     def page_live(self) -> Page:
-        catalog = self._catalog()
-        try:
-            sessions = [s for s in catalog.sessions() if s["status"] == "running"]
-        finally:
-            catalog.close()
+        catalog = self._catalog_or_none()
+        sessions = []
+        if catalog is not None:
+            try:
+                sessions = [s for s in catalog.sessions() if s["status"] == "running"]
+            finally:
+                catalog.close()
         if not sessions:
             # A unit can be mid-call while the catalog says nothing is running (a killed
             # lead, a review that outlives it). The call files are still the truth (#177).
@@ -1003,11 +1022,13 @@ last at <span class="mono">{esc(thread.last_at)}</span>.</p>
         The lead records its own in the catalog. A unit cannot - it mounts only its unit
         directory - so it writes one small file there, and this reads both.
         """
-        catalog = self._catalog()
-        try:
-            rows = catalog.inflight(session_id)
-        finally:
-            catalog.close()
+        catalog = self._catalog_or_none()
+        rows: list[dict[str, Any]] = []
+        if catalog is not None:
+            try:
+                rows = catalog.inflight(session_id)
+            finally:
+                catalog.close()
         runs = [session_id] if session_id else [p.name for p in (self.workspace / "runs").glob("*") if p.is_dir()]
         now = time.time()
         for run in runs:
@@ -1610,11 +1631,19 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
             else '<p><strong>verify failed:</strong> an entry no longer matches its digest. '
             "The store was edited outside the orchestrator.</p>"
         )
-        refusals = sum(
-            1
-            for exchange in self._catalog().exchanges()
-            if str(getattr(exchange, "kind", "")) == "memory_refused"
-        )
+        # The catalogue is only asked how many refusals it recorded: a memory page without one
+        # still has the graph, the entries and the verify result to show (#245).
+        refusals = 0
+        refusals_catalog = self._catalog_or_none()
+        if refusals_catalog is not None:
+            try:
+                refusals = sum(
+                    1
+                    for exchange in refusals_catalog.exchanges()
+                    if str(getattr(exchange, "kind", "")) == "memory_refused"
+                )
+            finally:
+                refusals_catalog.close()
         counted = f"{len(entries)} {'entry' if len(entries) == 1 else 'entries'}"
         knowledge_sections = self._knowledge_sections(entities, themes, relations, membership)
         body = f"""<h1>Long-term memory</h1>
@@ -1819,6 +1848,22 @@ the predicate is on the arrow; the sentence, the source and the state are in the
 
     # -- routing ------------------------------------------------------------
     def render(self, path: str) -> tuple[int, str]:
+        """A page, or the reason there is nothing to show yet.
+
+        Every page reads the catalogue, and the console no longer creates one: before the first
+        run has written it, the console says so rather than showing empty tables that read like
+        a bug.
+        """
+        try:
+            return self._render(path)
+        except CatalogUnavailable as exc:
+            return 200, self._shell(Page(
+                "No catalogue yet",
+                f'<p class="muted">{esc(str(exc))}</p>'
+                '<p class="muted">Start a run, then reload this page.</p>',
+            ))
+
+    def _render(self, path: str) -> tuple[int, str]:
         route = unquote(urlparse(path).path).rstrip("/") or "/"
         if route == "/":
             return 200, self._shell(self.page_home())
@@ -1963,7 +2008,29 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         return 200, page
 
     def api(self, route: str) -> Any:
-        catalog = self._catalog()
+        if route == "/api/schedules":
+            # Schedules live in their own directory, not in the catalogue: this answer does not
+            # depend on a run having happened.
+            from . import scheduler as sched
+
+            schedule_dir = Path(self.schedule_dir) if self.schedule_dir else None
+            fired_dir = Path(self.fired_dir) if self.fired_dir else None
+            return [
+                {
+                    **schedule.as_dict(),
+                    "last_fired_at": sched.last_fired(fired_dir, schedule.id) if fired_dir else 0.0,
+                }
+                for schedule in (sched.load_all(schedule_dir) if schedule_dir else [])
+            ]
+        catalog = self._catalog_or_none()
+        if catalog is None:
+            # "Nothing has run" and "the file is not there" are the same fact, and an empty
+            # answer says it without pretending the console is broken.
+            if route in {"/api/sessions", "/api/agents", "/api/skills"}:
+                return []
+            if route == "/api/chain":
+                return {"intact": True, "rows": 0, "head": "", "broken_at": None, "reason": ""}
+            return {"error": "no catalogue yet"}
         try:
             if route == "/api/sessions":
                 return catalog.sessions()
@@ -1973,18 +2040,6 @@ the predicate is on the arrow; the sentence, the source and the state are in the
                 return catalog.skills()
             if route == "/api/chain":
                 return catalog.verify().as_dict()
-            if route == "/api/schedules":
-                from . import scheduler as sched
-
-                schedule_dir = Path(self.schedule_dir) if self.schedule_dir else None
-                fired_dir = Path(self.fired_dir) if self.fired_dir else None
-                return [
-                    {
-                        **schedule.as_dict(),
-                        "last_fired_at": sched.last_fired(fired_dir, schedule.id) if fired_dir else 0.0,
-                    }
-                    for schedule in (sched.load_all(schedule_dir) if schedule_dir else [])
-                ]
             if route.startswith("/api/session/"):
                 session_id = route.split("/", 3)[3]
                 return {
@@ -2014,11 +2069,13 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         write("skills.html", self.page_skills())
         write("chain.html", self.page_chain())
 
-        catalog = self._catalog()
-        try:
-            session_ids = [session["id"] for session in catalog.sessions()]
-        finally:
-            catalog.close()
+        catalog = self._catalog_or_none()
+        session_ids = []
+        if catalog is not None:
+            try:
+                session_ids = [session["id"] for session in catalog.sessions()]
+            finally:
+                catalog.close()
         for session_id in session_ids:
             page = self.page_session(session_id)
             if page is not None:
@@ -2076,8 +2133,8 @@ def serve(workspace: Path, host: str = "127.0.0.1", port: int = 8080) -> Threadi
         mcp_dir=Path(mcp_dir) if mcp_dir else None,
         queue_dir=Path(queue_dir) if queue_dir else None,
     )
-    if not console.catalog_path.is_file():
-        raise FileNotFoundError(f"no catalog at {console.catalog_path}: run the demo first, then open the console")
+    # No catalogue yet is not a reason to refuse to start: the console opens what exists, shows
+    # a page that says so, and picks the catalogue up when the first run writes it (#245).
     handler = type("ConsoleHandler", (_Handler,), {"console": console})
     return ThreadingHTTPServer((host, port), handler)
 
@@ -2095,7 +2152,7 @@ def catalog_stats(workspace: Path) -> dict[str, Any]:
         }
     finally:
         connection.close()
-    catalog = open_catalog(Path(workspace))
+    catalog = open_catalog(Path(workspace), readonly=True)
     try:
         chain = catalog.verify()
     finally:

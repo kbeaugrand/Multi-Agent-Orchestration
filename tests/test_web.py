@@ -1,5 +1,6 @@
 import json
 import tempfile
+import threading
 import unittest
 import urllib.request
 from pathlib import Path
@@ -211,9 +212,23 @@ class ServerTests(unittest.TestCase):
                 thread_server.shutdown()
                 thread_server.server_close()
 
-    def test_missing_catalog_is_reported(self):
-        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(FileNotFoundError):
-            serve(Path(tmp), "127.0.0.1", 0)
+    def test_a_missing_catalog_is_explained_not_fatal(self):
+        # The console used to refuse to start without a catalogue, which was the other half of
+        # #245: refusing to start and creating one as root were both ways of not showing what
+        # is actually there. It now starts and says what is missing.
+        with tempfile.TemporaryDirectory() as tmp:
+            server = serve(Path(tmp), "127.0.0.1", 0)
+            thread_server = threading.Thread(target=server.serve_forever, daemon=True)
+            thread_server.start()
+            try:
+                port = server.server_port
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/chain", timeout=5) as response:
+                    body = response.read().decode("utf-8")
+                self.assertEqual(response.status, 200)
+                self.assertIn("no catalogue", body.lower())
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":
@@ -252,6 +267,96 @@ class PromptIsShownWholeTest(unittest.TestCase):
         for pattern in ("prompt[:", "response[:", "report[:"):
             with self.subTest(pattern=pattern):
                 self.assertNotIn(pattern, source)
+
+
+class CatalogueOwnershipTest(unittest.TestCase):
+    """The console reads the catalogue and never creates it (#245).
+
+    A console page opened the catalogue read-write. The console runs as root, the lead as uid
+    10001, so the page created `catalog.sqlite` (and its WAL index) owned by root - and the
+    lead then failed with `sqlite3.OperationalError: unable to open database file` on its next
+    start. These tests hold the property that made that possible: rendering changes nothing.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name)
+        (self.workspace / "state").mkdir(parents=True)
+        self.console = Console(self.workspace)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _every_route(self) -> list[str]:
+        from orchestra.web import NAV_GROUPS
+
+        routes = [href for _name, links in NAV_GROUPS for href, _label, _key in links]
+        return routes + ["/runs", "/runs/whatever", "/api/overview", "/api/runs", "/api/analytics",
+                         "/api/catalog", "/api/sessions"]
+
+    def test_rendering_every_page_creates_no_catalogue(self) -> None:
+        from orchestra.catalog import catalog_path
+
+        for route in self._every_route():
+            status, _page = self.console.render(route)
+            self.assertIn(status, {200, 404}, route)
+        self.assertFalse(catalog_path(self.workspace).exists(),
+                         "a page created the catalogue; that is the bug this test exists for")
+        self.assertEqual(list((self.workspace / "state").iterdir()), [])
+        # A page that needs the catalogue file says it is missing; the monitoring pages show
+        # zeroes, which is the truth about an empty workspace.
+        for route in ("/chain", "/agents", "/skills"):
+            self.assertIn("no catalogue", self.console.render(route)[1].lower(), route)
+        self.assertIn("no agent registered", self.console.render("/catalog")[1])
+
+    def test_a_catalogue_that_exists_is_read_and_left_alone(self) -> None:
+        from orchestra.catalog import catalog_path, open_catalog
+
+        catalog = open_catalog(self.workspace)
+        catalog.append(session_id="run-1", actor="lead", kind="session_started", model="gpt-lead")
+        catalog.append(session_id="run-1", actor="lead", kind="session_finished",
+                       data={"status": "accepted", "units_total": 1, "units_accepted": 1,
+                             "attempts": 1, "tokens": 12})
+        catalog.close()
+        path = catalog_path(self.workspace)
+        path.chmod(0o444)  # a catalogue this process may read but not write
+        before = path.stat()
+        for route in ("/", "/runs", "/runs/run-1", "/chain", "/agents", "/skills", "/catalog"):
+            status, _page = self.console.render(route)
+            self.assertEqual(status, 200, route)
+        after = path.stat()
+        self.assertEqual((before.st_mode, before.st_mtime), (after.st_mode, after.st_mtime),
+                         "the reader changed the file it was only supposed to read")
+
+    def test_an_unopenable_catalogue_explains_the_uid(self) -> None:
+        import sqlite3
+        from unittest import mock
+
+        from orchestra.catalog import CatalogUnavailable, open_catalog
+
+        real_connect = sqlite3.connect
+
+        def refuse(*args, **kwargs):
+            if "catalog.sqlite" in str(args[0]):
+                raise sqlite3.OperationalError("unable to open database file")
+            return real_connect(*args, **kwargs)
+
+        with mock.patch("sqlite3.connect", side_effect=refuse), \
+                self.assertRaises(CatalogUnavailable) as caught:
+            open_catalog(self.workspace)
+        message = str(caught.exception)
+        self.assertIn("unable to open database file", message)
+        self.assertIn("uid", message)
+        self.assertIn("a catalogue another uid owns", message)
+
+    def test_the_console_starts_without_a_catalogue(self) -> None:
+        from orchestra.web import serve
+
+        server = serve(self.workspace, "127.0.0.1", 0)
+        try:
+            self.assertTrue(server.server_port)
+        finally:
+            server.server_close()
 
 
 class InterfaceNameTest(unittest.TestCase):

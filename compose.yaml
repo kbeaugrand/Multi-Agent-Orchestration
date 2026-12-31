@@ -201,12 +201,23 @@ services:
     # The mode, not the owner: the containers that write here run as another uid, and the
     # deployment drops CAP_CHOWN, so a mode is the only lever (the same reason
     # roles.ensure_scaffolding uses one).
+    #
+    # The last loop repairs a catalogue a root process created (#245). The lead runs as the
+    # agent uid and writes the catalogue; when something running as root opened it first - the
+    # console used to, and any CLI command still can - the file is root's and mode 0600, and
+    # the lead then fails with "unable to open database file" on its next start. chmod is the
+    # one repair available without CAP_CHOWN, and it only ever touches files root owns.
     command:
       - >-
         mkdir -p /workspace/runs /workspace/chats /workspace/skills /workspace/memory
         /workspace/mcp /workspace/profile /workspace/state /workspace/console &&
         chmod 0777 /workspace/runs /workspace/chats /workspace/skills /workspace/memory
-        /workspace/mcp /workspace/profile /workspace/state /workspace/console
+        /workspace/mcp /workspace/profile /workspace/state /workspace/console &&
+        for f in /workspace/state/catalog.sqlite /workspace/state/catalog.sqlite-wal
+        /workspace/state/catalog.sqlite-shm; do
+        [ -e "$f" ] || continue;
+        if [ "$(stat -c %u "$f")" = "0" ]; then chmod 0666 "$f"; fi;
+        done
     cap_drop:
       - ALL
     cap_add:
