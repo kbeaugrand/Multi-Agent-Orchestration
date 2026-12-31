@@ -44,7 +44,19 @@ def _outcomes() -> Path:
     return mcpmod.outcomes_dir()
 
 
-def take(directory: Path | None = None) -> tuple[Path, dict[str, Any]] | None:
+def _server_name(request: dict[str, Any]) -> str:
+    """The server's name, from the request, or a slug of the package when it is missing."""
+    named = str(request.get("server") or "").strip()
+    if named:
+        return named
+    package = str(request.get("package") or "")
+    slug = package.rsplit("/", 1)[-1].lower()
+    return "".join(char if char.isalnum() or char == "-" else "-" for char in slug).strip("-")
+
+
+def take(
+    directory: Path | None = None, outcomes: Path | None = None
+) -> tuple[Path, dict[str, Any]] | None:
     """Claim the oldest request, or `None`. The rename is the claim."""
     folder = Path(directory) if directory is not None else _requests()
     if not folder.is_dir():
@@ -58,11 +70,11 @@ def take(directory: Path | None = None) -> tuple[Path, dict[str, Any]] | None:
         try:
             payload = json.loads(claimed.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            _refuse(claimed.stem, f"this request is not valid JSON: {exc}")
+            _refuse(claimed.stem, f"this request is not valid JSON: {exc}", directory=outcomes)
             claimed.unlink(missing_ok=True)
             continue
         if not isinstance(payload, dict) or not payload.get("package"):
-            _refuse(claimed.stem, "this request names no package")
+            _refuse(claimed.stem, "this request names no package", directory=outcomes)
             claimed.unlink(missing_ok=True)
             continue
         return claimed, payload
@@ -83,17 +95,17 @@ def publish_one(
     get_json: Any = None,
 ) -> str | None:
     """Handle one request. Returns the request id, or `None` when there was nothing to do."""
-    taken = take(requests)
+    taken = take(requests, outcomes)
     if taken is None:
         return None
     claimed, request = taken
     request_id = str(request.get("request_id") or claimed.stem)
     manifest = mcpmod.Manifest(
-        name=str(request.get("package") or request_id),
+        name=_server_name(request),
         version=str(request.get("version") or ""),
         description="",
         transport="stdio",
-        command=str(request.get("command") or "true"),
+        command="true",
         package=str(request.get("package") or ""),
     )
     try:

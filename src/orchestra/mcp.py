@@ -25,6 +25,7 @@ import json
 import os
 import re
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -454,9 +455,14 @@ def request_publish(
     if not manifest.package:
         raise McpError(f"{manifest.name} names no package, so there is nothing to publish")
     where = Path(directory) if directory is not None else requests_dir()
-    rid = request_id or f"{manifest.name}-{manifest.version}-{int(time.time() * 1000)}"
+    # A unique id per request: two approvals in the same millisecond must not collide, or the
+    # second request would overwrite the first and one of them would never be answered.
+    rid = request_id or f"{manifest.name}-{manifest.version}-{uuid.uuid4().hex[:10]}"
     request = {
         "request_id": rid,
+        # The server's own name, which is what the record and the publisher need: the package
+        # name is not a valid server name (`@scope/name` has characters a name may not).
+        "server": manifest.name,
         "package": manifest.package,
         "version": manifest.version,
         "manifest_sha256": manifest.digest(),
