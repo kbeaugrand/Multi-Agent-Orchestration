@@ -64,6 +64,9 @@ class SecurityWorkflowTest(unittest.TestCase):
         for name in ("dependencies (pip-audit)", "static analysis (bandit)", "secret scan (gitleaks)", "coverage"):
             self.assertIn(name, self.body)
 
+    def test_the_secret_scan_uses_the_reviewed_allowlists(self) -> None:
+        self.assertIn("--config .gitleaks.toml", self.body)
+
     def test_the_secret_scan_reads_the_whole_history_and_redacts(self) -> None:
         # A secret removed in a later commit is still a leaked secret, and the log of a public
         # repository must not repeat the finding.
@@ -109,6 +112,30 @@ class BanditWaiversTest(unittest.TestCase):
         # A gate that waives everything is not a gate.
         for skip in ("B102", "B301", "B307", "B602", "B605"):
             self.assertNotIn(f"- {skip}", self.body)
+
+
+class SecretScanAllowlistTest(unittest.TestCase):
+    """Every allowlist entry is a reviewed decision, not a blind spot (#263)."""
+
+    def setUp(self) -> None:
+        self.body = text(".gitleaks.toml")
+
+    def test_the_default_ruleset_is_extended_not_replaced(self) -> None:
+        self.assertIn("useDefault = true", self.body)
+
+    def test_each_allowlist_says_what_it_covers_and_why(self) -> None:
+        import re
+
+        blocks = re.findall(r"\[\[allowlists\]\](.*?)(?=\[\[|\Z)", self.body, re.DOTALL)
+        self.assertGreaterEqual(len(blocks), 2)
+        for block in blocks:
+            self.assertIn("description", block)
+            self.assertTrue("paths" in block or "regexes" in block, block)
+
+    def test_the_demo_corpus_is_covered(self) -> None:
+        # Its fake credentials are the material the agents analyse; a scan that fails on them
+        # would be switched off within a week.
+        self.assertIn("data/sample_repo/", self.body)
 
 
 class SecurityPolicyTest(unittest.TestCase):

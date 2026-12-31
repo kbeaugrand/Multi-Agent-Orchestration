@@ -78,7 +78,10 @@ jobs:
         run: |
           # --redact: a finding is reported without the secret in it, because this job's log is
           # as public as the repository.
-          /tmp/gitleaks detect --source . --redact --no-banner --exit-code 1 --verbose
+          # --config: the allowlists in .gitleaks.toml, each with the reason it is not a secret.
+          # Both findings this scan started with are fixtures - the demo corpus is made of fake
+          # credentials, and the CI doubles are literals in a public workflow file.
+          /tmp/gitleaks detect --source . --config .gitleaks.toml --redact --no-banner --exit-code 1 --verbose
 
   coverage:
     name: coverage
