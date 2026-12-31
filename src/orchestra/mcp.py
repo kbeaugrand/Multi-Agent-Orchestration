@@ -318,6 +318,130 @@ def metadata_from_upstream(
     }
 
 
+def _npm_error(detail: str) -> str:
+    """What npm said went wrong, without the notices it also writes to stderr.
+
+    `npm publish` prints the tarball listing as `npm notice` lines on stderr, so a truncated
+    window of that is a hundred lines of file names and no error - which is how a failed publish
+    came back as "failed: npm notice" (#260). The error lines come last, so they are what is kept.
+    """
+    lines = [line for line in (detail or "").splitlines() if not line.startswith("npm notice")]
+    text = "\n".join(lines).strip() or (detail or "").strip()
+    return text[-600:]
+
+
+def _fetch_and_publish(
+    package: str,
+    version: str,
+    integrity: str,
+    *,
+    upstream: str,
+    internal: str,
+    where: Path,
+    npmrc: Path,
+    execute: Callable[..., Any],
+    timeout_s: int,
+) -> None:
+    """Fetch one exact version, check the bytes against the integrity, publish it inside.
+
+    Publishing the same version twice is refused by the registry, and that is not a failure: a
+    second approval of the same server finds its dependencies already there.
+    """
+    packed = execute(
+        ["npm", "pack", f"{package}@{version}", "--pack-destination", str(where), "--registry", upstream],
+        capture_output=True, text=True, timeout=timeout_s, check=False,
+    )
+    if getattr(packed, "returncode", 1) != 0:
+        raise McpError(f"fetching {package}@{version} failed: {_npm_error(getattr(packed, 'stderr', ''))}")
+    tarballs = sorted(where.glob("*.tgz"), key=lambda path: path.stat().st_mtime)
+    if not tarballs:
+        raise McpError(f"npm pack left no tarball for {package}@{version}")
+    tarball = tarballs[-1]
+    actual = _digest_of(tarball)
+    if actual != integrity:
+        raise McpError(
+            f"{package}@{version} does not match its integrity: expected {integrity}, got {actual}"
+        )
+    # `--no-provenance`: a package can ask for a provenance statement in its own `publishConfig`
+    # (`@hono/node-server` does), and npm then refuses to publish outside a CI provider with
+    # "Automatic provenance generation not supported for provider: null". The tarball is the
+    # evidence here - it was checked against the integrity npm reported - not a signature npm
+    # would attach to it (#260).
+    published = execute(
+        ["npm", "publish", str(tarball), "--registry", internal, "--userconfig", str(npmrc),
+         "--ignore-scripts", "--no-provenance"],
+        capture_output=True, text=True, timeout=timeout_s, check=False,
+    )
+    if getattr(published, "returncode", 1) != 0:
+        detail = (getattr(published, "stderr", "") or "").strip()
+        if "cannot publish over" in detail.lower() or "previously published" in detail.lower():
+            tarball.unlink(missing_ok=True)
+            return
+        raise McpError(f"publishing {package}@{version} into {internal} failed: {_npm_error(detail)}")
+    tarball.unlink(missing_ok=True)
+
+
+def _dependency_closure(
+    package: str,
+    version: str,
+    *,
+    upstream: str,
+    where: Path,
+    execute: Callable[..., Any],
+    timeout_s: int,
+) -> list[dict[str, str]]:
+    """What `npm install` would fetch for this package, with the integrity npm recorded.
+
+    Resolved by npm against the public registry, in a directory of its own: writing a semver
+    resolver here would be a second implementation of a thing npm already does, and the one that
+    would be wrong. Every entry carries the integrity npm read, so each package is checked the same
+    way the root is.
+    """
+    closure_dir = where / "closure"
+    closure_dir.mkdir(parents=True, exist_ok=True)
+    (closure_dir / ".npmrc").write_text(f"registry={upstream}\n", encoding="utf-8")
+    (closure_dir / "package.json").write_text(
+        json.dumps({"name": "orchestra-mcp-closure", "version": "0.0.0", "private": True}),
+        encoding="utf-8",
+    )
+    # `--registry` on the command line, not only in the `.npmrc`: an environment variable in the
+    # image (`NPM_CONFIG_REGISTRY`, how the worker points at the internal registry) outranks a
+    # project `.npmrc`, and the resolution then asks the internal registry for a package that is
+    # not there yet - which is the 404 this whole function exists to avoid (#260).
+    resolved = execute(
+        ["npm", "install", f"{package}@{version}", "--package-lock-only", "--ignore-scripts",
+         "--no-audit", "--no-fund", "--registry", upstream, "--userconfig", str(closure_dir / ".npmrc")],
+        cwd=str(closure_dir), capture_output=True, text=True, timeout=timeout_s, check=False,
+    )
+    if getattr(resolved, "returncode", 1) != 0:
+        raise McpError(
+            f"resolving what {package}@{version} needs failed: {_npm_error(getattr(resolved, 'stderr', ''))}"
+        )
+    try:
+        lock = json.loads((closure_dir / "package-lock.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise McpError(f"npm wrote no usable lockfile for {package}@{version}: {exc}") from exc
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for path, data in sorted((lock.get("packages") or {}).items()):
+        if not path or not isinstance(data, dict) or data.get("link"):
+            continue
+        name = str(data.get("name") or path.rsplit("node_modules/", 1)[-1])
+        resolved_version = str(data.get("version") or "")
+        integrity = str(data.get("integrity") or "")
+        if name == package and resolved_version == version:
+            # The lockfile lists the package itself at its own path; it was published above, and
+            # publishing it twice would make the count read as one dependency more than there is.
+            continue
+        if not name or not resolved_version or not integrity.startswith("sha512-"):
+            continue
+        if f"{name}@{resolved_version}" in seen:
+            continue
+        seen.add(f"{name}@{resolved_version}")
+        entries.append({"name": name, "version": resolved_version, "integrity": integrity})
+    return entries
+
+
 def publish_into_registry(
     manifest: Manifest,
     *,
@@ -379,35 +503,39 @@ def publish_into_registry(
         host = internal.split("://", 1)[-1].split("/", 1)[0]
         npmrc.write_text(f"//{host}/:_authToken={key}\nregistry={internal}\n", encoding="utf-8")
         try:
-            packed = execute(
-                ["npm", "pack", f"{manifest.package}@{manifest.version}", "--pack-destination", str(where),
-                 "--registry", outside],
-                capture_output=True, text=True, timeout=timeout_s, check=False,
+            _fetch_and_publish(
+                manifest.package,
+                manifest.version,
+                integrity,
+                upstream=outside,
+                internal=internal,
+                where=where,
+                npmrc=npmrc,
+                execute=execute,
+                timeout_s=timeout_s,
             )
-            if getattr(packed, "returncode", 1) != 0:
-                raise McpError(
-                    f"fetching {manifest.package}@{manifest.version} failed: "
-                    f"{(getattr(packed, 'stderr', '') or '').strip()[:400]}"
-                )
-            tarballs = sorted(where.glob("*.tgz"))
-            if not tarballs:
-                raise McpError(f"npm pack left no tarball for {manifest.package}@{manifest.version}")
-            tarball = tarballs[-1]
-            actual = _digest_of(tarball)
-            if actual != integrity:
-                raise McpError(
-                    f"{manifest.package}@{manifest.version} does not match its integrity: "
-                    f"expected {integrity}, got {actual}"
-                )
-            published = execute(
-                ["npm", "publish", str(tarball), "--registry", internal, "--userconfig", str(npmrc),
-                 "--ignore-scripts"],
-                capture_output=True, text=True, timeout=timeout_s, check=False,
+            # A package on its own is not installable from a registry with no uplink: its
+            # dependencies are not there, and npm answers 404 for the first one it needs. The
+            # closure is what `npm install` would fetch, so it is what an approval has to bring.
+            dependencies = _dependency_closure(
+                manifest.package,
+                manifest.version,
+                upstream=outside,
+                where=where,
+                execute=execute,
+                timeout_s=timeout_s,
             )
-            if getattr(published, "returncode", 1) != 0:
-                raise McpError(
-                    f"publishing {manifest.package}@{manifest.version} into {internal} failed: "
-                    f"{(getattr(published, 'stderr', '') or '').strip()[:400]}"
+            for dependency in dependencies:
+                _fetch_and_publish(
+                    dependency["name"],
+                    dependency["version"],
+                    dependency["integrity"],
+                    upstream=outside,
+                    internal=internal,
+                    where=where,
+                    npmrc=npmrc,
+                    execute=execute,
+                    timeout_s=timeout_s,
                 )
         finally:
             npmrc.unlink(missing_ok=True)
@@ -417,6 +545,7 @@ def publish_into_registry(
         "integrity": integrity,
         "registry": internal,
         "upstream": outside,
+        "dependencies": len(dependencies),
     }
 
 
@@ -612,6 +741,7 @@ def record_publish_outcome(
     detail: str = "",
     registry: str = "",
     integrity: str = "",
+    dependencies: int = 0,
     directory: Path | None = None,
 ) -> Path:
     """The publisher's answer: published, or refused with the reason a person can act on."""
@@ -625,6 +755,10 @@ def record_publish_outcome(
             "detail": detail,
             "registry": registry,
             "integrity": integrity,
+            # What an approval actually put in the registry: the server, plus everything npm
+            # would fetch to run it. A registry with no uplink cannot install the one without
+            # the others, so the person's approval covers all of them (#260).
+            "dependencies": int(dependencies),
             "decided_at": time.time(),
         },
     )

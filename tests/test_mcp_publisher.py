@@ -57,6 +57,12 @@ class PublisherTest(unittest.TestCase):
                     where = Path(argv[argv.index("--pack-destination") + 1])
                     (where / "pkg.tgz").write_bytes(tarball)
                 return type("Done", (), {"returncode": pack_rc, "stdout": "", "stderr": "pack failed"})()
+            if argv[1] == "install":
+                (Path(kwargs["cwd"]) / "package-lock.json").write_text(
+                    json.dumps({"packages": {"": {"name": "closure", "version": "0.0.0"}}}),
+                    encoding="utf-8",
+                )
+                return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
             return type("Done", (), {"returncode": publish_rc, "stdout": "", "stderr": "publish failed"})()
 
         return execute
@@ -192,6 +198,17 @@ class SignatureTest(unittest.TestCase):
         self.assertFalse(outcome["published"])
         self.assertIn("not signed by the approval path", outcome["detail"])
 
+    def test_the_outcome_says_how_many_packages_the_approval_brought(self) -> None:
+        # A registry with no uplink cannot install the server without the packages it needs, so
+        # the answer a person reads says what their approval actually put there (#260).
+        request_id = self.write(sign=True)
+        mcpmod.record_publish_outcome(
+            request_id, published=True, registry="http://registry:4873",
+            integrity="sha512-x", dependencies=3, directory=self.outcomes,
+        )
+        outcome = mcpmod.publish_outcome(request_id, directory=self.outcomes)
+        self.assertEqual(outcome["dependencies"], 3)
+
     def test_a_signed_request_is_accepted(self) -> None:
         request_id = self.write(sign=True)
         mcp_publisher.publish_one(
@@ -217,6 +234,11 @@ def _npm(tarball: bytes = b"a tarball"):
         if argv[1] == "pack":
             where = Path(argv[argv.index("--pack-destination") + 1])
             (where / "pkg.tgz").write_bytes(tarball)
+        if argv[1] == "install":
+            (Path(kwargs["cwd"]) / "package-lock.json").write_text(
+                json.dumps({"packages": {"": {"name": "closure", "version": "0.0.0"}}}),
+                encoding="utf-8",
+            )
         return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     return execute

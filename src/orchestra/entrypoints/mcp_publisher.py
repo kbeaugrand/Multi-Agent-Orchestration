@@ -171,12 +171,18 @@ def publish_one(
         claimed.unlink(missing_ok=True)
         print(f"mcp publisher: {request_id} failed: {type(exc).__name__}: {exc}", flush=True)
         return request_id
+    dependencies = int(published.get("dependencies") or 0)
     mcpmod.record_publish_outcome(
         request_id, published=True, registry=str(published.get("registry") or ""),
-        integrity=str(published.get("integrity") or ""), directory=outcomes,
+        integrity=str(published.get("integrity") or ""), dependencies=dependencies,
+        directory=outcomes,
     )
     claimed.unlink(missing_ok=True)
-    print(f"mcp publisher: published {request['package']}@{request.get('version')}", flush=True)
+    print(
+        f"mcp publisher: published {request['package']}@{request.get('version')}"
+        f" with {dependencies} package(s) it needs",
+        flush=True,
+    )
     return request_id
 
 
