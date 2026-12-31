@@ -16,6 +16,10 @@
 | `make netcheck` | Same probe, without Docker |
 | `docker compose --profile demo run --rm orchestra-cli catalog` | Sessions, agents, skills and the chain head |
 | `make docker-up` | The stack, with the read-only console on http://127.0.0.1:8080 |
+| `orchestra serve` | Start the stack the way `chat --start` does, print the console URL, and return with the services still up |
+| `orchestra serve --local [--workspace PATH]` | The console over a directory on this machine, in the foreground (`ORCH_WORKSPACE`, `/workspace` by default) |
+| `orchestra stack status` | Which stack services are running, and what to run when one is not |
+| `orchestra stack rebuild [--no-cache]` | Rebuild every image, including the ones behind a profile, then start the stack |
 | `docker compose --profile demo run --rm orchestra-cli export --out /workspace/console` | The console as static HTML |
 | `make docker-export` | Same, from inside the isolated container |
 | `python -m orchestra report --run-id <id>` | Print a finished run's report |
@@ -190,6 +194,36 @@ catalogue cannot be read at all, the flight deck still renders with every card a
 than failing the page. That is deliberate, a viewer must not take the console down, but it also
 means a page of zeros is a read failure rather than an empty history: `orchestra catalog` reads
 the same file and reports the error instead of the zeroes.
+
+### The CLI and the stack
+
+Three commands, three intents, and the CLI looks at the stack itself instead of telling you to run
+`make` first (#277):
+
+- **`orchestra serve`** brings the stack up the way `chat --start` does - build unless
+  `--no-build`, then `docker compose up -d` - prints the console URL, and returns. The services
+  keep running: this is a start-and-detach, not a foreground server, and the stack's own console
+  is what it started. Stop it with `docker compose down`.
+- **`orchestra chat`** attaches to a listening run. When nothing is listening it asks the stack
+  whether the services it needs are up; if they are not, it starts them **without rebuilding** (a
+  chat that rebuilt would spend minutes on a Chromium image because a container was down) and
+  looks again. `--start` is still the full path: build, start, and run a one-off session.
+- **`orchestra stack rebuild`** is the command for "make it all new again": it builds every
+  profile (`demo`, `llm`, `web` - a plain `docker compose build` leaves those images stale) and
+  then starts the stack. `--no-cache` when the cache itself is the suspect. `orchestra stack
+  status` says which services are up, because that is the question the other two raise.
+
+Docker missing, or a daemon that is not answering, is a sentence a person can act on: the
+commands say which command to run instead (`serve --local` for a workspace without Docker) and
+`status` names the services that are down.
+
+Two consoles exist, and they read two different workspaces. `make docker-up` and `orchestra
+serve` serve the stack's, whose workspace is the `multi-agent-orchestration_workspace` docker
+volume - that is where a run started with `make docker-demo` writes. `orchestra serve --local`
+runs on the host and reads a directory on it (`ORCH_WORKSPACE`, or `--workspace PATH`), which is
+the right console for a run you started on the host (`make demo`, `orchestra demo`). It prints
+the directory it reads, and when that directory holds no catalogue it says so instead of showing
+an empty page that looks broken.
 
 Cost is the one number Orchestra will not invent. Set `ORCH_MODEL_PRICES` to a JSON object of
 model to its price per million tokens in and out, and `/analytics` computes it:
