@@ -357,7 +357,10 @@ services:
   # only this service joins. The registry itself has no uplink configured (see
   # docker/verdaccio/config.yaml), so even that route cannot proxy a package into a worker's path.
   registry:
-    image: verdaccio/verdaccio:6@sha256:c6b0554b572ab2a4a31c15858912cbe84dab5969f7613b96bd65ec038468fa93
+    # 7.2.1 is the current stable (npm `latest`), and it is the version the maintained S3 plugin
+    # 12.1.3 requires - so moving the registry to object storage later is a config change, not
+    # an upgrade of the registry itself.
+    image: verdaccio/verdaccio:7.2.1@sha256:066adb1fff3cb19118d2a67165f59b12cf32b2d54fbe23b67f657dc65c9ed7d3
     profiles: ["demo"]
     read_only: true
     tmpfs:

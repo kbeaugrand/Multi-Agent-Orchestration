@@ -218,7 +218,10 @@ of looking empty. The `needs` column carries what installing a server would take
 ### The internal registry
 
 `registry` is a Verdaccio service the stack owns (`docker/verdaccio/config.yaml`), and it is the
-only place a worker installs an MCP package from.
+only place a worker installs an MCP package from. It runs the current stable (7.2.1, pinned by
+digest) with its storage on a Docker volume: object storage is possible - the maintained S3
+plugin requires Verdaccio >= 7 and node >= 24, which this image satisfies - but it is not
+configured, and the volume is the deployment's answer for now.
 
 - **It has no uplink.** There is nothing for it to proxy from, so a package nobody approved cannot
   be installed: it is not there. The approval is what fetches the tarball from outside and

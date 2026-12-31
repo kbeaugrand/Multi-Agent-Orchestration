@@ -31,7 +31,9 @@ class RegistryServiceTest(unittest.TestCase):
         self.registry = block(self.text, "registry")
 
     def test_it_is_the_registry_this_repository_ships(self) -> None:
-        self.assertIn("image: verdaccio/verdaccio:6@sha256:", self.registry)
+        # The current stable, pinned by digest: a tag alone would move under the stack.
+        self.assertIn("image: verdaccio/verdaccio:7.2.1@sha256:", self.registry)
+        self.assertNotIn("verdaccio/verdaccio:6", self.registry)
 
     def test_its_storage_is_a_volume_of_its_own(self) -> None:
         # The packages survive a restart, and the registry is the only writer.
