@@ -134,6 +134,19 @@ class AllowlistTest(unittest.TestCase):
         self.assertEqual(decision.layer, "protocol")
         self.assertIn("993", decision.fix)
 
+    def test_the_web_is_not_narrowed_to_its_default_ports(self) -> None:
+        """A page can be on 8080: the allowlist names the port, not the protocol (#236).
+
+        The proxy has always tunnelled to whatever port an entry names, so a protocol layer
+        that refused anything but 80 would have closed a door the deployment had opened.
+        """
+        decision = self.protocols.decide("http", "pages", 8080, allowlist="pages:8080")
+        self.assertTrue(decision.allowed, decision.reason)
+        # A mailbox is still on its own ports: the same entry does not make 8080 an IMAP port.
+        refused = self.protocols.decide("imap", "pages", 8080, allowlist="imap://pages:8080")
+        self.assertFalse(refused.allowed)
+        self.assertEqual(refused.layer, "protocol")
+
     def test_an_empty_allowlist_allows_nothing(self) -> None:
         decision = self.protocols.decide("imap", "imap.gmail.com", 993, allowlist="")
         self.assertFalse(decision.allowed)

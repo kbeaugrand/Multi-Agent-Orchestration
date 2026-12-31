@@ -190,6 +190,20 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(request.data, b'{"q": "x"}')
         self.assertEqual(page["method"], "POST")
 
+    def test_a_page_on_any_port_the_allowlist_names_is_still_reachable(self) -> None:
+        """The web's port is not part of the protocol: the allowlist names it (#236).
+
+        The CI web profile found this: routing the fetch through the protocol layer narrowed
+        HTTP to port 80 and refused the fixture served on 8080, which the proxy has always
+        allowed.
+        """
+        opener = mock.Mock()
+        opener.open.return_value = _Answer(b"<html>ok</html>")
+        with mock.patch.object(webfetch.urllib.request, "build_opener", return_value=opener):
+            page = fetch("http://pages:8080/", allowlist="pages:8080", proxy="proxy:3128")
+        self.assertEqual(page["status"], 200)
+        self.assertIn("matches pages:8080", page["rule"])
+
     def test_a_mailbox_entry_does_not_open_the_web(self) -> None:
         """One allowlist, one meaning: an entry for a protocol is not an entry for the web (#236)."""
         with self.assertRaises(FetchRefused) as caught:

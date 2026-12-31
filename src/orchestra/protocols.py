@@ -57,22 +57,34 @@ class Protocol:
     limits: Limits = field(default_factory=Limits)
     #: Ports that speak TLS from the first byte; on the others a client upgrades with STARTTLS.
     tls_ports: tuple[int, ...] = ()
+    #: Whether the port is part of the protocol at all. A mailbox is on 993 or 143; a page can
+    #: be on any port the allowlist names, so for the web the allowlist decides and ``ports``
+    #: only holds the defaults.
+    any_port: bool = False
 
     def allows(self, operation: str) -> bool:
         """Whether this declaration lists an operation. A closed set, checked by the client."""
         return operation in self.operations
 
     def port(self, port: int | None = None) -> int | None:
-        """The port to use: the one asked for when the declaration holds it, else the first."""
+        """The port to use: the one asked for when the declaration holds it, else the first.
+
+        ``any_port`` is for a protocol whose port is not part of its identity - the web, where
+        a page can be on 8080 as easily as on 80. There the allowlist entry names the port, and
+        this function must not narrow it: the proxy has always tunnelled to whatever port the
+        allowlist named (#236).
+        """
         if port is None:
             return self.ports[0] if self.ports else None
+        if self.any_port:
+            return port
         return port if port in self.ports else None
 
 
 #: The protocols this repository declares. HTTP and HTTPS are declarations like any other, which
 #: is what makes the next protocol a declaration rather than a special case.
-HTTP = Protocol(name="http", ports=(80,), tls="none", operations=("fetch",))
-HTTPS = Protocol(name="https", ports=(443,), tls="required", operations=("fetch",))
+HTTP = Protocol(name="http", ports=(80,), tls="none", operations=("fetch",), any_port=True)
+HTTPS = Protocol(name="https", ports=(443,), tls="required", operations=("fetch",), any_port=True)
 IMAP = Protocol(
     name="imap",
     ports=(993, 143),
