@@ -251,7 +251,8 @@ class Console:
     # -- layout -------------------------------------------------------------
     def _shell(self, page: Page) -> str:
         nav = [
-            ("/", "Sessions", "sessions"),
+            ("/", "Flight deck", "home"),
+            ("/sessions", "Sessions", "sessions"),
             ("/live", "Live", "live"),
             ("/agents", "Agents", "agents"),
             ("/skills", "Skills", "skills"),
@@ -457,6 +458,85 @@ class Console:
         return bar + legend, table
 
     # -- pages --------------------------------------------------------------
+    def page_home(self) -> Page:
+        """The flight deck: what is happening, in one screen (#232).
+
+        Every number here comes from `console_stats.overview`, the same pass the runs table and
+        the analytics page use, so two pages cannot disagree about what "this week" cost.
+        """
+        from .console_stats import Overview, human_duration, human_tokens, overview
+
+        try:
+            stats = overview(self.workspace)
+        except Exception:  # noqa: BLE001 - a page render must never fail a run
+            # The flight deck is a view. Whatever goes wrong reading the numbers, the person
+            # gets the page with zeroes and the run keeps its own state.
+            stats = Overview(0, 0, (), 0.0, 0.0, 0, 0, 0, (), (), "")
+        waiting = self._pending_credentials()
+        day = stats.window("24h")
+        week = stats.window("7d")
+        month = stats.window("30d")
+        cards = f"""<div class="cards">
+  <div class="card"><div class="v">{stats.sessions_total}</div><div class="l">sessions</div></div>
+  <div class="card"><div class="v">{stats.sessions_active}</div><div class="l">active now</div></div>
+  <div class="card"><div class="v">{day.errors} / {week.errors} / {month.errors}</div>
+    <div class="l">errors 24h / 7d / 30d</div></div>
+  <div class="card"><div class="v">{human_tokens(day.tokens)}</div><div class="l">tokens 24h</div></div>
+  <div class="card"><div class="v">{human_tokens(week.tokens)}</div><div class="l">tokens 7d</div></div>
+  <div class="card"><div class="v">{human_duration(stats.median_duration_s)} / \
+{human_duration(stats.p95_duration_s)}</div>
+    <div class="l">run duration median / p95</div></div>
+  <div class="card"><div class="v">{stats.units_accepted}/{stats.units_attempted}</div>
+    <div class="l">units accepted</div></div>
+  <div class="card"><div class="v">{waiting}</div><div class="l">waiting on a person</div></div>
+</div>"""
+
+        models = "".join(
+            f"<tr><td class=\"mono\">{esc(slice_.model)}</td><td>{slice_.exchanges}</td>"
+            f"<td>{human_tokens(slice_.tokens_in)}</td><td>{human_tokens(slice_.tokens_out)}</td>"
+            f"<td>{human_tokens(slice_.tokens)}</td></tr>"
+            for slice_ in stats.per_model
+        ) or '<tr><td colspan="5" class="muted">no exchange yet</td></tr>'
+
+        rows = "".join(
+            f"""<tr>
+  <td><a href="/session/{esc(run.id)}"><span class="mono">{esc(run.id)}</span></a></td>
+  <td>{status_pill(run.status)}</td>
+  <td class="task">{esc(run.task[:90])}</td>
+  <td>{esc(run.units_accepted)}/{esc(run.units_total)}</td>
+  <td>{human_tokens(run.tokens)}</td>
+  <td>{human_duration(run.duration_s)}</td>
+  <td class="mono muted">{esc(run.models)}</td>
+</tr>"""
+            for run in stats.recent
+        ) or '<tr><td colspan="7" class="muted">no run yet</td></tr>'
+
+        needs = ""
+        if day.errors or waiting:
+            needs = f"""<p class="muted">{day.errors} error(s) in the last 24 hours,
+{waiting} request(s) waiting for you - <a href="/credentials">credentials</a>,
+<a href="/runs?errors=1">failed runs</a>.</p>"""
+        body = f"""{cards}
+{needs}
+<h2>Tokens by model</h2>
+<table><thead><tr><th>model</th><th>exchanges</th><th>in</th><th>out</th><th>total</th></tr></thead>
+<tbody>{models}</tbody></table>
+<h2>Last runs</h2>
+<table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tokens</th>
+<th>duration</th><th>models</th></tr></thead><tbody>{rows}</tbody></table>"""
+        return Page("Flight deck", body, "home")
+
+    def _pending_credentials(self) -> int:
+        """How many credential requests are waiting for a person, for the flight deck."""
+        from .credential_request import RequestError, RequestStore
+
+        if not self.queue_dir:
+            return 0
+        try:
+            return len(RequestStore(Path(self.queue_dir) / "vault-requests").pending())
+        except (RequestError, OSError):
+            return 0
+
     def page_sessions(self) -> Page:
         catalog = self._catalog()
         try:
@@ -1279,7 +1359,13 @@ the predicate is on the arrow; the sentence, the source and the state are in the
     def render(self, path: str) -> tuple[int, str]:
         route = unquote(urlparse(path).path).rstrip("/") or "/"
         if route == "/":
+            return 200, self._shell(self.page_home())
+        if route == "/sessions":
             return 200, self._shell(self.page_sessions())
+        if route == "/api/overview":
+            from .console_stats import overview
+
+            return 200, json.dumps(overview(self.workspace).as_dict(), indent=2)
         if route == "/live":
             return 200, self._shell(self.page_live())
         if route == "/agents":
