@@ -174,11 +174,23 @@ class Client:
         self._bytes += size
 
     def _secret(self) -> tuple[str, str]:
+        """The login, read at the moment of use and kept for the length of one login.
+
+        The declaration says which fields it needs, so a protocol that needs a token rather than
+        a password asks for a token, and the client does not guess (#236).
+        """
         values = self._credential()
-        username, password = values.get("username", ""), values.get("password", "")
-        if not username or not password:
-            raise Refused("no credential for this service: ask for one through the vault page")
-        return username, password
+        wanted = self.declaration.fields or ("username", "password")
+        missing = [name for name in wanted if not str(values.get(name, "")).strip()]
+        if missing:
+            raise Refused(
+                "the credential holds no "
+                + ", ".join(missing)
+                + ": ask for it through the vault page, then try again"
+            )
+        if "username" not in wanted or "password" not in wanted:
+            raise Refused(f"{self.name} needs a login this client cannot send")
+        return str(values["username"]), str(values["password"])
 
     def _login(self) -> None:
         raise NotImplementedError
@@ -211,12 +223,14 @@ class ImapClient(Client):
         return sock
 
     def _login(self) -> None:
+        # The credential first: a missing field is a refusal that costs no connection.
+        username, password = self._secret()
         session = self._session = _Imap(self._dial, self.host, self.port)
         if self.port not in self.declaration.tls_ports and self.declaration.tls != "none":
             if "STARTTLS" not in session.capabilities:
                 raise Refused("the server will not speak TLS, and imap requires it")
             session.starttls(self.context)
-        session.login(*self._secret())
+        session.login(username, password)
 
     def _select(self, args: Mapping[str, Any]) -> _Imap:
         session = self._session
@@ -310,6 +324,7 @@ class SmtpClient(Client):
         return sock
 
     def _login(self) -> None:
+        username, password = self._secret()  # before dialling, as for imap
         session = self._session = _Smtp(self._dial)
         session._host = self.host  # type: ignore[attr-defined]  # STARTTLS checks the certificate against it
         code, _ = session.connect(self.host, self.port)
@@ -321,7 +336,6 @@ class SmtpClient(Client):
                 raise Refused("the server will not speak TLS, and smtp requires it")
             session.starttls(context=self.context)
             session.ehlo()
-        username, password = self._secret()
         session.login(username, password)
         self._sender = username
 
@@ -356,3 +370,41 @@ class SmtpClient(Client):
 
 
 CLIENTS: dict[str, type[Client]] = {ImapClient.name: ImapClient, SmtpClient.name: SmtpClient}
+
+
+def vault_credential(
+    request_id: str,
+    fields: tuple[str, ...],
+    read: Callable[[str], Mapping[str, str]] | None = None,
+) -> Credential:
+    """A credential read from the vault by request id, at the moment of use (#236).
+
+    The person saved it through the page that writes the vault (#229); the request id is what
+    names it, and the declaration says which fields it holds. The value is read inside
+    ``_secret``, handed to the login, and never stored on the client, in a record, a reason, a
+    log or a prompt. A missing field is a refusal with the field's name - never a retry, and
+    never a fallback to something emptier.
+    """
+
+    def load() -> Mapping[str, str]:
+        source = read or _vault_values
+        try:
+            stored = source(request_id)
+        except Exception as exc:  # noqa: BLE001 - the vault's own errors are not ours to leak
+            raise Refused(f"the saved credential could not be read: {type(exc).__name__}") from None
+        missing = [name for name in fields if not str(stored.get(name, "")).strip()]
+        if missing:
+            raise Refused(
+                "the saved credential has no " + ", ".join(missing)
+                + ": ask for it again through the vault page"
+            )
+        return {name: str(stored[name]) for name in fields}
+
+    return load
+
+
+def _vault_values(request_id: str) -> Mapping[str, str]:
+    """What the page wrote for this request, in memory, from the vault."""
+    from .credential_flow import values
+
+    return values(request_id)

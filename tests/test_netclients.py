@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from orchestra.netclients import Client, ImapClient, Result, SmtpClient, tunnel
+from orchestra.netclients import Client, ImapClient, Result, SmtpClient, tunnel, vault_credential
 from orchestra.protocols import DECLARED, IMAP, SMTP, Protocol, Protocols
 from orchestra.webproxy import Proxy, parse_allowlist
 
@@ -163,7 +163,7 @@ class _Base(unittest.TestCase):
         client = cls(
             "localhost", port, protocols=protocols, allowlist=allowlist,
             proxy=f"127.0.0.1:{proxy.address[1]}", context=self.client_context,
-            credential=lambda: {"username": "me@example.com", "password": PASSWORD},
+            credential=options.pop("credential", lambda: {"username": "me@example.com", "password": PASSWORD}),
             record=self.records.append, **options,
         )
         self.addCleanup(client.close)
@@ -241,6 +241,58 @@ class ImapTest(_Base):
         self.assertIn("byte limit", client.run("fetch", {"id": "1"}).reason)
         client.run("search")
         self.assertIn("in a minute", client.run("search").reason)
+
+
+class CredentialTest(_Base):
+    def test_the_credential_comes_from_the_vault_by_request_id(self) -> None:
+        server = self.serve(_ImapHandler)
+        asked: list[str] = []
+
+        def read(request_id: str) -> dict[str, str]:
+            asked.append(request_id)
+            return {"username": "me@example.com", "password": PASSWORD, "extra": "not asked for"}
+
+        client = self.make(
+            ImapClient, IMAP, server.server_address[1],
+            credential=vault_credential("req-42", IMAP.fields, read=read),
+        )
+        connected = client.connect()
+        self.assertTrue(connected.ok, connected.reason)
+        self.assertEqual(asked, ["req-42"])
+        # Only the fields the declaration names are kept, and the value reaches no record.
+        self.assert_no_secret(connected, client.run("list"))
+
+    def test_a_field_the_credential_lacks_is_a_refusal_that_names_it(self) -> None:
+        server = self.serve(_ImapHandler)
+        client = self.make(
+            ImapClient, IMAP, server.server_address[1],
+            credential=vault_credential("req-43", IMAP.fields, read=lambda rid: {"username": "me@example.com"}),
+        )
+        result = client.connect()
+        self.assertFalse(result.ok)
+        self.assertIn("password", result.reason)
+        self.assertEqual(server.connections, 0)  # refused before anything was dialled
+        self.assertNotIn("me@example.com", str(self.records))
+
+    def test_a_vault_that_cannot_be_read_does_not_leak_its_error(self) -> None:
+        server = self.serve(_ImapHandler)
+
+        def broken(request_id: str) -> dict[str, str]:
+            raise RuntimeError(f"vault sealed: {PASSWORD}")
+
+        client = self.make(
+            ImapClient, IMAP, server.server_address[1],
+            credential=vault_credential("req-44", IMAP.fields, read=broken),
+        )
+        result = client.connect()
+        self.assertFalse(result.ok)
+        self.assertIn("RuntimeError", result.reason)
+        self.assert_no_secret(result)
+        self.assertEqual(server.connections, 0)
+
+    def test_the_declaration_says_which_fields_a_protocol_needs(self) -> None:
+        self.assertEqual(IMAP.fields, ("username", "password"))
+        self.assertEqual(SMTP.fields, ("username", "password"))
 
 
 class SmtpTest(_Base):
