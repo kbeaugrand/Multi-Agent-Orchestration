@@ -695,7 +695,9 @@ allowed a network - the proxy's, never the one with a route out.
 
 ```sh
 docker build --target mcp-playwright -t orchestra-mcp-playwright:local .
-docker compose --profile web run --rm orchestra mcp install playwright --yes
+# Approve it once, from the console's MCP page or with `orchestra mcp install --name playwright`.
+# Either way the request is signed where the person answered, and `mcp-publisher` is what records
+# the server: the command holds no credential that can publish on its own.
 ```
 
 Then a contract grants it as a tool:

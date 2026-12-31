@@ -239,6 +239,9 @@ class McpApprovalSignatureTest(unittest.TestCase):
                 "package": "@modelcontextprotocol/server-filesystem",
                 "version": "2.6.0",
                 "sha256": "abc123",
+                # The id the lead will wait on: the console signs under it, so the outcome the lead
+                # reads is the one for the question it asked.
+                "request_id": "filesystem-workspace-asked-1",
                 **details,
             },
         }
@@ -275,6 +278,7 @@ class McpApprovalSignatureTest(unittest.TestCase):
         self.assertEqual(request["package"], "@modelcontextprotocol/server-filesystem")
         self.assertEqual(request["version"], "2.6.0")
         self.assertEqual(request["approved_by"], "user")
+        self.assertEqual(request["request_id"], "filesystem-workspace-asked-1")
         # The signature is the point: without it the publisher would refuse this request.
         self.assertTrue(mcpmod.verify_request(request, self.KEY))
         # And the shape is the lead's own: one builder, so a field cannot be written by one

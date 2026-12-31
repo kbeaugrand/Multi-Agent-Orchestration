@@ -399,17 +399,51 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
             print(f"no such server in the index: {args.name}", file=sys.stderr)
             return 1
         manifest = found
-        required = mcp.approval_required()
-        approved = False
-        if required:
-            print(f"install {manifest.name} {manifest.version}?")
-            print(f"  transport: {manifest.transport}")
-            print(f"  command:   {manifest.command} {' '.join(manifest.args)}")
-            print(f"  secrets:   {', '.join(manifest.secrets) or 'none'}")
-            answer = input("approve? [y/N] ").strip().lower()
-            approved = answer in {"y", "yes"}
+        # The operator who ran this command is the person approving: this is the front-end that
+        # received the answer, so it signs its own request instead of asking a second time. What
+        # it records is still the system's record - the package goes into the internal registry
+        # through the publisher, not into a directory of its own (#260).
+        print(f"installing {manifest.name} {manifest.version} (operator approval)")
+        print(f"  package: {manifest.package or '(ships in the image)'}")
+        print(f"  command: {manifest.command} {' '.join(manifest.args)}")
+        print(f"  secrets: {', '.join(manifest.secrets) or 'none'}")
+        requests = _system_mailbox(config.workspace, mcp.REQUESTS_ENV, "requests")
+        outcomes = _system_mailbox(config.workspace, mcp.OUTCOMES_ENV, "outcomes")
+        request_id = ""
+        if manifest.package:
+            key = os.environ.get(mcp.SIGNING_KEY_ENV, "").strip()
+            if not key:
+                print(
+                    f"refused: {mcp.SIGNING_KEY_ENV} is not set, so the approval cannot be signed "
+                    "and the publisher would refuse an unsigned request",
+                    file=sys.stderr,
+                )
+                return 1
+            request_id = mcp.record_approval(
+                {
+                    "server": manifest.name,
+                    "package": manifest.package,
+                    "version": manifest.version,
+                    "sha256": manifest.digest(),
+                },
+                key=key,
+                directory=requests,
+                agent="cli-admin",
+            )
+            if not request_id:
+                print(f"refused: the publish request could not be written to {requests}", file=sys.stderr)
+                return 1
         try:
-            path = mcp.install(manifest, install_dir=install_dir, approved=approved, approver="user")
+            path = mcp.install(
+                manifest,
+                install_dir=install_dir,
+                approved=True,
+                approver="user",
+                require_approval=False,
+                requests=requests,
+                outcomes=outcomes,
+                request_id=request_id,
+            )
         except mcp.McpError as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
@@ -1241,6 +1275,16 @@ TALK_DETACHED = "detached"
 TALK_CLOSED = "closed"
 #: The console displayed a final answer. Do not print it a second time.
 TALK_REPLIED = "replied"
+
+
+def _system_mailbox(workspace: Path, env_name: str, name: str) -> Path:
+    """Where the system keeps a mailbox: the environment if it says, else under the workspace.
+
+    The same directory the deployment mounts into the publisher: a command run on the host writes
+    into the deployment's own mailbox instead of keeping a record of its own (#260).
+    """
+    configured = os.environ.get(env_name, "").strip()
+    return Path(configured) if configured else Path(workspace) / name
 
 
 def _mailbox_near(console_path: Any) -> Path | None:

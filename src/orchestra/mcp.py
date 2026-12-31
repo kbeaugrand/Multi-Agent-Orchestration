@@ -535,6 +535,9 @@ def record_approval(
         manifest_sha256=str(details.get("sha256") or ""),
         run_id=run_id,
         agent=agent,
+        # The id the asker will wait on. The lead cannot write a request, so the id has to travel
+        # with the question: otherwise it would wait for an outcome keyed by an id nobody used.
+        request_id=str(details.get("request_id") or ""),
     )
     payload["signature"] = sign_request(payload, key)
     where = Path(directory) if directory is not None else requests_dir()
@@ -662,6 +665,7 @@ def install(
     requests: Path | None = None,
     outcomes: Path | None = None,
     publish_timeout_s: float = 120.0,
+    request_id: str = "",
 ) -> Path:
     """Record an installation. Refuses without approval unless that was turned off.
 
@@ -682,17 +686,31 @@ def install(
         # The publisher holds the credential; the lead holds the question. `run` and `get_json`
         # are still accepted so a deployment that has no publisher service can pass them, but the
         # default path is the mailbox - and the publisher is what checks the bytes.
-        request = request_publish(
-            manifest, directory=requests, run_id=str(getattr(manifest, "run_id", "") or ""),
-            agent=agent, approved_by=approver if approved else "none (approval disabled)",
-        )
-        outcome = await_publish(request["request_id"], directory=outcomes, timeout_s=publish_timeout_s)
+        #
+        # `request_id` is how the asker correlates: the front-end that received the person's answer
+        # signed the request under the id it put in the question, so this waits for that outcome
+        # instead of writing a request of its own - which the publisher would refuse, since a
+        # request this process writes carries no signature (#260).
+        signed = request_id.strip()
+        if not signed and os.environ.get(SIGNING_KEY_ENV, "").strip():
+            raise McpError(
+                f"no signed publish request for {manifest.package}@{manifest.version}: an approval "
+                f"comes from the front-end that received the person's answer, and this process "
+                f"holds {SIGNING_KEY_ENV}, so writing one here would be an approval it gave itself"
+            )
+        if not signed:
+            request = request_publish(
+                manifest, directory=requests, run_id=str(getattr(manifest, "run_id", "") or ""),
+                agent=agent, approved_by=approver if approved else "none (approval disabled)",
+            )
+            signed = str(request["request_id"])
+        outcome = await_publish(signed, directory=outcomes, timeout_s=publish_timeout_s)
         fetched = {
             "package": manifest.package,
             "version": manifest.version,
             "integrity": str(outcome.get("integrity") or ""),
             "registry": str(outcome.get("registry") or registry or registry_url()),
-            "request_id": request["request_id"],
+            "request_id": signed,
         }
     install_dir.mkdir(parents=True, exist_ok=True)
     record = {

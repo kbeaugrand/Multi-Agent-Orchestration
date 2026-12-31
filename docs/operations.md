@@ -318,8 +318,14 @@ build, and not when a run starts:
   so an installed server traces back to what was approved.
 - A fetch or publish that fails refuses the install with its reason, and writes no record.
 
-Installing stays a decision: it runs code this repository did not write. `orchestra mcp install
---name NAME` asks first, and a run asks a person through the console before it uses a server.
+Installing stays a decision: it runs code this repository did not write. A run asks a person
+through the console before it uses a server. `orchestra mcp install --name NAME` is the operator's
+own approval - the person who typed the command is the person deciding - so it signs its request
+and waits for the publisher like any other approval, rather than installing into a directory of its
+own. It needs `ORCH_MCP_REQUESTS_KEY` and refuses without it, because an unsigned request would be
+refused by the publisher anyway and a record nothing published is worse than a refusal that says
+why. It also needs the two mailboxes mounted: `ORCH_MCP_REQUESTS` (default `/requests`) and
+`ORCH_MCP_OUTCOMES` (default `/outcomes`), the same volumes the console and the publisher share.
 
 ## Starting a run from Orchestra
 
