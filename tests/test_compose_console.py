@@ -408,3 +408,34 @@ class ConsolePriceTest(unittest.TestCase):
         from orchestra.console_stats import PRICES_ENV
 
         self.assertEqual(PRICES_ENV, "ORCH_MODEL_PRICES")
+
+
+class WorkspaceInitRepairTest(unittest.TestCase):
+    """A catalogue a root process created is repaired at startup (#245).
+
+    The lead runs as the agent uid and writes the catalogue. When something running as root
+    opened it first, the file belongs to root and mode 0600, and the lead fails with "unable to
+    open database file" on its next start. `CAP_CHOWN` is dropped, so a mode is the only repair
+    available - and it must only ever touch files root owns.
+    """
+
+    def setUp(self) -> None:
+        self.text = Path("compose.yaml").read_text(encoding="utf-8")
+        self.init = block(self.text, "workspace-init")
+
+    def test_the_repair_runs_at_startup(self) -> None:
+        self.assertIn("/workspace/state/catalog.sqlite", self.init)
+        self.assertIn('stat -c %u', self.init)
+        self.assertIn('"$(stat -c %u "$f")" = "0"', self.init)
+        self.assertIn("chmod 0666", self.init)
+
+    def test_it_leaves_a_catalogue_the_agent_owns_alone(self) -> None:
+        # The mode is only changed when the owner is root: a catalogue the lead owns keeps its
+        # 0600, which is what makes it the lead's.
+        self.assertIn('if [ "$(stat -c %u "$f")" = "0" ]; then chmod 0666 "$f"; fi', self.init)
+        self.assertNotIn("chmod 0666 /workspace/state/catalog.sqlite\n", self.init)
+
+    def test_the_documented_repair_matches_the_one_that_runs(self) -> None:
+        operations = Path("docs/operations.md").read_text(encoding="utf-8")
+        self.assertIn("chmod 0666 /workspace/state/catalog.sqlite*", operations)
+        self.assertIn("A catalogue another uid owns", operations)
