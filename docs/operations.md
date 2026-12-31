@@ -244,6 +244,25 @@ packages live in the stack's own object store (SeaweedFS), not on a disk:
 An MCP server still runs with `network: none`: the package is installed before its container
 starts, into the unit's own directory, so the server needs no network to be there.
 
+### What the lead may read, and what it may not
+
+The lead cannot know a version or a hash by itself: it knows a capability a task needs. So it reads
+**metadata only** from the public registry (`metadata_from_upstream`) - the published versions and
+the integrity the registry reports for one of them - and proposes exactly that. A proposal naming
+a version nobody published, or a version without a sha512 hash, is refused before a person is
+asked to approve it.
+
+It does **not** download packages. The tarball is fetched by `publish_into_registry`, which only
+the approval path calls. That separation is the guarantee, and it is a code-path guarantee: the
+lead reaches the web through the proxy, which decides per host and cannot tell "metadata for this
+package" from "the tarball for this package". A network-level rule is possible - allow
+`GET /{package}` and deny `GET /{package}/-/*.tgz` for the lead's identity - and it is not what
+this repository does today.
+
+If the registry's answer changes between the proposal and the approval, the integrity check fails
+and the install is refused: the artifact is no longer the one the person saw, and that is the
+right outcome.
+
 ### Who is allowed to publish, and why it is not the lead
 
 A lead that could read npm and publish into the registry could install a server without anyone
