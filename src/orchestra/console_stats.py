@@ -27,6 +27,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .catalog import read_uri
+
 #: The windows every page reports. One definition, so the flight deck, the runs table and the
 #: analytics page cannot disagree about what "last 7 days" means.
 WINDOWS: tuple[tuple[str, int], ...] = (("24h", 24), ("7d", 24 * 7), ("30d", 24 * 30))
@@ -70,7 +72,7 @@ def _connect(workspace: Path) -> sqlite3.Connection | None:
     # creates no locking state at all. Slightly stale numbers during a run are the right price
     # for a monitoring page; a run that cannot start is not.
     try:
-        query = _uri_for(path, os.geteuid())
+        query = read_uri(path)
     except OSError:
         return None
     try:
@@ -81,18 +83,6 @@ def _connect(workspace: Path) -> sqlite3.Connection | None:
         return None
     connection.row_factory = sqlite3.Row
     return connection
-
-
-def _uri_for(path: Path, euid: int) -> str:
-    """How this process should open the catalogue: live when it owns it, a snapshot when not.
-
-    A read-only open of a WAL database creates the `-shm` index, owned by whoever opened it.
-    The console runs as root and the lead as the agent uid, so a console that opens the file
-    first leaves a root-owned `-shm` and the lead cannot open its own catalogue any more
-    ("unable to open database file"). A viewer that does not own the file therefore reads a
-    snapshot, which takes no locks and creates nothing.
-    """
-    return "mode=ro" if path.stat().st_uid == euid else "mode=ro&immutable=1"
 
 
 def _median(values: list[float]) -> float:
@@ -217,11 +207,22 @@ class Overview:
         }
 
 
+def empty_overview(now: datetime | None = None) -> Overview:
+    """An Overview with every window at zero: what a page shows when it has no numbers.
+
+    It carries the same windows a real read does, so a page that asks for "24h" gets zeroes. A
+    fallback built with no windows is what turned "the numbers cannot be read" into a
+    `KeyError: '24h'` on the flight deck (#273).
+    """
+    moment = now or _now()
+    return Overview(0, 0, tuple(WindowStats(label, hours, 0, 0, 0, 0) for label, hours in WINDOWS),
+                    0.0, 0.0, 0, 0, 0, (), (), moment.isoformat(timespec="seconds"))
+
+
 def overview(workspace: Path, *, now: datetime | None = None, recent: int = 10) -> Overview:
     """One pass over the catalog, for every page that needs a number."""
     moment = now or _now()
-    empty = Overview(0, 0, tuple(WindowStats(label, hours, 0, 0, 0, 0) for label, hours in WINDOWS),
-                     0.0, 0.0, 0, 0, 0, (), (), moment.isoformat(timespec="seconds"))
+    empty = empty_overview(moment)
     try:
         connection = _connect(workspace)
     except sqlite3.Error:
@@ -669,9 +670,7 @@ def _run_errors(workspace: Path, session_id: str) -> list[tuple[str, str]]:
     if not path.is_file():
         return []
     try:
-        connection = sqlite3.connect(
-            f"file:{path}?{_uri_for(path, os.geteuid())}", uri=True, timeout=1
-        )
+        connection = sqlite3.connect(f"file:{path}?{read_uri(path)}", uri=True, timeout=1)
     except (OSError, sqlite3.Error):
         return []
     try:
@@ -951,9 +950,7 @@ def _run_agent_selections(workspace: Path, session_id: str) -> list[tuple[str, i
     if not path.is_file():
         return []
     try:
-        connection = sqlite3.connect(
-            f"file:{path}?{_uri_for(path, os.geteuid())}", uri=True, timeout=1
-        )
+        connection = sqlite3.connect(f"file:{path}?{read_uri(path)}", uri=True, timeout=1)
     except (OSError, sqlite3.Error):
         return []
     try:

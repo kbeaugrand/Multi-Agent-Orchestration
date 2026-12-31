@@ -184,6 +184,13 @@ database is what is on disk - a run that is still going keeps every row in the `
 non-owner reader shows a session only once the run has ended (#249). The owner reads it read-only
 *with* the WAL and sees the run as it happens.
 
+A host with no uid - Windows - always reads it live: there is no other writer's uid to keep out of
+the `-shm`, and the platform's own permissions decide who may open the file (#273). If the
+catalogue cannot be read at all, the flight deck still renders with every card at zero rather
+than failing the page. That is deliberate, a viewer must not take the console down, but it also
+means a page of zeros is a read failure rather than an empty history: `orchestra catalog` reads
+the same file and reports the error instead of the zeroes.
+
 Cost is the one number Orchestra will not invent. Set `ORCH_MODEL_PRICES` to a JSON object of
 model to its price per million tokens in and out, and `/analytics` computes it:
 

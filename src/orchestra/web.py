@@ -696,14 +696,16 @@ class Console:
         Every number here comes from `console_stats.overview`, the same pass the runs table and
         the analytics page use, so two pages cannot disagree about what "this week" cost.
         """
-        from .console_stats import Overview, human_duration, human_tokens, overview
+        from .console_stats import empty_overview, human_duration, human_tokens, overview
 
         try:
             stats = overview(self.workspace)
         except Exception:  # noqa: BLE001 - a page render must never fail a run
             # The flight deck is a view. Whatever goes wrong reading the numbers, the person
-            # gets the page with zeroes and the run keeps its own state.
-            stats = Overview(0, 0, (), 0.0, 0.0, 0, 0, 0, (), (), "")
+            # gets the page with zeroes and the run keeps its own state. The fallback carries the
+            # same windows as a real read: one built without them turned a read failure into
+            # `KeyError: '24h'` two lines below (#273).
+            stats = empty_overview()
         waiting = self._pending_credentials()
         day = stats.window("24h")
         week = stats.window("7d")
