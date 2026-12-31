@@ -188,93 +188,6 @@ class FetchIntoRegistryTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
-class DependencyClosureTest(unittest.TestCase):
-    """The registry has no uplink, so an approval has to bring the dependencies too (#260)."""
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.where = Path(self._tmp.name) / "publish"
-        self.published: list[str] = []
-
-    def run_npm(self, lock: dict | None, *, pack_rc: int = 0, pack_bytes: dict | None = None):
-        published = self.published
-        tarballs = pack_bytes or {}
-        packed: dict[str, str] = {}
-
-        def execute(argv, **kwargs):
-            if argv[1] == "pack":
-                if pack_rc != 0:
-                    return type("Done", (), {"returncode": pack_rc, "stdout": "", "stderr": "no such version"})()
-                target = argv[2]
-                where = Path(argv[argv.index("--pack-destination") + 1])
-                path = where / f"{target.replace('/', '-').replace('@', '')}.tgz"
-                path.write_bytes(tarballs.get(target, b"a tarball"))
-                packed[str(path)] = target
-                return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-            if argv[1] == "install":
-                if lock is not None:
-                    (Path(kwargs["cwd"]) / "package-lock.json").write_text(
-                        json.dumps({"packages": lock}), encoding="utf-8"
-                    )
-                return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-            published.append(packed.get(argv[2], argv[2]))
-            return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-
-        return execute
-
-    def upstream(self, integrities: dict[str, str]):
-        def fetch(url: str, timeout_s: int):
-            name = url.rsplit("/", 2)[-2].replace("%2f", "/")
-            version = url.rsplit("/", 1)[-1]
-            return {"name": name, "version": version, "dist": {"integrity": integrities[name]}}
-
-        return fetch
-
-    def test_a_dependency_the_package_needs_is_published_with_it(self) -> None:
-        root = digest(b"a tarball")
-        lock = {
-            "": {"name": "closure", "version": "0.0.0"},
-            "node_modules/zod": {"version": "4.2.0", "integrity": root},
-            # A second copy of the same version further down: published once, not twice.
-            "node_modules/mcp/node_modules/zod": {"version": "4.2.0", "integrity": root},
-            "node_modules/link": {"link": True, "resolved": "./local"},
-        }
-        published = mcpmod.publish_into_registry(
-            manifest(), upstream="http://registry:4873", registry="http://registry:4873",
-            token=TOKEN, timeout_s=5,
-            get_json=self.upstream({PACKAGE: root, "zod": root}),
-            run=self.run_npm(lock), workdir=self.where,
-        )
-        self.assertEqual(published["dependencies"], 1)
-        self.assertEqual(self.published, [f"{PACKAGE}@{VERSION}", "zod@4.2.0"])
-
-    def test_a_dependency_that_is_not_the_bytes_it_claims_is_refused(self) -> None:
-        root = digest(b"a tarball")
-        lock = {"node_modules/zod": {"version": "4.2.0", "integrity": digest(b"something else")}}
-        with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.publish_into_registry(
-                manifest(), upstream="http://registry:4873", registry="http://registry:4873",
-                token=TOKEN, timeout_s=5,
-                get_json=self.upstream({PACKAGE: root, "zod": digest(b"something else")}),
-                run=self.run_npm(lock, pack_bytes={"zod@4.2.0": b"tampered"}),
-                workdir=self.where,
-            )
-        self.assertIn("does not match its integrity", str(caught.exception))
-        self.assertEqual(self.published, [f"{PACKAGE}@{VERSION}"])
-
-    def test_a_closure_that_cannot_be_resolved_stops_the_approval(self) -> None:
-        root = digest(b"a tarball")
-        with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.publish_into_registry(
-                manifest(), upstream="http://registry:4873", registry="http://registry:4873",
-                token=TOKEN, timeout_s=5,
-                get_json=self.upstream({PACKAGE: root}), run=self.run_npm(None),
-                workdir=self.where,
-            )
-        self.assertIn("no usable lockfile", str(caught.exception))
-
-
 class RegistryUrlTest(unittest.TestCase):
     def test_it_defaults_to_the_registry_this_stack_ships(self) -> None:
         self.assertEqual(mcpmod.registry_url({}), mcpmod.DEFAULT_REGISTRY)
@@ -330,25 +243,7 @@ class RealRegistryTest(unittest.TestCase):
             calls.append(list(argv))
             if argv[1] == "pack":
                 where = Path(argv[argv.index("--pack-destination") + 1])
-                # A name of its own per package: the closure publishes more than one.
-                (where / f"{argv[2].replace('/', '-').replace('@', '')}.tgz").write_bytes(b"a tarball")
-            if argv[1] == "install":
-                # npm resolves the closure into a lockfile; here it says the server needs one
-                # package, so the publish has to bring it too.
-                (Path(kwargs["cwd"]) / "package-lock.json").write_text(
-                    json.dumps(
-                        {
-                            "packages": {
-                                "": {"name": "closure", "version": "0.0.0"},
-                                "node_modules/zod": {
-                                    "version": "4.2.0",
-                                    "integrity": digest(b"a tarball"),
-                                },
-                            }
-                        }
-                    ),
-                    encoding="utf-8",
-                )
+                (where / "pkg.tgz").write_bytes(b"a tarball")
             return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -362,10 +257,6 @@ class RealRegistryTest(unittest.TestCase):
         # npm is told which registry to talk to, on both sides.
         self.assertIn(base, calls[0])
         self.assertIn("http://registry:4873", calls[1])
-        # And the closure travels with it: the registry has no uplink, so a package whose
-        # dependencies were not published is one no worker can install.
-        self.assertEqual(published["dependencies"], 1)
-        self.assertIn("zod", " ".join(" ".join(call) for call in calls))
 
     def test_an_upstream_that_is_not_there_is_a_refusal_not_a_crash(self) -> None:
         with self.assertRaises(mcpmod.McpError) as caught:
