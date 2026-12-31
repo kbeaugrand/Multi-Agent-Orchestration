@@ -528,6 +528,47 @@ services:
     mem_limit: 256m
     restart: "no"
 
+  # The servers this deployment ships, installed once at startup (#294). The index in the
+  # repository is the operator's decision: choosing to run this stack with that index is the
+  # approval, and every record it writes says so. A packaged entry still goes through the
+  # publisher with a request signed by the operator's key, so nothing enters the registry
+  # without the same signature a person's click produces.
+  mcp-seed:
+    <<: *orchestra
+    entrypoint: ["python", "-m", "orchestra.entrypoints.mcp_seed"]
+    restart: "no"
+    # No network: the index is a file, the installs are files, and the publisher is reached
+    # through the mailbox. An entry that names a package is the publisher's job, not this one's.
+    network_mode: "none"
+    volumes:
+      - type: volume
+        source: workspace
+        target: /workspace/mcp
+        volume:
+          subpath: mcp
+      - type: volume
+        source: workspace
+        target: /requests
+        volume:
+          subpath: requests
+      - type: volume
+        source: workspace
+        target: /outcomes
+        volume:
+          subpath: outcomes
+      # The shipped index, read-only: what this deployment offers is a file in the repository.
+      - ./data/mcp/index.json:/index/mcp-index.json:ro
+    environment:
+      ORCH_MCP_INDEX: /index/mcp-index.json
+      ORCH_MCP_DIR: /workspace/mcp
+      ORCH_MCP_REQUESTS: /requests
+      ORCH_MCP_OUTCOMES: /outcomes
+      ORCH_MCP_REQUESTS_KEY: "${ORCH_MCP_REQUESTS_KEY:-}"
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
+      # It signs requests and reads outcomes; the publisher is what turns them into packages.
+      mcp-publisher: {condition: service_started}
+
   # The model relay. orchestra-llm's network is internal: true, so it has no gateway,
   # and on Docker Desktop host-gateway is an address off that network ("Network is
   # unreachable"). The relay answers on the internal network as host.docker.internal

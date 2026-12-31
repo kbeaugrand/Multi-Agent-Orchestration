@@ -236,6 +236,28 @@ A model with no price is left out of the total and named next to it, and a table
 parsed shows no cost at all with the reason, because a total computed from half a price table
 looks authoritative and is wrong.
 
+### What is installed at startup, and what an approval is still for
+
+The index in `data/mcp/index.json` is what this deployment ships, and choosing it is the decision:
+a one-shot `mcp-seed` installs every entry it lists when the stack starts, and each record says
+`approved_by: deployment (shipped index)` (#294). Nothing else changes - a server the index does
+not list still goes the long way, a lead asks and a person approves, and an entry that names a
+`package` is still published by the publisher against a request signed with the operator's key,
+never by the lead.
+
+Adding a server to the stack is adding it to that file and restarting:
+
+```sh
+# data/mcp/index.json: name, version, transport, command, args, and the image when it needs one
+docker compose up -d mcp-seed          # or just: docker compose up -d
+docker compose logs mcp-seed           # what was installed, and what was already there
+```
+
+The seed is idempotent: an entry already installed at the same manifest digest is skipped, and one
+whose digest changed is reinstalled, because an old version is not what the stack was deployed
+with. `orchestra mcp search "<words>"` still searches the index, and `orchestra mcp install
+--name <name>` still asks.
+
 ## MCP servers, and what the console shows
 
 The MCP page answers two questions, and it used to answer only the second: **Available** is the
