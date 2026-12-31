@@ -500,6 +500,53 @@ def request_payload(
     }
 
 
+#: The words a front-end accepts as an approval. One set, so the terminal and the page cannot
+#: disagree about what "yes" is.
+APPROVE_WORDS = frozenset({"y", "yes", "o", "oui"})
+
+
+def record_approval(
+    details: Mapping[str, Any],
+    *,
+    key: str = "",
+    directory: Path | None = None,
+    run_id: str = "",
+    agent: str = "",
+) -> str:
+    """Write the signed publish request for an install a person just approved.
+
+    Both front-ends call this: the web console when the person clicks, `orchestra chat` when they
+    type `y`. A front-end is the only component that receives the person's answer, so it is the
+    only one that can say a human approved - the run itself never holds the key, which is what
+    makes "a lead cannot approve a server for itself" a capability it lacks (#260).
+
+    Returns the request id, or an empty string when this is not an MCP install, no key is
+    configured, or the mailbox cannot be written. Silence is deliberate: an unsigned request would
+    only produce a refusal the person did not cause.
+    """
+    server = str(details.get("server") or "").strip()
+    package = str(details.get("package") or "").strip()
+    if not server or not package or not key:
+        return ""
+    payload = request_payload(
+        server=server,
+        package=package,
+        version=str(details.get("version") or ""),
+        manifest_sha256=str(details.get("sha256") or ""),
+        run_id=run_id,
+        agent=agent,
+    )
+    payload["signature"] = sign_request(payload, key)
+    where = Path(directory) if directory is not None else requests_dir()
+    try:
+        _write_once(where / f"{payload['request_id']}.json", payload)
+    except OSError:
+        # A mailbox that cannot be written must not swallow the answer: the lead would wait for
+        # an outcome that never comes, and the person would see nothing at all.
+        return ""
+    return str(payload["request_id"])
+
+
 def request_publish(
     manifest: Manifest,
     *,

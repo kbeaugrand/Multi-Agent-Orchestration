@@ -355,46 +355,21 @@ class Console:
     def _record_mcp_approval(self, pending: Any, said: str, *, run: str = "") -> str:
         """Write a signed publish request when the person approves an MCP install (#260).
 
-        The console is the only component that receives the person's click, so it is the only one
-        that can say "a human approved this". The lead reads the outcome and never holds the key:
-        a request it wrote itself would be unsigned, and the publisher refuses those.
-
-        Returns the request id, or an empty string when this approval is not an MCP install.
+        The page is the component that received the person's click, so it is the one that signs.
+        The run never holds the key: a request it wrote itself would be unsigned, and the publisher
+        refuses those. `orchestra chat` plays the same role in a terminal, through the same
+        `mcp.record_approval`.
         """
         from . import mcp as mcpmod
 
-        details = getattr(pending, "details", None) or {}
-        server = str(details.get("server") or "").strip()
-        package = str(details.get("package") or "").strip()
-        if not server or not package:
+        if said.strip().lower() not in mcpmod.APPROVE_WORDS:
             return ""
-        if said.strip().lower() not in {"y", "yes", "o", "oui"}:
-            return ""
-        key = os.environ.get(mcpmod.SIGNING_KEY_ENV, "").strip()
-        if not key:
-            # Nothing to sign with: the publisher would refuse an unsigned request, so writing one
-            # would only produce a refusal the person did not cause. Say so in the log instead.
-            return ""
-        # The same builder the lead uses, so the two writers cannot drift apart: the publisher
-        # reads one shape, whichever component wrote the request.
-        payload = mcpmod.request_payload(
-            server=server,
-            package=package,
-            version=str(details.get("version") or ""),
-            manifest_sha256=str(details.get("sha256") or ""),
+        return mcpmod.record_approval(
+            getattr(pending, "details", None) or {},
+            key=os.environ.get(mcpmod.SIGNING_KEY_ENV, "").strip(),
             run_id=run,
             agent="console",
         )
-        payload["signature"] = mcpmod.sign_request(payload, key)
-        where = mcpmod.requests_dir()
-        try:
-            where.mkdir(parents=True, exist_ok=True)
-            mcpmod._write_once(where / f"{payload['request_id']}.json", payload)  # noqa: SLF001
-        except OSError:
-            # A mailbox that cannot be written must not swallow the answer: the lead would wait
-            # for an outcome that never comes, and the person would see nothing at all.
-            return ""
-        return str(payload["request_id"])
 
     def submit_message(self, *, run_id: str, text: str, token: str, origin: str,
                        host: str) -> tuple[bool, str]:

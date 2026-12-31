@@ -649,3 +649,100 @@ class OneOffRunTest(unittest.TestCase):
         self.assertIn("was still going after 3600s", message)
         self.assertIn("ORCH_CLI_RUN_TIMEOUT_S", message)
         self.assertIn("keeps what was already done", message)
+
+
+class TerminalSignsApprovalTest(unittest.TestCase):
+    """An approval given at the terminal is signed by the terminal (#260).
+
+    The web console signs because it receives the click; `orchestra chat` receives the same answer
+    as a keystroke, so it plays the same role. The run never holds the key, which is what keeps "a
+    lead cannot approve a server for itself" a capability it lacks rather than a promise.
+    """
+
+    KEY = "cli-" + "signing-key-for-the-test"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.workspace = Path(self._tmp.name)
+        self.mailbox = self.workspace / "requests"
+        self.mailbox.mkdir()
+        self.socket_path = self.workspace / "runs" / "r1" / "console.sock"
+        self.socket_path.parent.mkdir(parents=True)
+        self.sent: list[dict] = []
+
+    def client(self) -> mock.Mock:
+        client = mock.Mock()
+        client.path = self.socket_path
+        client.receive.return_value = None
+        client.send.side_effect = self.sent.append
+        return client
+
+    def validation(self, **details) -> dict:
+        return {
+            "type": "validate",
+            "id": "mcp-install-filesystem-workspace",
+            "what": "install MCP server filesystem-workspace",
+            "details": {
+                "server": "filesystem-workspace",
+                "package": "@modelcontextprotocol/server-filesystem",
+                "version": "2.6.0",
+                "sha256": "abc123",
+                **details,
+            },
+        }
+
+    def written(self) -> list[dict]:
+        import json
+
+        return [json.loads(p.read_text(encoding="utf-8")) for p in self.mailbox.glob("*.json")]
+
+    def answer(self, said: str, first: dict) -> str:
+        with mock.patch.dict(os.environ, {"ORCH_MCP_REQUESTS_KEY": self.KEY}, clear=False), \
+                mock.patch("builtins.input", return_value=said), \
+                redirect_stdout(io.StringIO()):
+            return cli._talk(self.client(), "r1", first)
+
+    def test_an_approval_writes_a_request_the_publisher_can_verify(self) -> None:
+        from orchestra import mcp as mcpmod
+
+        self.answer("y", self.validation())
+        written = self.written()
+        self.assertEqual(len(written), 1)
+        request = written[0]
+        self.assertEqual(request["server"], "filesystem-workspace")
+        self.assertEqual(request["package"], "@modelcontextprotocol/server-filesystem")
+        self.assertEqual(request["version"], "2.6.0")
+        self.assertEqual(request["manifest_sha256"], "abc123")
+        self.assertEqual(request["run"], "r1")
+        self.assertEqual(request["agent"], "cli")
+        self.assertEqual(request["approved_by"], "user")
+        self.assertTrue(mcpmod.verify_request(request, self.KEY))
+        # And the answer still reaches the run, spelled the way the link protocol spells it.
+        self.assertEqual(self.sent, [{"type": "approve", "id": "mcp-install-filesystem-workspace"}])
+
+    def test_a_refusal_writes_nothing(self) -> None:
+        self.answer("n", self.validation())
+        self.assertEqual(self.written(), [])
+        self.assertEqual(self.sent, [{"type": "deny", "id": "mcp-install-filesystem-workspace"}])
+
+    def test_an_approval_of_something_else_writes_nothing(self) -> None:
+        self.answer("y", {"type": "validate", "id": "v1", "what": "publish the page", "details": {}})
+        self.assertEqual(self.written(), [])
+        self.assertEqual(self.sent, [{"type": "approve", "id": "v1"}])
+
+    def test_without_a_key_the_answer_still_goes_through(self) -> None:
+        with mock.patch.dict(os.environ, {"ORCH_MCP_REQUESTS_KEY": ""}, clear=False), \
+                mock.patch("builtins.input", return_value="yes"), \
+                redirect_stdout(io.StringIO()):
+            cli._talk(self.client(), "r1", self.validation())
+        self.assertEqual(self.written(), [])
+        self.assertEqual(self.sent, [{"type": "approve", "id": "mcp-install-filesystem-workspace"}])
+
+    def test_a_mailbox_that_is_not_there_writes_nothing(self) -> None:
+        # A host-side run whose workspace has no `requests` directory: better to write nothing than
+        # to create a mailbox the publisher will never read.
+        self.mailbox.rmdir()
+        self.answer("y", self.validation())
+        self.assertEqual(self.written(), [])
+        self.assertEqual(self.sent, [{"type": "approve", "id": "mcp-install-filesystem-workspace"}])

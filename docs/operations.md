@@ -280,10 +280,12 @@ The lead asks; the publisher acts:
 
 1. the lead reads metadata and asks the person, naming the package, version and integrity it read;
 2. the approval writes a **request** (`ORCH_MCP_REQUESTS`, default `/requests`): package, version,
-   manifest hash, run, who approved - and no credential of any kind. The **console** writes it,
-   because it is the only component that receives the person's click, and it signs it with
-   `ORCH_MCP_REQUESTS_KEY`; the publisher refuses a request without a valid signature, and the lead
-   mounts the mailbox read-only, so a lead cannot write one for itself;
+   manifest hash, run, who approved - and no credential of any kind. The component that received
+   the person's answer writes it: the **web console** when they click, **`orchestra chat`** when
+   they type `y` at the terminal. Both sign it with `ORCH_MCP_REQUESTS_KEY`; the publisher refuses
+   a request without a valid signature, and the lead mounts the mailbox read-only, so a lead cannot
+   write one for itself. A run on the host uses the same mailbox, at `<workspace>/requests` unless
+   `ORCH_MCP_REQUESTS` says otherwise;
 3. **`mcp-publisher`** reads it, fetches that version, checks the bytes against the integrity the
    upstream reports, publishes into the internal registry, and writes an **outcome**
    (`ORCH_MCP_OUTCOMES`, default `/outcomes`);
