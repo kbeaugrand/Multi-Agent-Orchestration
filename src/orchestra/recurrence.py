@@ -158,7 +158,8 @@ def proposed_signatures(rows: Iterable[Any]) -> set[str]:
             continue
         data = getattr(row, "data", {}) or {}
         value = str(data.get("signature", "")).strip()
-        if value:
+        # A proposal that never reached the queue is still owed.
+        if value and data.get("status") != "not queued":
             found.add(value)
     return found
 

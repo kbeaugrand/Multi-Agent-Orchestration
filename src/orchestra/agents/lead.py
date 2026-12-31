@@ -2973,18 +2973,19 @@ class Lead:
             now=datetime.now(timezone.utc).isoformat(),
         )
         done = recurrence.proposed_signatures(rows)
-        minimum = int(getattr(self.config, "skill_repeat_min", recurrence.DEFAULT_REPEAT_MIN) or 0)
         candidates: list[dict[str, Any]] = []
         message = getattr(self, "task", "")
         if recurrence.is_instruction(message):
             evidence = recurrence.instruction_evidence(message)
             if evidence["signature"] not in done:
                 candidates.append(evidence)
-        for repeat in recurrence.repeats(recent, minimum=minimum):
+        for repeat in recurrence.repeats(recent):
             if repeat.signature in done:
                 continue
             candidates.append(repeat.evidence())
-        for evidence in candidates:
+        # A run has one job file, so it asks for one proposal. The rest are not recorded, and a
+        # later run finds them again.
+        for evidence in candidates[:1]:
             signature = str(evidence.get("signature", ""))
             try:
                 request_id = skill_job.enqueue(self.config, evidence)
