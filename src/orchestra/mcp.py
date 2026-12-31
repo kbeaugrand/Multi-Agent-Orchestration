@@ -254,6 +254,61 @@ def _digest_of(path: Path) -> str:
     return "sha512-" + base64.b64encode(digest.digest()).decode("ascii")
 
 
+def metadata_from_upstream(
+    package: str,
+    *,
+    version: str = "",
+    upstream: str | None = None,
+    timeout_s: int = 30,
+    get_json: Callable[[str, int], Any] | None = None,
+) -> dict[str, Any]:
+    """Read what the public registry says about a package. Metadata only, never the bytes.
+
+    The lead cannot know a version or a hash by itself: it knows a capability it needs. This is
+    the read it is allowed to make - the published versions, and the integrity the registry
+    reports for one of them - so that what it proposes to a person is what the registry actually
+    said rather than something plausible (#260).
+
+    **It does not download a package.** The tarball is fetched by `publish_into_registry`, which
+    only the approval path calls. That separation is the guarantee: a lead that could fetch bytes
+    could hand a worker a package nobody approved, and the whole point of the registry is that it
+    only holds what a person agreed to.
+    """
+    if not re.match(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$", package):
+        raise McpError(f"package is not an npm package name: {package!r}")
+    outside = (upstream or upstream_url()).rstrip("/")
+    read = get_json or _http_get_json
+    payload = read(f"{outside}/{_escaped(package)}", timeout_s)
+    if not isinstance(payload, dict):
+        raise McpError(f"{outside} answered something other than a package for {package}")
+    raw_versions = payload.get("versions")
+    versions = sorted(raw_versions) if isinstance(raw_versions, dict) else []
+    if not versions:
+        raise McpError(f"{package} has no published versions on {outside}")
+    tags = payload.get("dist-tags")
+    latest = str(tags.get("latest") or "") if isinstance(tags, dict) else ""
+    wanted = version or latest
+    if not wanted:
+        raise McpError(f"{package} has no version to propose on {outside}")
+    if wanted not in versions:
+        # A proposal naming a version nobody published is refused here, before a person is asked
+        # to approve something that does not exist.
+        raise McpError(f"{package}@{wanted} is not published on {outside}")
+    entry = raw_versions[wanted] if isinstance(raw_versions, dict) else {}
+    raw_dist = entry.get("dist") if isinstance(entry, dict) else {}
+    dist: dict[str, Any] = raw_dist if isinstance(raw_dist, dict) else {}
+    integrity = str(dist.get("integrity") or "")
+    if not integrity.startswith("sha512-"):
+        raise McpError(f"{package}@{wanted} came without a sha512 integrity")
+    return {
+        "package": package,
+        "version": wanted,
+        "integrity": integrity,
+        "versions": versions[-20:],
+        "source": outside,
+    }
+
+
 def publish_into_registry(
     manifest: Manifest,
     *,

@@ -269,3 +269,61 @@ class RealRegistryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MetadataDiscoveryTest(unittest.TestCase):
+    """What the lead may read: the published versions and their integrity, never the bytes."""
+
+    def setUp(self) -> None:
+        self.urls: list[str] = []
+
+    def registry(self, versions: dict | None = None, latest: str = VERSION):
+        published = versions or {
+            VERSION: {"version": VERSION, "dist": {"integrity": "sha512-abc"}},
+            "2.5.0": {"version": "2.5.0", "dist": {"integrity": "sha512-old"}},
+        }
+
+        def fetch(url: str, timeout_s: int):
+            self.urls.append(url)
+            return {"name": PACKAGE, "dist-tags": {"latest": latest}, "versions": published}
+
+        return fetch
+
+    def test_it_reads_the_version_the_registry_publishes(self) -> None:
+        found = mcpmod.metadata_from_upstream(PACKAGE, get_json=self.registry())
+        self.assertEqual(found["version"], VERSION)  # the `latest` tag
+        self.assertEqual(found["integrity"], "sha512-abc")
+        self.assertIn("2.5.0", found["versions"])
+        self.assertEqual(self.urls, [f"{mcpmod.DEFAULT_UPSTREAM}/@modelcontextprotocol%2fserver-filesystem"])
+
+    def test_it_reads_a_named_version(self) -> None:
+        found = mcpmod.metadata_from_upstream(PACKAGE, version="2.5.0", get_json=self.registry())
+        self.assertEqual(found["version"], "2.5.0")
+        self.assertEqual(found["integrity"], "sha512-old")
+
+    def test_a_version_nobody_published_is_refused(self) -> None:
+        # The proposal has to be something the registry actually holds, or a person is asked to
+        # approve an artifact that does not exist.
+        with self.assertRaises(mcpmod.McpError) as caught:
+            mcpmod.metadata_from_upstream(PACKAGE, version="9.9.9", get_json=self.registry())
+        self.assertIn("not published", str(caught.exception))
+
+    def test_a_version_without_a_sha512_integrity_is_refused(self) -> None:
+        with self.assertRaises(mcpmod.McpError) as caught:
+            mcpmod.metadata_from_upstream(
+                PACKAGE, get_json=self.registry(versions={VERSION: {"version": VERSION, "dist": {}}}),
+            )
+        self.assertIn("sha512", str(caught.exception))
+
+    def test_it_asks_for_no_tarball_at_all(self) -> None:
+        # The metadata request is the whole point: the lead may read what exists, and may not
+        # pull the package. A URL ending in a tarball here would be the bug this test exists for.
+        mcpmod.metadata_from_upstream(PACKAGE, get_json=self.registry())
+        for url in self.urls:
+            with self.subTest(url=url):
+                self.assertNotIn(".tgz", url)
+                self.assertNotIn("/-/", url)
+
+    def test_it_returns_no_bytes_to_hand_on(self) -> None:
+        found = mcpmod.metadata_from_upstream(PACKAGE, get_json=self.registry())
+        self.assertEqual(set(found), {"package", "version", "integrity", "versions", "source"})
