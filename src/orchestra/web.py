@@ -375,17 +375,16 @@ class Console:
             # Nothing to sign with: the publisher would refuse an unsigned request, so writing one
             # would only produce a refusal the person did not cause. Say so in the log instead.
             return ""
-        payload: dict[str, Any] = {
-            "request_id": f"{server}-{details.get('version', '')}-{secrets.token_hex(5)}",
-            "server": server,
-            "package": package,
-            "version": str(details.get("version") or ""),
-            "manifest_sha256": str(details.get("sha256") or ""),
-            "run": run,
-            "agent": "console",
-            "approved_by": "user",
-            "requested_at": time.time(),
-        }
+        # The same builder the lead uses, so the two writers cannot drift apart: the publisher
+        # reads one shape, whichever component wrote the request.
+        payload = mcpmod.request_payload(
+            server=server,
+            package=package,
+            version=str(details.get("version") or ""),
+            manifest_sha256=str(details.get("sha256") or ""),
+            run_id=run,
+            agent="console",
+        )
         payload["signature"] = mcpmod.sign_request(payload, key)
         where = mcpmod.requests_dir()
         try:

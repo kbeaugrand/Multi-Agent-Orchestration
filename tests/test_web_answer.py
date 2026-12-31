@@ -277,6 +277,16 @@ class McpApprovalSignatureTest(unittest.TestCase):
         self.assertEqual(request["approved_by"], "user")
         # The signature is the point: without it the publisher would refuse this request.
         self.assertTrue(mcpmod.verify_request(request, self.KEY))
+        # And the shape is the lead's own: one builder, so a field cannot be written by one
+        # component and missing from the other.
+        self.assertEqual(
+            set(request) - {"signature"},
+            set(
+                mcpmod.request_payload(
+                    server="s", package="p", version="1", manifest_sha256="h"
+                )
+            ),
+        )
         # And the approval still reaches the lead, as the link protocol spells it.
         seen = self.await_seen()
         self.assertEqual(seen[0]["type"], "approve")

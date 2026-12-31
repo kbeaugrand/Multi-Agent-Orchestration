@@ -467,6 +467,39 @@ def verify_request(payload: Mapping[str, Any], key: str) -> bool:
     return hmac.compare_digest(claimed, sign_request(payload, key))
 
 
+def request_payload(
+    *,
+    server: str,
+    package: str,
+    version: str,
+    manifest_sha256: str,
+    run_id: str = "",
+    agent: str = "lead",
+    approved_by: str = "user",
+    request_id: str = "",
+) -> dict[str, Any]:
+    """The body of a publish request, built in one place.
+
+    Two components write requests now - the lead when approval is not required, the console when a
+    person clicks - and the publisher reads both. One builder is what keeps them the same shape, so
+    a field added here cannot be written by one writer and silently missing from the other.
+    """
+    rid = request_id or f"{server}-{version}-{uuid.uuid4().hex[:10]}"
+    return {
+        "request_id": rid,
+        # The server's own name, which is what the record and the publisher need: the package
+        # name is not a valid server name (`@scope/name` has characters a name may not).
+        "server": server,
+        "package": package,
+        "version": version,
+        "manifest_sha256": manifest_sha256,
+        "run": run_id,
+        "agent": agent,
+        "approved_by": approved_by,
+        "requested_at": time.time(),
+    }
+
+
 def request_publish(
     manifest: Manifest,
     *,
@@ -489,21 +522,17 @@ def request_publish(
     where = Path(directory) if directory is not None else requests_dir()
     # A unique id per request: two approvals in the same millisecond must not collide, or the
     # second request would overwrite the first and one of them would never be answered.
-    rid = request_id or f"{manifest.name}-{manifest.version}-{uuid.uuid4().hex[:10]}"
-    request = {
-        "request_id": rid,
-        # The server's own name, which is what the record and the publisher need: the package
-        # name is not a valid server name (`@scope/name` has characters a name may not).
-        "server": manifest.name,
-        "package": manifest.package,
-        "version": manifest.version,
-        "manifest_sha256": manifest.digest(),
-        "run": run_id,
-        "agent": agent,
-        "approved_by": approved_by,
-        "requested_at": time.time(),
-    }
-    _write_once(where / f"{rid}.json", request)
+    request = request_payload(
+        server=manifest.name,
+        package=manifest.package,
+        version=manifest.version,
+        manifest_sha256=manifest.digest(),
+        run_id=run_id,
+        agent=agent,
+        approved_by=approved_by,
+        request_id=request_id,
+    )
+    _write_once(where / f"{request['request_id']}.json", request)
     return request
 
 
