@@ -198,6 +198,17 @@ class SignatureTest(unittest.TestCase):
         self.assertFalse(outcome["published"])
         self.assertIn("not signed by the approval path", outcome["detail"])
 
+    def test_the_outcome_says_how_many_packages_the_approval_brought(self) -> None:
+        # A registry with no uplink cannot install the server without the packages it needs, so
+        # the answer a person reads says what their approval actually put there (#260).
+        request_id = self.write(sign=True)
+        mcpmod.record_publish_outcome(
+            request_id, published=True, registry="http://registry:4873",
+            integrity="sha512-x", dependencies=3, directory=self.outcomes,
+        )
+        outcome = mcpmod.publish_outcome(request_id, directory=self.outcomes)
+        self.assertEqual(outcome["dependencies"], 3)
+
     def test_a_signed_request_is_accepted(self) -> None:
         request_id = self.write(sign=True)
         mcp_publisher.publish_one(

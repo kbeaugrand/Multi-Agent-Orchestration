@@ -741,6 +741,7 @@ def record_publish_outcome(
     detail: str = "",
     registry: str = "",
     integrity: str = "",
+    dependencies: int = 0,
     directory: Path | None = None,
 ) -> Path:
     """The publisher's answer: published, or refused with the reason a person can act on."""
@@ -754,6 +755,10 @@ def record_publish_outcome(
             "detail": detail,
             "registry": registry,
             "integrity": integrity,
+            # What an approval actually put in the registry: the server, plus everything npm
+            # would fetch to run it. A registry with no uplink cannot install the one without
+            # the others, so the person's approval covers all of them (#260).
+            "dependencies": int(dependencies),
             "decided_at": time.time(),
         },
     )
