@@ -98,11 +98,29 @@ class ConsoleTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_sessions_page_lists_the_session(self):
-        status, body = self.console.render("/")
+        # `/` is the flight deck now (#232); the session table lives at `/sessions`.
+        status, body = self.console.render("/sessions")
         self.assertEqual(status, 200)
         self.assertIn("run-web-01", body)
         self.assertIn("intact", body)
         self.assertIn("accepted", body)
+
+    def test_the_flight_deck_is_the_home_and_carries_the_kpis(self):
+        status, body = self.console.render("/")
+        self.assertEqual(status, 200)
+        self.assertIn("Flight deck", body)
+        self.assertIn("active now", body)
+        self.assertIn("errors 24h / 7d / 30d", body)
+        self.assertIn("run-web-01", body)  # the last runs are on the same screen
+
+    def test_the_overview_is_served_as_json(self):
+        import json
+
+        status, body = self.console.render("/api/overview")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["sessions_total"], 1)
+        self.assertIn("windows", payload)
 
     def test_session_page_shows_units_and_exchanges(self):
         status, body = self.console.render("/session/run-web-01")
