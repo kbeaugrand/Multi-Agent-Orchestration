@@ -1,4 +1,4 @@
-"""The internal registry: the package is pulled at approval, and only then (#260).
+"""The internal registry: the package is published into it at approval, and only then (#260).
 
 An MCP server that comes from npm is fetched into the internal registry at the moment a person
 approves it - not at image build, not when a run starts. Everything after that is served from
@@ -7,14 +7,24 @@ inside, so a server nobody approved cannot be installed: it is not there.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 from orchestra import mcp as mcpmod
+
+TOKEN = "registry-" + "token-for-the-test"  # not a real credential
+
+
+def digest(data: bytes) -> str:
+    return "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
 
 PACKAGE = "@modelcontextprotocol/server-filesystem"
 VERSION = "2.6.0"
@@ -48,6 +58,12 @@ class FetchIntoRegistryTest(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.install_dir = Path(self._tmp.name) / "mcp"
         self.urls: list[str] = []
+        self.calls: list[list[str]] = []
+        # The deployment's publish token, which is what lets an approval put a package in the
+        # internal registry at all.
+        patcher = mock.patch.dict(os.environ, {mcpmod.TOKEN_ENV: TOKEN}, clear=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def get_json(self, answer: dict | Exception):
         def fetch(url: str, timeout_s: int):
@@ -57,56 +73,97 @@ class FetchIntoRegistryTest(unittest.TestCase):
             return answer
         return fetch
 
-    def test_an_approved_package_is_pulled_at_the_approved_version(self) -> None:
+    def npm(self, returncode: int = 0, stderr: str = "", tarball: bytes = b"a tarball"):
+        """A stand-in for npm that writes the tarball `npm pack` would have written."""
+        calls: list[list[str]] = []
+
+        def execute(argv, **kwargs):
+            calls.append(list(argv))
+            if argv[1] == "pack" and returncode == 0:
+                where = Path(argv[argv.index("--pack-destination") + 1])
+                (where / "server-filesystem-2.6.0.tgz").write_bytes(tarball)
+            return type("Done", (), {"returncode": returncode, "stdout": "", "stderr": stderr})()
+
+        self.calls = calls
+        return execute
+
+    def test_the_approved_version_is_fetched_from_outside_and_published_inside(self) -> None:
         record_path = mcpmod.install(
             manifest(),
             install_dir=self.install_dir,
             approved=True,
             approver="user",
-            get_json=self.get_json(payload()),
+            get_json=self.get_json(payload(integrity=digest(b"a tarball"))),
+            run=self.npm(),
         )
         record = json.loads(record_path.read_text(encoding="utf-8"))
         self.assertEqual(record["registry"]["version"], VERSION)
-        self.assertEqual(record["registry"]["integrity"], "sha512-abc")
-        # The scope is percent-encoded, which is how a registry resolves a scoped name.
-        self.assertEqual(self.urls, [f"{mcpmod.DEFAULT_REGISTRY}/@modelcontextprotocol%2fserver-filesystem/{VERSION}"])
+        self.assertEqual(record["registry"]["registry"], mcpmod.DEFAULT_REGISTRY)
+        # The metadata came from the upstream, at the approved version, with the scope encoded.
+        self.assertEqual(self.urls, [f"{mcpmod.DEFAULT_UPSTREAM}/@modelcontextprotocol%2fserver-filesystem/{VERSION}"])
+        self.assertEqual(self.calls[0][:3], ["npm", "pack", f"{PACKAGE}@{VERSION}"])
+        self.assertEqual(self.calls[1][:2], ["npm", "publish"])
+        self.assertTrue(self.calls[1][2].endswith(".tgz"))
+        self.assertIn(mcpmod.DEFAULT_REGISTRY, self.calls[1])
 
-    def test_a_registry_that_answers_another_version_refuses_the_install(self) -> None:
-        # An approval names a version. Serving another one is a different server than the
-        # person chose, and it must not end up installed.
+    def test_the_tarball_must_match_the_integrity_the_upstream_reported(self) -> None:
+        # A tarball that is not what the registry described never reaches a worker.
+        expected = digest(b"a tarball")
         with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.install(
-                manifest(),
-                install_dir=self.install_dir,
-                approved=True,
-                approver="user",
-                get_json=self.get_json(payload(version="9.9.9")),
+            mcpmod.publish_into_registry(
+                manifest(), get_json=self.get_json(payload(integrity=expected)),
+                run=self.npm(tarball=b"something else"), token=TOKEN,
+            )
+        self.assertIn("does not match its integrity", str(caught.exception))
+
+    def test_publishing_needs_the_deployment_token(self) -> None:
+        with self.assertRaises(mcpmod.McpError) as caught:
+            mcpmod.publish_into_registry(
+                manifest(), get_json=self.get_json(payload()), run=self.npm(), token="",
+            )
+        self.assertIn(mcpmod.TOKEN_ENV, str(caught.exception))
+
+    def test_an_upstream_that_answers_another_version_refuses_the_install(self) -> None:
+        with self.assertRaises(mcpmod.McpError) as caught:
+            mcpmod.publish_into_registry(
+                manifest(), get_json=self.get_json(payload(version="9.9.9")), run=self.npm(), token=TOKEN,
             )
         self.assertIn("answered version 9.9.9", str(caught.exception))
-        self.assertFalse((self.install_dir / "filesystem-workspace.json").exists())
 
-    def test_a_package_without_integrity_refuses_the_install(self) -> None:
+    def test_a_package_without_a_sha512_integrity_is_refused(self) -> None:
+        with self.assertRaises(mcpmod.McpError) as caught:
+            mcpmod.publish_into_registry(
+                manifest(), get_json=self.get_json(payload(integrity="")), run=self.npm(), token=TOKEN,
+            )
+        self.assertIn("sha512", str(caught.exception))
+
+    def test_a_failed_fetch_refuses_the_install_and_leaves_nothing_behind(self) -> None:
         with self.assertRaises(mcpmod.McpError) as caught:
             mcpmod.install(
-                manifest(),
-                install_dir=self.install_dir,
-                approved=True,
-                approver="user",
-                get_json=self.get_json(payload(integrity="")),
+                manifest(), install_dir=self.install_dir, approved=True, approver="user",
+                get_json=self.get_json(payload(integrity=digest(b"a tarball"))),
+                run=self.npm(returncode=1, stderr="404 Not Found"),
             )
-        self.assertIn("no integrity", str(caught.exception))
+        self.assertIn("404 Not Found", str(caught.exception))
+        self.assertFalse((self.install_dir / "filesystem-workspace.json").exists())
 
-    def test_an_unreachable_registry_refuses_the_install(self) -> None:
+    def test_a_failed_publish_refuses_the_install(self) -> None:
+        calls: list[list[str]] = []
+
+        def execute(argv, **kwargs):
+            calls.append(list(argv))
+            if argv[1] == "pack":
+                where = Path(argv[argv.index("--pack-destination") + 1])
+                (where / "server-filesystem-2.6.0.tgz").write_bytes(b"a tarball")
+                return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            return type("Done", (), {"returncode": 1, "stdout": "", "stderr": "401 unauthorized"})()
+
         with self.assertRaises(mcpmod.McpError) as caught:
             mcpmod.install(
-                manifest(),
-                install_dir=self.install_dir,
-                approved=True,
-                approver="user",
-                get_json=self.get_json(mcpmod.McpError("the registry could not be reached")),
+                manifest(), install_dir=self.install_dir, approved=True, approver="user",
+                get_json=self.get_json(payload(integrity=digest(b"a tarball"))), run=execute,
             )
-        self.assertIn("could not be reached", str(caught.exception))
-        self.assertFalse((self.install_dir / "filesystem-workspace.json").exists())
+        self.assertIn("401 unauthorized", str(caught.exception))
 
     def test_a_server_that_ships_in_the_image_is_not_fetched(self) -> None:
         record_path = mcpmod.install(
@@ -115,21 +172,20 @@ class FetchIntoRegistryTest(unittest.TestCase):
             approved=True,
             approver="user",
             get_json=self.get_json(payload()),
+            run=self.npm(),
         )
         self.assertEqual(self.urls, [])
+        self.assertEqual(self.calls, [])
         self.assertNotIn("registry", json.loads(record_path.read_text(encoding="utf-8")))
 
-    def test_a_denied_install_never_reaches_the_registry(self) -> None:
+    def test_a_denied_install_never_reaches_the_network(self) -> None:
         with self.assertRaises(mcpmod.McpError):
             mcpmod.install(
-                manifest(),
-                install_dir=self.install_dir,
-                approved=False,
-                approver="lead",
-                require_approval=True,
-                get_json=self.get_json(payload()),
+                manifest(), install_dir=self.install_dir, approved=False, approver="lead",
+                require_approval=True, get_json=self.get_json(payload()), run=self.npm(),
             )
         self.assertEqual(self.urls, [])
+        self.assertEqual(self.calls, [])
 
 
 class RegistryUrlTest(unittest.TestCase):
@@ -158,11 +214,13 @@ class RealRegistryTest(unittest.TestCase):
     def setUp(self) -> None:
         self.seen: list[str] = []
         seen = self.seen
+        tarball = b"a tarball"
+        described = payload(integrity=digest(tarball))
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802 - the stdlib name
                 seen.append(self.path)
-                body = json.dumps(payload()).encode()
+                body = json.dumps(described).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -177,16 +235,35 @@ class RealRegistryTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def test_it_asks_the_registry_for_the_version_and_reads_the_integrity(self) -> None:
+    def test_it_asks_the_upstream_for_the_version_and_reads_the_integrity(self) -> None:
         base = f"http://127.0.0.1:{self.server.server_port}"
-        fetched = mcpmod.fetch_into_registry(manifest(), registry=base, timeout_s=5)
-        self.assertEqual(fetched["version"], VERSION)
-        self.assertEqual(fetched["integrity"], "sha512-abc")
-        self.assertEqual(self.seen, [f"/@modelcontextprotocol%2fserver-filesystem/{VERSION}"])
+        calls: list[list[str]] = []
 
-    def test_a_registry_that_is_not_there_is_a_refusal_not_a_crash(self) -> None:
+        def execute(argv, **kwargs):
+            calls.append(list(argv))
+            if argv[1] == "pack":
+                where = Path(argv[argv.index("--pack-destination") + 1])
+                (where / "pkg.tgz").write_bytes(b"a tarball")
+            return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            published = mcpmod.publish_into_registry(
+                manifest(), upstream=base, registry="http://registry:4873", token=TOKEN,
+                timeout_s=5, run=execute, workdir=Path(tmp),
+            )
+        self.assertEqual(published["version"], VERSION)
+        self.assertEqual(published["integrity"], digest(b"a tarball"))
+        self.assertEqual(self.seen, [f"/@modelcontextprotocol%2fserver-filesystem/{VERSION}"])
+        # npm is told which registry to talk to, on both sides.
+        self.assertIn(base, calls[0])
+        self.assertIn("http://registry:4873", calls[1])
+
+    def test_an_upstream_that_is_not_there_is_a_refusal_not_a_crash(self) -> None:
         with self.assertRaises(mcpmod.McpError) as caught:
-            mcpmod.fetch_into_registry(manifest(), registry="http://127.0.0.1:1", timeout_s=1)
+            mcpmod.publish_into_registry(
+                manifest(), upstream="http://127.0.0.1:1", token=TOKEN, timeout_s=1,
+                run=lambda *a, **k: None,
+            )
         self.assertIn("could not be reached", str(caught.exception))
 
 
