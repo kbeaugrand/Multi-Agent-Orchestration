@@ -4,6 +4,7 @@ import threading
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from orchestra.catalog import Catalog, catalog_path
 from orchestra.web import Console, serve
@@ -116,6 +117,16 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("active now", body)
         self.assertIn("errors 24h / 7d / 30d", body)
         self.assertIn("run-web-01", body)  # the last runs are on the same screen
+
+    def test_the_flight_deck_renders_zeroes_when_the_numbers_cannot_be_read(self):
+        # The page is a view: a read that fails shows zeroes, not a traceback (#273). It used to
+        # fall back to an Overview with no windows and then raise `KeyError: '24h'` asking it for
+        # one, which is what a Windows host saw on every page load.
+        with mock.patch("orchestra.console_stats.overview", side_effect=AttributeError("no geteuid")):
+            status, body = self.console.render("/")
+        self.assertEqual(status, 200)
+        self.assertIn("Flight deck", body)
+        self.assertIn("errors 24h / 7d / 30d", body)
 
     def test_the_overview_is_served_as_json(self):
         import json

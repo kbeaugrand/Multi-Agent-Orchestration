@@ -698,7 +698,7 @@ def _open_for_reading(path: Path) -> sqlite3.Connection:
             f"no catalogue at {path} yet: it appears with the first run"
         )
     try:
-        query = "mode=ro" if path.stat().st_uid == os.geteuid() else "mode=ro&immutable=1"
+        query = read_uri(path)
         connection = sqlite3.connect(f"file:{path}?{query}", uri=True, timeout=5)
     except (OSError, sqlite3.Error) as exc:
         raise CatalogUnavailable(_unreadable(path, exc)) from exc
@@ -706,10 +706,47 @@ def _open_for_reading(path: Path) -> sqlite3.Connection:
     return connection
 
 
+def _uid() -> int:
+    """This process's uid, or -1 where the platform has none.
+
+    Windows has no uid: its own file permissions decide who may open a file, and there is no
+    root/agent split to protect the writer from a viewer (#273). -1 is what a caller compares
+    against, so on such a platform the comparison finds "the same owner" and the reader opens
+    the catalogue live - the distinction only means something where a uid does.
+    """
+    getter = getattr(os, "geteuid", None)
+    return int(getter()) if getter is not None else -1
+
+
+def read_uri(path: Path) -> str:
+    """How a viewer opens the catalogue: live when it owns the file, a snapshot when not.
+
+    A read-only open of a WAL database creates the `-shm` index, owned by whoever opened it, so
+    a reader that does not own the file asks for a snapshot instead: no locks, no files, and no
+    way to leave the writer unable to open its own catalogue. One definition, because the console
+    and the CLI both read this file and a second copy of the rule is a second answer (#245, #273).
+    """
+    uid = _uid()
+    if uid < 0:
+        # No uid on this platform: its own permissions decide who may open the file, and there
+        # is no other writer's uid to keep out of the `-shm`. The live read is what a person
+        # watching a run wants, so the snapshot branch would only make them read stale numbers.
+        return "mode=ro"
+    return "mode=ro" if int(getattr(path.stat(), "st_uid", -1)) == uid else "mode=ro&immutable=1"
+
+
+def _whose() -> str:
+    """Who this process is, in the terms the platform has. Never raises."""
+    uid = _uid()
+    if uid < 0:
+        return "This platform has no uid, so the file's own permissions decide who may open it."
+    return f"This process runs as uid {uid}."
+
+
 def _unwritable(path: Path, exc: BaseException) -> str:
     return (
-        f"cannot open the catalogue at {path}: {exc}. This process runs as uid {os.geteuid()}, "
-        "and the file (or the directory holding it) belongs to another uid. A catalogue created "
+        f"cannot open the catalogue at {path}: {exc}. {_whose()} "
+        "The file (or the directory holding it) belongs to another uid. A catalogue created "
         "by another user - an older console opened it as root - leaves a file this one cannot "
         "open. Repair it once, then start again: see docs/operations.md, 'a catalogue another "
         "uid owns'."
@@ -719,8 +756,7 @@ def _unwritable(path: Path, exc: BaseException) -> str:
 def _unreadable(path: Path, exc: BaseException) -> str:
     return (
         f"cannot read the catalogue at {path}: {exc}. The file exists but this process "
-        f"(uid {os.geteuid()}) may not open it; see docs/operations.md, 'a catalogue another "
-        "uid owns'."
+        f"may not open it. {_whose()} See docs/operations.md, 'a catalogue another uid owns'."
     )
 
 
