@@ -12,7 +12,7 @@ import io
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -135,3 +135,51 @@ class ServeShowsWhatTest(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover - the suite imports it
     unittest.main()
+
+
+class PortNotAvailableTest(unittest.TestCase):
+    """A port that cannot be bound is answered, not raised (#260).
+
+    On Windows the bind fails with WinError 10013 - "access denied" - when the port falls in a range
+    something else reserved: Docker Desktop, WSL and Hyper-V all take ranges, and none of them is a
+    permission the person can grant. A traceback there says nothing a person can act on, and the
+    default port is as likely to be inside one of those ranges as any other.
+    """
+
+    def setUp(self) -> None:
+        self.server = mock.Mock()
+        self.server.server_port = 8123
+        self.server.serve_forever.side_effect = KeyboardInterrupt
+
+    def _run(self, attempts: list[object], port: int = 8080) -> tuple[int, str, str]:
+        args = argparse.Namespace(host="127.0.0.1", port=port, open=False)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("orchestra.web.serve", side_effect=attempts), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = cli._cmd_serve(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_it_takes_the_next_port_and_says_so(self) -> None:
+        refused = OSError(10013, "An attempt was made to access a socket in a way forbidden")
+        refused.winerror = 10013
+        code, out, err = self._run([refused, self.server])
+        self.assertEqual(code, 0)
+        self.assertIn("using port 8081 instead of 8080", out)
+        self.assertIn("WinError 10013", err)
+        self.assertIn("Docker Desktop", err)
+
+    def test_when_nothing_is_free_it_names_the_command_that_explains_why(self) -> None:
+        busy = OSError(98, "Address already in use")
+        busy.errno = 98
+        code, _out, err = self._run([busy] * cli.SERVE_PORT_ATTEMPTS)
+        self.assertEqual(code, 1)
+        self.assertIn("no usable port between 8080 and 8099", err)
+        self.assertIn("orchestra serve --port 8100", err)
+        self.assertIn("netsh int ipv4 show excludedportrange protocol=tcp", err)
+        self.assertIn("another process is already listening", err)
+
+    def test_an_unrelated_failure_is_not_hidden(self) -> None:
+        broken = OSError(12, "Cannot allocate memory")
+        broken.errno = 12
+        with self.assertRaises(OSError):
+            self._run([broken])

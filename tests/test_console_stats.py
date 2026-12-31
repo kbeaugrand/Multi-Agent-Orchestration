@@ -6,6 +6,7 @@ data does not support.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import tempfile
@@ -13,7 +14,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from orchestra.catalog import catalog_path, open_catalog
+from orchestra import catalog as catalog_module
+from orchestra.catalog import catalog_path, open_catalog, read_uri
 from orchestra.console_stats import human_duration, human_tokens, overview
 
 NOW = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
@@ -132,12 +134,15 @@ class OverviewTest(unittest.TestCase):
         # the WAL index leaves a root-owned `-shm` the lead cannot use, which is how a run
         # failed to start its own catalogue. A viewer that does not own the file asks for a
         # snapshot instead, and creates no locking state.
+        from unittest import mock
+
         from orchestra.catalog import catalog_path
-        from orchestra.console_stats import _uri_for
 
         path = catalog_path(self.workspace)
-        self.assertEqual(_uri_for(path, os.geteuid() + 1), "mode=ro&immutable=1")
-        self.assertEqual(_uri_for(path, os.geteuid()), "mode=ro")
+        with mock.patch("orchestra.catalog._uid", return_value=os.geteuid() + 1):
+            self.assertEqual(read_uri(path), "mode=ro&immutable=1")
+        with mock.patch("orchestra.catalog._uid", return_value=os.geteuid()):
+            self.assertEqual(read_uri(path), "mode=ro")
 
     def test_a_catalogue_a_run_is_writing_answers_zeroes_instead_of_raising(self) -> None:
         # A run holds the catalogue while it works; a console page must not turn that into an
@@ -163,6 +168,58 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(empty.sessions_total, 0)
         self.assertEqual(empty.window("30d").tokens, 0)
         self.assertEqual(empty.per_model, ())
+
+
+class NoUidPlatformTest(unittest.TestCase):
+    """A platform with no uid reads the catalogue instead of failing every page (#273).
+
+    Windows has no `os.geteuid`: the reader that decides between a live open and a snapshot has
+    to work without it. Reproduced here by removing the function, which is what the platform
+    does, rather than by patching it to raise.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.workspace = Path(self._tmp.name)
+        writer = open_catalog(self.workspace)
+        writer.append(session_id="run-1", actor="lead", kind="session_started", model="m")
+        writer.close()
+
+    @contextlib.contextmanager
+    def without_geteuid(self):
+        saved = getattr(os, "geteuid", None)
+        if saved is None:
+            self.skipTest("this platform has no os.geteuid")
+        del os.geteuid
+        try:
+            yield
+        finally:
+            os.geteuid = saved  # type: ignore[attr-defined]
+
+    def test_the_numbers_are_read_without_a_uid(self) -> None:
+        with self.without_geteuid():
+            stats = overview(self.workspace)
+        self.assertEqual(stats.sessions_total, 1)
+        self.assertEqual(stats.window("24h").sessions, 1)
+
+    def test_the_catalogue_is_opened_read_only_without_a_uid(self) -> None:
+        with self.without_geteuid():
+            uri = read_uri(catalog_path(self.workspace))
+            reader = open_catalog(self.workspace, readonly=True)
+        try:
+            self.assertEqual(uri, "mode=ro")
+            self.assertEqual(reader.counts()["sessions"], 1)
+        finally:
+            reader.close()
+
+    def test_a_message_about_the_catalogue_names_the_uid_it_has(self) -> None:
+        # The failure path must not raise while explaining itself: it is the message a person
+        # reads instead of a traceback.
+        with self.without_geteuid():
+            text = catalog_module._unreadable(catalog_path(self.workspace), OSError("nope"))
+        self.assertIn("no uid", text)
+        self.assertNotIn("uid -1", text)
 
 
 class FormatTest(unittest.TestCase):

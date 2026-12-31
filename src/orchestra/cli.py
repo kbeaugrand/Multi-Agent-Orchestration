@@ -1830,12 +1830,52 @@ def _serve_notes(workspace: Path, *, chosen: bool) -> list[str]:
     return notes
 
 
+#: How many ports past the one asked for `serve` tries before giving up. Windows reserves ranges
+#: that a bind fails on with WinError 10013 - "access denied", which has nothing to do with a
+#: permission the person can grant - and Docker Desktop, WSL and Hyper-V all take some of them.
+SERVE_PORT_ATTEMPTS = 20
+
+
+def _port_unavailable(exc: OSError) -> bool:
+    """Whether a bind failure means "that port is not usable" rather than "something is broken"."""
+    import errno
+
+    if getattr(exc, "winerror", None) == 10013:
+        return True
+    return getattr(exc, "errno", None) in {errno.EADDRINUSE, errno.EACCES}
+
+
+def _port_reason(exc: OSError) -> str:
+    import errno
+
+    if getattr(exc, "winerror", None) == 10013 or getattr(exc, "errno", None) == errno.EACCES:
+        return (
+            "Windows refused the bind (WinError 10013). That is usually a reserved range - Docker "
+            "Desktop, WSL and Hyper-V take some - and not a permission you can grant"
+        )
+    return "another process is already listening on it"
+
+
+def _port_help(host: str, port: int) -> str:
+    last = port + SERVE_PORT_ATTEMPTS - 1
+    return (
+        f"no usable port between {port} and {last} on {host}.\n"
+        f"  pass another one:  orchestra serve --port {last + 1}\n"
+        "  on Windows, see what is reserved:  "
+        "netsh int ipv4 show excludedportrange protocol=tcp"
+    )
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     """Serve Orchestra: the pages, and the door to a run.
 
     A person who wants the interface should not have to enter chat mode to get it, and should not
     have to carry a URL from one window to another: the server says where it is, and `--open` puts
     it in the browser. Nothing else is required, and nothing here writes.
+
+    A port that cannot be bound is not the person's fault and not a traceback: the server tries the
+    next few and says which one it took, and when none works it names the command that shows what
+    Windows has reserved (#260).
     """
     from .web import serve
 
@@ -1843,7 +1883,22 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     asked = str(getattr(args, "workspace", "") or "").strip()
     chosen = bool(asked or os.environ.get("ORCH_WORKSPACE", "").strip())
     workspace = Path(asked).expanduser().resolve() if asked else config.workspace
-    server = serve(workspace, args.host, args.port)
+    server = None
+    for candidate in range(args.port, args.port + SERVE_PORT_ATTEMPTS):
+        try:
+            server = serve(workspace, args.host, candidate)
+        except OSError as exc:
+            if not _port_unavailable(exc):
+                raise
+            if candidate == args.port:
+                print(f"port {candidate}: {_port_reason(exc)}", file=sys.stderr, flush=True)
+            continue
+        if candidate != args.port:
+            print(f"using port {candidate} instead of {args.port}", flush=True)
+        break
+    if server is None:
+        print(_port_help(args.host, args.port), file=sys.stderr)
+        return 1
     url = f"http://{args.host}:{server.server_port}"
     print(f"Orchestra on {url}  (Ctrl-C to stop)", flush=True)
     for note in _serve_notes(workspace, chosen=chosen):

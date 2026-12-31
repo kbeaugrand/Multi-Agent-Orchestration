@@ -479,7 +479,10 @@ services:
     # service building `orchestra-demo:local` with a different definition is exactly the kind of
     # drift compose cannot reconcile (#165 keeps one image per role).
     <<: *orchestra
-    command: ["python", "-m", "orchestra.entrypoints.mcp_publisher"]
+    # `entrypoint`, not `command`: the image's entrypoint is `python -m orchestra`, so a command of
+    # `python -m orchestra.entrypoints.mcp_publisher` becomes `python -m orchestra python -m ...` and
+    # the container exits 2 with "argument command: invalid choice: 'python'" (#260).
+    entrypoint: ["python", "-m", "orchestra.entrypoints.mcp_publisher"]
     # The mailbox, and nothing else: requests are written by the approval path, answers by this
     # process. Overriding the list replaces the anchor's, so the workspace root is not mounted.
     volumes:
@@ -1167,7 +1170,9 @@ services:
   run-supervisor:
     <<: *orchestra
     profiles: ["demo"]
-    command: ["python", "-m", "orchestra.entrypoints.console_runs"]
+    # `entrypoint`, not `command`, for the same reason as `mcp-publisher`: the image already runs
+    # `python -m orchestra`, and a command would be appended to it.
+    entrypoint: ["python", "-m", "orchestra.entrypoints.console_runs"]
     restart: unless-stopped
     volumes:
       - type: volume
