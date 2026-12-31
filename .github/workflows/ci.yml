@@ -893,9 +893,12 @@ jobs:
               assert not (command[:1] == ["python"]), f"{name} appends python to the image entrypoint"
               assert entry[:2] == ["python", "-m"], f"{name} runs no module of its own"
           PY
+          # The mailbox is a subpath of the workspace volume, and Docker refuses a subpath that
+          # does not exist yet. `--no-deps` skips the one-shot that creates them, so it runs first.
+          docker compose run --rm --no-deps workspace-init
           timeout 20 docker compose run --rm --no-deps mcp-publisher 2>&1 | tee /tmp/publisher.log || true
           if grep -q "invalid choice" /tmp/publisher.log; then echo "the publisher is composed wrongly"; exit 1; fi
-          grep -q "mcp publisher" /tmp/publisher.log || { echo "the publisher never started"; exit 1; }
+          grep -q "mcp publisher: watching" /tmp/publisher.log || { echo "the publisher never started"; exit 1; }
 
       - name: prepare the workspace volume
         # #186: the subdirectories a service mounts have to exist before it is created, and a
