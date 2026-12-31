@@ -1395,6 +1395,7 @@ def _cmd_webproxy(args: argparse.Namespace) -> int:
     """Run the allowlist proxy. Every decision is one JSON line on stdout."""
     import json as _json
 
+    from .protocols import tunnel_rule
     from .webproxy import Proxy, parse_allowlist
 
     rules = parse_allowlist(os.environ.get("ORCH_WEB_ALLOWED_HOSTS", ""))
@@ -1406,6 +1407,7 @@ def _cmd_webproxy(args: argparse.Namespace) -> int:
         # network; it is not published, so this is not an exposure.
         host=host or "0.0.0.0",  # noqa: S104
         port=int(port or 3128),
+        tunnels=tunnel_rule(),
     )
     if not rules:
         print("webproxy: empty ORCH_WEB_ALLOWED_HOSTS, every host is refused", flush=True)
