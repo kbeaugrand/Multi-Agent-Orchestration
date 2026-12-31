@@ -44,6 +44,10 @@ def _outcomes() -> Path:
     return mcpmod.outcomes_dir()
 
 
+def _signing_key() -> str:
+    return os.environ.get(mcpmod.SIGNING_KEY_ENV, "").strip()
+
+
 def _server_name(request: dict[str, Any]) -> str:
     """The server's name, from the request, or a slug of the package when it is missing."""
     named = str(request.get("server") or "").strip()
@@ -75,6 +79,18 @@ def take(
             continue
         if not isinstance(payload, dict) or not payload.get("package"):
             _refuse(claimed.stem, "this request names no package", directory=outcomes)
+            claimed.unlink(missing_ok=True)
+            continue
+        key = _signing_key()
+        if key and not mcpmod.verify_request(payload, key):
+            # The request did not come from the component that saw the person approve it. A hash
+            # inside it proves what the artifact is and nothing about who wrote the request, so it
+            # is refused rather than trusted (#260).
+            _refuse(
+                claimed.stem,
+                "this request is not signed by the approval path, so it is not an approval",
+                directory=outcomes,
+            )
             claimed.unlink(missing_ok=True)
             continue
         return claimed, payload
