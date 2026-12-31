@@ -639,7 +639,9 @@ jobs:
           docker run --rm -v ci-registry-storage:/v alpine cat /v/publish-token > "$ORCH_REGISTRY_TOKEN_FILE"
           test -s "$ORCH_REGISTRY_TOKEN_FILE"
           # An approval the way a person gives one: signed by the front-end that received it.
-          request_id=$(python -c 'import os; from orchestra import mcp; print(mcp.record_approval({"server": "is-number", "package": "is-number", "version": "7.0.0"}, key=os.environ["ORCH_MCP_REQUESTS_KEY"], directory=mcp.requests_dir(), agent="ci"))')
+          # The server the demo actually uses, so the session below runs the thing the approval
+          # published - not a placeholder package.
+          request_id=$(python -c 'import os; from orchestra import mcp; print(mcp.record_approval({"server": "filesystem-readonly", "package": "@modelcontextprotocol/server-filesystem", "version": "2.6.0"}, key=os.environ["ORCH_MCP_REQUESTS_KEY"], directory=mcp.requests_dir(), agent="ci"))')
           echo "signed request: $request_id"
           test -n "$request_id"
           # The publisher holds the credential and does the work: log in, fetch, verify, publish.
@@ -661,8 +663,32 @@ jobs:
           PY
           # A second client installs it from the internal registry: the package is there.
           mkdir -p /tmp/install && cd /tmp/install
-          npm pack is-number@7.0.0 --registry http://localhost:4873
-          tar -tzf is-number-7.0.0.tgz | head -5
+          npm pack @modelcontextprotocol/server-filesystem@2.6.0 --registry http://localhost:4873
+          tar -tzf modelcontextprotocol-server-filesystem-2.6.0.tgz | head -5
+      - name: a worker installs the approved server from the registry and holds a session
+        run: |
+          set -euo pipefail
+          # The worker image, not a generic node: it is what a run starts a unit from, and its npm
+          # points at the internal registry. This is the last claim of #260 - an approval puts the
+          # package in the registry, a worker installs it from there, and the server answers.
+          docker build -f docker/Dockerfile --target agent -t orchestra-agent:ci .
+          out=$(docker run --rm --network ci-registry --entrypoint sh orchestra-agent:ci -c '
+            set -e
+            mkdir -p /tmp/mcp && cd /tmp/mcp
+            npm install --no-audit --no-fund --no-save \
+              @modelcontextprotocol/server-filesystem@2.6.0 2>&1 | tail -3
+            printf "%s\n" \
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ci\",\"version\":\"0\"}}}" \
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" \
+              "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}" \
+            | node "node_modules/@modelcontextprotocol/server-filesystem/$(
+                node -e "const p=require('./node_modules/@modelcontextprotocol/server-filesystem/package.json'); process.stdout.write(typeof p.bin === 'string' ? p.bin : Object.values(p.bin)[0])"
+              )" /tmp/mcp 2>&1 | head -4
+          ')
+          echo "$out"
+          echo "$out" | grep -q '"serverInfo"' || { echo "the server never answered initialize"; exit 1; }
+          echo "$out" | grep -q '"read_file"' || { echo "the server answered no tools"; exit 1; }
+          echo "the approved server installed from the internal registry and answered a session"
       - name: the registry is the only source
         run: |
           # Nothing proxies from npmjs here: a package nobody approved is simply not there.
