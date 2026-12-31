@@ -215,6 +215,25 @@ Unset `ORCH_MCP_INDEX`, and the page says the console was not told where the ind
 of looking empty. The `needs` column carries what installing a server would take: the network
 (`playwright` is the only one that reaches the proxy), an image, or a secret by name.
 
+### Where a server's package comes from
+
+A server that ships in the image (`echo-local`) is nothing to fetch. A server that comes from npm
+names its package in the manifest (`package`), and the package is pulled into the **internal
+registry** at the moment a person approves the install - not at image build, and not when a run
+starts:
+
+- `ORCH_MCP_REGISTRY` (default `http://registry:4873`) is the only registry an install talks to.
+- Approving the install asks the registry for the **exact version** the manifest names. That
+  request is what makes the registry fetch the package once; everything afterwards is served from
+  inside the deployment.
+- The version the registry answers with must be the approved one, and it must carry an integrity
+  hash. A registry that answers another version, or no hash, refuses the install: an approved
+  server that is not the server the person chose is worse than an install that did not happen.
+- A fetch that fails refuses the install with its reason. The alternative - recording a server
+  that cannot start - turns a visible refusal into a silent one at first call.
+- What the registry reported is recorded in the manifest record (`registry`), so the installed
+  server can be traced to the version and hash that were approved.
+
 Installing stays a decision: it runs code this repository did not write. `orchestra mcp install
 --name NAME` asks first, and a run asks a person through the console before it uses a server.
 

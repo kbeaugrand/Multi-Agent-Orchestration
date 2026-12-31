@@ -23,7 +23,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -55,6 +55,11 @@ class Manifest:
     #: `none` (v1's only answer) or `web`, which means the proxy's network: the server can
     #: reach the proxy and nothing else, and the proxy decides per host (#200).
     network: str = "none"
+    #: The npm package this server comes from, when it comes from one. Empty means the server
+    #: ships in the image (`echo-local` does) and there is nothing to fetch. When it is set, the
+    #: package is pulled into the internal registry **at approval time** - not at image build,
+    #: not at run start - and the workers install from that registry (#260).
+    package: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +72,7 @@ class Manifest:
             "secrets": list(self.secrets),
             "image": self.image,
             "network": self.network,
+            "package": self.package,
         }
 
     def digest(self) -> str:
@@ -87,6 +93,8 @@ class Manifest:
         for name in self.secrets:
             if not name.isupper():
                 raise McpError(f"a secret reference is a NAME, not a value: {name!r}")
+        if self.package and not re.match(r"^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$", self.package):
+            raise McpError(f"package is not an npm package name: {self.package!r}")
         if self.network not in NETWORKS:
             raise McpError(
                 f"network {self.network!r} is not one a server may ask for: "
@@ -135,6 +143,7 @@ def _from_entry(entry: Mapping[str, Any]) -> Manifest:
         secrets=[str(s) for s in entry.get("secrets", [])],
         image=str(entry.get("image", "")),
         network=str(entry.get("network", "none")),
+        package=str(entry.get("package", "")),
     )
 
 
@@ -192,6 +201,82 @@ def approval_required() -> bool:
     return os.environ.get("ORCH_MCP_REQUIRE_APPROVAL", "1").strip() not in {"0", "false", "no"}
 
 
+REGISTRY_ENV = "ORCH_MCP_REGISTRY"
+#: The internal registry's name inside the stack. A deployment can point `ORCH_MCP_REGISTRY`
+#: somewhere else; the default is the service this repository ships.
+DEFAULT_REGISTRY = "http://registry:4873"
+
+
+def registry_url(environment: Mapping[str, str] | None = None) -> str:
+    env = os.environ if environment is None else environment
+    return (str(env.get(REGISTRY_ENV, "")).strip() or DEFAULT_REGISTRY).rstrip("/")
+
+
+def _http_get_json(url: str, timeout_s: int) -> Any:
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(  # noqa: S310 - the registry URL comes from the deployment
+        url, headers={"Accept": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s) as answer:  # noqa: S310
+            return json.loads(answer.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise McpError(f"the registry answered {exc.code} for {url}") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise McpError(f"the registry could not be reached at {url}: {exc}") from exc
+
+
+def fetch_into_registry(
+    manifest: Manifest,
+    *,
+    registry: str | None = None,
+    timeout_s: int = 60,
+    get_json: Callable[[str, int], Any] | None = None,
+) -> dict[str, Any]:
+    """Pull the approved version into the internal registry. Returns what the registry holds.
+
+    This is the one moment anything leaves the system (#260). The workers install from the
+    internal registry, which only ever holds what was fetched here, so a server nobody approved
+    cannot be installed: it is not there to install. The version is the approved one, and the
+    integrity the registry reports is recorded - a `latest` that moved under a server already
+    approved is exactly what this refuses to allow.
+    """
+    manifest.validate()
+    if not manifest.package:
+        return {}
+    base = (registry or registry_url()).rstrip("/")
+    # Verdaccio resolves a package's metadata per version on this path, fetching it from its
+    # uplink the first time and serving it from storage afterwards.
+    package = manifest.package.replace("/", "%2f") if manifest.package.startswith("@") else manifest.package
+    url = f"{base}/{package}/{manifest.version}"
+    payload = (get_json or _http_get_json)(url, timeout_s)
+    if not isinstance(payload, dict):
+        raise McpError(f"the registry answered something other than a package for {manifest.package}")
+    version = str(payload.get("version") or "")
+    if version != manifest.version:
+        # An approval names a version. A registry that answers with another one is not serving
+        # what was approved, and installing it would be a different server than the person chose.
+        raise McpError(
+            f"the registry answered version {version or '(none)'} for "
+            f"{manifest.package}@{manifest.version}"
+        )
+    raw_dist = payload.get("dist")
+    dist: dict[str, Any] = raw_dist if isinstance(raw_dist, dict) else {}
+    integrity = str(dist.get("integrity") or dist.get("shasum") or "")
+    if not integrity:
+        raise McpError(f"the registry gave no integrity for {manifest.package}@{manifest.version}")
+    tarball = str(dist.get("tarball") or "")
+    return {
+        "package": manifest.package,
+        "version": version,
+        "integrity": integrity,
+        "tarball": tarball,
+        "registry": base,
+    }
+
+
 def install(
     manifest: Manifest,
     *,
@@ -200,8 +285,15 @@ def install(
     approver: str,
     require_approval: bool | None = None,
     agent: str = "user",
+    registry: str | None = None,
+    get_json: Callable[[str, int], Any] | None = None,
 ) -> Path:
-    """Record an installation. Refuses without approval unless that was turned off."""
+    """Record an installation. Refuses without approval unless that was turned off.
+
+    When the manifest names a package, the approval is also the moment it is pulled into the
+    internal registry (#260). A fetch that fails refuses the install with its reason: an
+    approved server that cannot start is worse than an install that did not happen.
+    """
     manifest.validate()
     required = approval_required() if require_approval is None else require_approval
     if required and not approved:
@@ -209,6 +301,9 @@ def install(
             f"{manifest.name} was not approved: installs ask by default "
             "(ORCH_MCP_REQUIRE_APPROVAL=0 disables the question and is recorded)"
         )
+    fetched: dict[str, Any] = {}
+    if manifest.package:
+        fetched = fetch_into_registry(manifest, registry=registry, get_json=get_json)
     install_dir.mkdir(parents=True, exist_ok=True)
     record = {
         **manifest.as_dict(),
@@ -216,6 +311,7 @@ def install(
         "approved_by": approver if approved else "none (approval disabled)",
         "approval_required": required,
         "installed_by": agent,
+        **({"registry": fetched} if fetched else {}),
     }
     target = install_dir / f"{manifest.name}.json"
     tmp = target.with_suffix(".json.tmp")
@@ -344,6 +440,7 @@ def session(
         secrets=[str(a) for a in record.get("secrets", [])],
         image=str(record.get("image", "")),
         network=str(record.get("network", "none")),
+        package=str(record.get("package", "")),
     )
     manifest.validate()
     if manifest.secrets:
@@ -491,6 +588,7 @@ def spawn(
         secrets=[str(a) for a in record.get("secrets", [])],
         image=str(record.get("image", "")),
         network=str(record.get("network", "none")),
+        package=str(record.get("package", "")),
     )
     manifest.validate()
     if manifest.secrets:
