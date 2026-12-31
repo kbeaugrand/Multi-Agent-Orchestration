@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 from orchestra import cli
+from orchestra.catalog import open_catalog
 
 
 class ServeTest(unittest.TestCase):
@@ -27,7 +31,7 @@ class ServeTest(unittest.TestCase):
         self.addCleanup(self.serve.stop)
 
     def _run(self, **kwargs: object) -> str:
-        args = argparse.Namespace(host="127.0.0.1", port=8080, open=False)
+        args = argparse.Namespace(host="127.0.0.1", port=8080, open=False, workspace="")
         for key, value in kwargs.items():
             setattr(args, key, value)
         out = io.StringIO()
@@ -64,6 +68,69 @@ class ServeTest(unittest.TestCase):
     def test_a_browser_that_raises_is_a_false_not_a_crash(self) -> None:
         with mock.patch("webbrowser.open_new_tab", side_effect=RuntimeError("no display")):
             self.assertFalse(cli._open_in_browser("http://127.0.0.1:8123"))
+
+
+class ServeShowsWhatTest(unittest.TestCase):
+    """The console names the directory it reads, and where the runs are when it reads nothing.
+
+    `orchestra serve` defaults to the containers' `/workspace`. On a host that directory is not
+    where the runs are - the stack keeps its own in a docker volume and serves its own console -
+    so a page of zeroes looked like a broken command rather than an empty workspace (#275).
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.workspace = Path(self._tmp.name) / "workspace"
+        self.workspace.mkdir()
+        self.server = mock.Mock()
+        self.server.server_port = 8123
+        self.server.serve_forever.side_effect = KeyboardInterrupt
+        patcher = mock.patch("orchestra.web.serve", return_value=self.server)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _run(self, **kwargs: object) -> str:
+        args = argparse.Namespace(host="127.0.0.1", port=8080, open=False, workspace="")
+        for key, value in kwargs.items():
+            setattr(args, key, value)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli._cmd_serve(args)
+        return out.getvalue()
+
+    def test_it_names_the_workspace_it_reads(self) -> None:
+        printed = self._run(workspace=str(self.workspace))
+        self.assertIn(f"showing {self.workspace.resolve()}", printed)
+
+    def test_a_workspace_with_a_catalogue_is_not_explained_away(self) -> None:
+        writer = open_catalog(self.workspace)
+        writer.append(session_id="run-1", actor="lead", kind="session_started", model="m")
+        writer.close()
+        printed = self._run(workspace=str(self.workspace))
+        self.assertNotIn("no catalogue", printed)
+        self.assertNotIn("make docker-up", printed)
+
+    def test_an_empty_default_workspace_points_at_the_stack(self) -> None:
+        # No --workspace and no ORCH_WORKSPACE: the person is looking at the default, which is
+        # the containers' path, and the runs are in the stack.
+        config = mock.Mock(workspace=self.workspace)
+        env = mock.patch.dict(os.environ, {"ORCH_WORKSPACE": ""})
+        with mock.patch("orchestra.cli.Config.from_env", return_value=config), env:
+            printed = self._run()
+        self.assertIn("no catalogue there yet", printed)
+        self.assertIn("make docker-up", printed)
+        self.assertIn("the same port", printed)
+
+    def test_a_workspace_the_person_chose_is_not_second_guessed(self) -> None:
+        printed = self._run(workspace=str(self.workspace))
+        self.assertIn("no catalogue there yet", printed)
+        self.assertNotIn("make docker-up", printed)
+
+    def test_a_workspace_that_does_not_exist_says_so(self) -> None:
+        printed = self._run(workspace=str(Path(self._tmp.name) / "nowhere"))
+        self.assertIn("does not exist yet", printed)
+        self.assertIn("--workspace", printed)
 
 
 if __name__ == "__main__":  # pragma: no cover - the suite imports it
