@@ -158,6 +158,10 @@ class Config:
     #: Empty means "do not send the parameter at all".
     reasoning_lead: str
     reasoning_worker: str
+    #: The model that writes the "where is the run" line: the cheap one by default (#259).
+    model_status: str
+    #: Seconds between two statuses when nothing critical happens. 0 turns them off.
+    status_every_s: float
     reasoning_verifier: str
     reasoning_skill: str
     #: Below this cosine score a skill is not offered to the plan (#194).
@@ -232,6 +236,9 @@ class Config:
 
         if provider in OPENAI_COMPATIBLE and not model_worker:
             model_worker = model_lead
+        # The status line is written by the non-reasoning model unless told otherwise: it
+        # describes work already done, so thinking hard about it buys nothing (#259).
+        model_status = _str("ORCH_MODEL_STATUS", "").strip() or model_worker
 
         if provider in OPENAI_COMPATIBLE:
             if not base_url:
@@ -276,6 +283,8 @@ class Config:
             max_tokens=_int("ORCH_LLM_MAX_TOKENS", 32_768, minimum=64),
             # One reply of that size can take minutes on a local machine.
             http_timeout_s=_float("ORCH_HTTP_TIMEOUT_S", 600.0, minimum=1.0),
+            model_status=model_status,
+            status_every_s=_float("ORCH_STATUS_EVERY_S", 60.0, minimum=0.0),
             reasoning_lead=_effort("ORCH_REASONING_LEAD", "high"),
             reasoning_worker=_effort("ORCH_REASONING_WORKER", "medium"),
             reasoning_verifier=_effort("ORCH_REASONING_VERIFIER", "high"),

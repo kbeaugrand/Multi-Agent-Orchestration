@@ -72,6 +72,9 @@ from ..semantic import SemanticIndex, open_semantic
 from ..session_history import SessionHistory
 from ..skills.index import SkillIndex
 from ..skills.store import SkillStore
+from ..status import DEFAULT_EVERY_S, StatusLine
+from ..status import SYSTEM as STATUS_SYSTEM
+from ..status import user_prompt as status_user_prompt
 from ..webrefusal import LAYERS
 from . import definitions, skill_writer
 from . import store as agents_store
@@ -581,6 +584,22 @@ class Lead:
     def _child(self, module: str, *args: str) -> list[str]:
         return [sys.executable, "-m", module, *args]
 
+    def _wait_for(self, process: subprocess.Popen[str], timeout: float) -> int | None:
+        """Wait for a child, asking for a status now and then: a long unit is not silence.
+
+        None means the timeout ran out. The status call is a no-op until the cadence says
+        otherwise, so this costs one comparison per five seconds of waiting.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                return process.wait(timeout=min(5.0, remaining))
+            except subprocess.TimeoutExpired:
+                self._status("units are still running")
+
     def _spawn(self, jobs: list[tuple[str, list[str], str]], *, phase: str = "unit") -> dict[str, dict[str, Any]]:
         """Run independent jobs in parallel OS processes."""
         started = time.monotonic()
@@ -603,9 +622,8 @@ class Lead:
         results: dict[str, dict[str, Any]] = {}
         for name, (process, log_path, result_path) in processes.items():
             timeout = max(1.0, self.config.unit_timeout_s - (time.monotonic() - started))
-            try:
-                code = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
+            code = self._wait_for(process, timeout)
+            if code is None:
                 process.kill()
                 code = 124
             payload: dict[str, Any] = {}
@@ -2265,6 +2283,44 @@ class Lead:
         if getattr(self, "responder", None) is not None:
             self.responder.deliver(message)
 
+    def _status(self, step: str, *, critical: bool = False, **context: Any) -> str:
+        """One short sentence about where the run is, when the moment deserves it (#259)."""
+        line = getattr(self, "_status_line", None)
+        if line is None:
+            every = getattr(self.config, "status_every_s", DEFAULT_EVERY_S)
+            every = float(every) if isinstance(every, (int, float)) else DEFAULT_EVERY_S
+            line = self._status_line = StatusLine(
+                generate=self._write_status,
+                emit=self._status_emit,
+                every_s=every,
+            )
+        return line.maybe(step, critical=critical, **context)
+
+    def _status_emit(self, event: dict[str, Any]) -> None:
+        with contextlib.suppress(Exception):
+            self.registry.log(str(event.get("type") or "status"), None, dict(event))
+        console = getattr(self, "console", None)
+        if console is not None and event.get("type") == "status":
+            console.notify(
+                {"type": "status", "text": event.get("text", ""), "step": event.get("step", "")}
+            )
+
+    def _write_status(self, step: str, context: dict[str, Any]) -> str:
+        """The sentence itself: the cheap model, one call, no reasoning effort."""
+        config = self.config
+        model = str(getattr(config, "model_status", "") or getattr(config, "model_worker", ""))
+        user = status_user_prompt(
+            getattr(self, "task", ""), step, [str(item) for item in context.get("events") or []]
+        )
+        completion = self.provider.complete(
+            tag="status", system=STATUS_SYSTEM, user=user, model=model or None,
+            metadata={"step": step},
+        )
+        budget = getattr(self, "budget", None)
+        if budget is not None:
+            budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+        return completion.text
+
     def _token(self, text: str, phase: str = "lead") -> None:
         """One piece of an answer as it is written: recorded as it arrives, and shown (#259).
 
@@ -2618,6 +2674,7 @@ class Lead:
             finally:
                 self._console_close()
         self._progress("lead", "planned", units=len(plan))
+        self._status("the plan is ready", critical=True, units=len(plan))
         plan = self._attach_skill(plan)
         self._acquire_mcp()
         plan = self._attach_mcp(plan)
@@ -2697,6 +2754,7 @@ class Lead:
                     )
                 )
 
+            self._status("units are working", critical=bool(jobs) and wave_index == 0, units=len(jobs))
             worker_results = self._spawn(jobs, phase="worker") if jobs else {}
 
             verdict_jobs: list[tuple[str, list[str], str]] = []
@@ -2754,9 +2812,12 @@ class Lead:
                 else:
                     self.registry.finish(task.id, FAILED, verdict="REVISE", error="attempts exhausted")
                     self.log.emit("error", f"{task.id}: failed after {task.attempts} attempts")
+                    self._status("a unit failed", critical=True, unit=task.id)
                     self._progress(task.id, "failed", attempt=task.attempts)
 
             self.waves.append(Wave(wave_index, [t.id for t in ready], round(time.monotonic() - wave_started, 3)))
+            self._status("a wave of units is done", critical=True, wave=wave_index + 1,
+                         accepted=sum(1 for task in ready if task.status == ACCEPTED))
 
         if terminal:
             status = "failed"
@@ -2767,6 +2828,7 @@ class Lead:
         self.failure = self._failure_summary(status, self.registry.all_tasks())
         report = self._close(status, plan, plan_markdown)
         self._progress("lead", "done", status=status)
+        self._status("the report is written", critical=True, status=status)
         answer = "\n\n".join([self._answer(status, plan), *notices])
         if getattr(self, "console", None) is not None:
             self.console.notify({"type": "say", "text": answer, "final": True})
