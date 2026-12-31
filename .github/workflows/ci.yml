@@ -33,7 +33,7 @@ jobs:
       matrix:
         python: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -94,7 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: run as the runner's uid so the bind mount is writable
         run: |
           echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
@@ -204,7 +204,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -226,7 +226,7 @@ jobs:
     # A hung browser must fail in minutes, not hold the workflow.
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: run as the runner's uid so the bind mount is writable
         run: |
           echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
@@ -365,7 +365,7 @@ jobs:
         ports:
           - 7474:7474
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -393,7 +393,7 @@ jobs:
     # prove the client and nothing about the engine. Dev mode is enough for the tests.
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -533,7 +533,7 @@ jobs:
     # code path and nothing about any of those.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -725,7 +725,7 @@ jobs:
     # prove the signature arithmetic and nothing about whether the store accepts it.
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -782,7 +782,7 @@ jobs:
     # only thing that can prove it: a stub would show the document we write, not what it stops.
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -893,7 +893,7 @@ jobs:
     name: container isolation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: run as the runner's uid so the bind mount is writable
         run: |
           echo "ORCH_UID=$(id -u)" >> "$GITHUB_ENV"
