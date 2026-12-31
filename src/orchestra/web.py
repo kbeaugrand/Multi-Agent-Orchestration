@@ -91,8 +91,42 @@ tr.refused td { color: #ffb4b4; }
 .turn .said { white-space: pre-wrap; }
 .navgroup { display: inline-flex; align-items: baseline; gap: 10px; margin-right: 22px; }
 .navgroup .group { color: #5d6472; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
-.search input { background: #12151c; border: 1px solid #23262f; border-radius: 6px; color: #e6e8ee;
-                padding: 4px 10px; font-size: 13px; width: 180px; }
+.search { align-self: center; }
+.search input { width: 210px; }
+/* Controls: a person types in these, so they get the same care as the tables. One rule for
+   every text-like control, one for selects (which need their own arrow), one for buttons. */
+input[type="search"], input[type="text"], input[type="number"], input[type="date"], select {
+  appearance: none; -webkit-appearance: none; background: #0d1015; color: #e6e8ee;
+  border: 1px solid #2b303c; border-radius: 8px; padding: 8px 11px; font: inherit; font-size: 13px;
+  width: 100%; min-width: 0;
+  transition: border-color .12s ease, box-shadow .12s ease, background .12s ease; }
+input::placeholder { color: #5c636f; }
+input[type="search"]:hover, input[type="text"]:hover, input[type="number"]:hover, select:hover {
+  border-color: #3a4150; }
+input[type="search"]:focus, input[type="text"]:focus, input[type="number"]:focus, select:focus {
+  outline: none; border-color: #8ab4ff; background: #101419;
+  box-shadow: 0 0 0 3px rgba(138, 180, 255, .16); }
+/* A select draws its own arrow: the native one is the loudest "unstyled" signal a form has. */
+select { cursor: pointer; padding-right: 30px; background-repeat: no-repeat;
+         background-position: right 10px center; background-image: url("data:image/svg+xml;charset=utf-8,\
+%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E\
+%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238f97a6' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"); }
+input[type="checkbox"] { width: 16px; height: 16px; accent-color: #4f8fe0; cursor: pointer; }
+button { background: linear-gradient(180deg, #3576c6, #275a9d); color: #fff; border: 1px solid #3576c6;
+         border-radius: 8px; padding: 8px 16px; font: inherit; font-size: 13px; font-weight: 600;
+         cursor: pointer; transition: filter .12s ease, transform .04s ease; }
+button:hover { filter: brightness(1.12); }
+button:active { transform: translateY(1px); }
+button:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; padding: 14px 16px;
+           border: 1px solid #23262f; border-radius: 12px; background: #12151c; margin: 4px 0 16px; }
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 110px; }
+.field > span { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: #8f97a6; }
+.field.grow { flex: 1 1 240px; }
+.field.check { flex-direction: row; align-items: center; gap: 8px; padding-bottom: 9px; min-width: 0; }
+.field.check > span { text-transform: none; letter-spacing: 0; font-size: 13px; color: #cdd3df; }
+.reset { font-size: 12px; color: #8f97a6; align-self: center; padding: 8px 2px; }
+.reset:hover { color: #e6e8ee; }
 .chart { width: 100%; height: auto; background: #0b0d12; border: 1px solid #23262f; border-radius: 8px;
          padding: 6px; }
 .chart .bar-in { fill: #3b6ea8; }
@@ -327,11 +361,11 @@ class Console:
         return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">{refresh}
-<title>{esc(page.title)} - orchestra catalog</title>
+<title>{esc(page.title)} - Orchestra</title>
 <style>{CSS}</style></head>
 <body>
 <header>
-  <h1>orchestra catalog</h1>
+  <h1>Orchestra</h1>
   <nav>{groups}</nav>
   <form class="search" method="get" action="/runs">
     <input type="search" name="q" placeholder="search runs" aria-label="search runs" />
@@ -896,19 +930,44 @@ last at <span class="mono">{esc(thread.last_at)}</span>.</p>
         )
         body = f"""<h1>Runs</h1>
 <form method="get" action="/runs" class="filters">
-  <input type="search" name="q" value="{esc(query.text)}" placeholder="task or run id" />
-  <select name="status">
-    {status_options}
-  </select>
-  <input type="text" name="model" value="{esc(query.model)}" placeholder="model" size="10" />
-  <input type="text" name="since" value="{esc(query.since)}" placeholder="since (ISO)" size="12" />
-  <input type="text" name="until" value="{esc(query.until)}" placeholder="until (ISO)" size="12" />
-  <label><input type="checkbox" name="errors" value="1"{" checked" if query.errors_only else ""} /> errors only</label>
-  <input type="number" name="min_tokens" value="{query.min_tokens or ''}" placeholder="min tokens" size="6" />
-  <select name="sort">
-    {sort_options}
-  </select>
-  <button type="submit">filter</button>
+  <label class="field grow">
+    <span>search</span>
+    <input type="search" name="q" value="{esc(query.text)}" placeholder="task or run id" />
+  </label>
+  <label class="field">
+    <span>status</span>
+    <select name="status">
+      {status_options}
+    </select>
+  </label>
+  <label class="field">
+    <span>model</span>
+    <input type="text" name="model" value="{esc(query.model)}" placeholder="any" />
+  </label>
+  <label class="field">
+    <span>since</span>
+    <input type="text" name="since" value="{esc(query.since)}" placeholder="2026-12-01" />
+  </label>
+  <label class="field">
+    <span>until</span>
+    <input type="text" name="until" value="{esc(query.until)}" placeholder="2026-12-31" />
+  </label>
+  <label class="field">
+    <span>min tokens</span>
+    <input type="number" name="min_tokens" value="{query.min_tokens or ''}" placeholder="0" />
+  </label>
+  <label class="field">
+    <span>sort</span>
+    <select name="sort">
+      {sort_options}
+    </select>
+  </label>
+  <label class="field check">
+    <input type="checkbox" name="errors" value="1"{" checked" if query.errors_only else ""} />
+    <span>errors only</span>
+  </label>
+  <button type="submit">Filter</button>
+  <a class="reset" href="/runs">reset</a>
 </form>
 {pager}
 <table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tries</th><th>tokens</th>
