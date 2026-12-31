@@ -20,7 +20,9 @@ from typing import Any
 
 #: The five layers a web call can be refused at, from the outermost to the innermost.
 #:
-#: * ``allowlist`` - the host is not in ``ORCH_WEB_ALLOWED_HOSTS`` for that port;
+#: * ``protocol`` - the protocol is not declared, not enabled in ``ORCH_NET_PROTOCOLS``, or does
+#:   not use that port (#236);
+#: * ``allowlist`` - the host is not in ``ORCH_WEB_ALLOWED_HOSTS`` for that port and protocol;
 #: * ``proxy`` - the host is allowed, but there is no proxy configured, or the proxy refused to
 #:   tunnel;
 #: * ``contract`` - the deployment allows the host, but this unit's contract did not grant it;
@@ -28,7 +30,7 @@ from typing import Any
 #:   request is not one this tool sends;
 #: * ``answer`` - the call went through and what came back is not the answer (a 202, a login
 #:   page, HTML where JSON was expected).
-LAYERS: tuple[str, ...] = ("allowlist", "proxy", "contract", "tool", "answer")
+LAYERS: tuple[str, ...] = ("protocol", "allowlist", "proxy", "contract", "tool", "answer")
 
 
 class LayerRefused(RuntimeError):
