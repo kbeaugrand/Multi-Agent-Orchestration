@@ -166,16 +166,19 @@ repair round gives it one second chance.
 
 Every run appends to `workspace/state/catalog.sqlite`: prompts, responses, session
 boundaries, agent prompt versions and skill versions, chained by hash. `orchestra-cli catalog`
-prints the summary and the chain head; `make docker-up` opens the console; `orchestra-cli export`
+prints the summary and the chain head; `make docker-up` opens Orchestra; `orchestra-cli export`
 writes it as static files, which needs no port at all. What the chain
 guarantees, and what it does not, is spelled out in [registry.md](registry.md).
 
-The console is server-rendered HTML with no build step: the flight deck (`/`), the runs table
-(`/runs`, every filter a query parameter), the analytics page (`/analytics`) and the drill-down
-(`/runs/<id>`). The numbers are also served as JSON (`/api/overview`, `/api/runs`, `/api/analytics`),
-so a test asserts them against a fixture catalogue instead of scraping a page.
+The interface is called **Orchestra**. It is not the `orchestra catalog` command: the command
+prints the same numbers in a terminal, Orchestra is the pages. They are server-rendered HTML with
+no build step: the flight deck (`/`), the runs table (`/runs`, every filter a query parameter), the
+analytics page (`/analytics`), the catalog (`/catalog`), the conversation (`/chat`) and the
+drill-down (`/runs/<id>`). The numbers are also served as JSON (`/api/overview`, `/api/runs`,
+`/api/analytics`, `/api/catalog`, `/api/chat`), so a test asserts them against a fixture catalogue
+instead of scraping a page.
 
-Cost is the one number the console will not invent. Set `ORCH_MODEL_PRICES` to a JSON object of
+Cost is the one number Orchestra will not invent. Set `ORCH_MODEL_PRICES` to a JSON object of
 model to its price per million tokens in and out, and `/analytics` computes it:
 
 ```sh

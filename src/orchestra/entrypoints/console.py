@@ -15,7 +15,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     config = Config.from_env()
     server = serve(config.workspace, args.host, args.port)
-    print(f"console on http://{args.host}:{server.server_port}  (Ctrl-C to stop)", flush=True)
+    print(f"Orchestra on http://{args.host}:{server.server_port}  (Ctrl-C to stop)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

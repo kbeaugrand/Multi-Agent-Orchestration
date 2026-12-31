@@ -252,3 +252,71 @@ class PromptIsShownWholeTest(unittest.TestCase):
         for pattern in ("prompt[:", "response[:", "report[:"):
             with self.subTest(pattern=pattern):
                 self.assertNotIn(pattern, source)
+
+
+class InterfaceNameTest(unittest.TestCase):
+    """The interface is called Orchestra, and the header says so (#244).
+
+    It used to call itself "orchestra catalog", which read like the `orchestra catalog` command
+    and like a description of the page rather than a name. The owner asked for the name alone:
+    "Orchestra", not "Orchestra Catalog".
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = build_workspace(Path(self._tmp.name))
+        self.console = Console(self.workspace)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_the_header_carries_the_name_and_nothing_else(self):
+        _, page = self.console.render("/")
+        self.assertIn("<h1>Orchestra</h1>", page)
+        self.assertNotIn("<h1>orchestra catalog</h1>", page)
+        self.assertNotIn("orchestra catalog", page)
+
+    def test_the_page_title_is_the_page_and_the_product(self):
+        _, page = self.console.render("/runs")
+        self.assertIn("<title>Runs - Orchestra</title>", page)
+
+    def test_the_command_line_announces_the_same_name(self):
+        from orchestra.entrypoints import console as console_entry
+
+        source = Path(console_entry.__file__).read_text(encoding="utf-8")
+        self.assertIn('print(f"Orchestra on http://', source)
+
+
+class ControlsTest(unittest.TestCase):
+    """The controls a person types in look like the rest of the interface (#244).
+
+    The owner's words: "fait en sorte que les inputs soit plus stylés, actuellement input tres
+    basique". What that means in practice is a real label instead of a placeholder, a focus ring
+    a keyboard user can see, and a select that does not draw the browser's own arrow.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = build_workspace(Path(self._tmp.name))
+        self.console = Console(self.workspace)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_every_filter_has_a_label_not_only_a_placeholder(self):
+        _, page = self.console.render("/runs")
+        for label in ("search", "status", "model", "since", "until", "min tokens", "sort"):
+            self.assertIn(f"<span>{label}</span>", page)
+        self.assertEqual(page.count('class="field'), 8)  # seven fields and the checkbox
+
+    def test_the_form_can_be_reset(self):
+        _, page = self.console.render("/runs?q=audit&status=failed")
+        self.assertIn('<a class="reset" href="/runs">reset</a>', page)
+
+    def test_the_stylesheet_carries_the_control_rules(self):
+        from orchestra.web import CSS
+
+        self.assertIn("input[type=\"search\"]:focus", CSS)
+        self.assertIn("box-shadow: 0 0 0 3px rgba(138, 180, 255, .16)", CSS)
+        self.assertIn("data:image/svg+xml", CSS)  # the select's own arrow
+        self.assertIn(".filters {", CSS)

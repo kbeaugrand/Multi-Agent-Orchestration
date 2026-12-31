@@ -165,7 +165,7 @@ Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
 
 ```sh
 docker compose --profile demo run --rm orchestra-cli catalog    # sessions, agents, skills, chain status and head hash
-docker compose --profile demo up -d console      # read-only console on http://127.0.0.1:8080, from the host
+docker compose --profile demo up -d console      # Orchestra, the read-only interface, on http://127.0.0.1:8080
 make docker-up  # the whole stack, console included, on http://127.0.0.1:8080 (no run)
 docker compose --profile demo run --rm orchestra-cli export --out /workspace/console     # the same pages as static HTML, for a machine with no port
 ```
