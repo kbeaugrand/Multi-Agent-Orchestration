@@ -131,7 +131,7 @@ FROM base AS bucket
 COPY --chown=root:root src/orchestra/__init__.py src/orchestra/publish.py \
      src/orchestra/sandbox.py src/orchestra/shared_store.py src/orchestra/vault.py src/orchestra/
 COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/bucket.py \
-     src/orchestra/entrypoints/
+     src/orchestra/entrypoints/registry_token.py src/orchestra/entrypoints/
 ENTRYPOINT ["python", "-m", "orchestra.entrypoints.bucket"]
 
 # The one page that writes the vault (#229). It carries the store client (to read the
@@ -207,10 +207,6 @@ RUN mkdir -p /verdaccio/plugins \
         "verdaccio-aws-s3-storage@${REGISTRY_S3_PLUGIN_VERSION}" \
  && chown -R 10001:65533 /verdaccio/plugins
 
-# The one account the registry has, seeded before it starts: registration is closed, so the
-# publisher's identity is written here from the deployment's secret (#260).
-COPY --chown=root:root docker/verdaccio/seed-user.sh /usr/local/bin/seed-user.sh
-RUN chmod 0755 /usr/local/bin/seed-user.sh
 USER 10001
 
 # Node for the worker image (#260). An MCP server that comes from npm needs a runtime, and the

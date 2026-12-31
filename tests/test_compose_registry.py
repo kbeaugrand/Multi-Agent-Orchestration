@@ -131,7 +131,9 @@ class RegistryConfigTest(unittest.TestCase):
         # first second, so no container can register a second identity. `-1` would refuse
         # registration and the publisher's login with it ("user registration disabled").
         self.assertIn("max_users: 1", self.config)
-        self.assertIn("publish: $authenticated", self.config)
+        # By name, not "anyone authenticated": a token another caller obtained is not a publish
+        # identity either.
+        self.assertIn("publish: publisher", self.config)
 
     def test_an_install_does_not_call_out_for_an_audit(self) -> None:
         self.assertIn("audit:\n    enabled: false", self.config)
@@ -206,33 +208,44 @@ class RegistryBootstrapTest(unittest.TestCase):
     """What has to exist before the registry serves its first publish (#260).
 
     Two things, and both fail in a way that reads like a broken deployment rather than like a
-    missing step: the bucket its storage plugin writes into, and the one account the publisher logs
-    in with. Registration stays closed, so the account is seeded from the deployment's secret
-    before the registry starts - a registry that let the first caller register would hand the
-    publish identity to whichever container reached it first, and a worker reaches it.
+    missing step: the bucket its storage plugin writes into, and the publisher's account. Verdaccio 7
+    has no login - the registration endpoint answers 409 once the account exists - so the account is
+    registered once, after the registry is up, and the token it answers with is what the publisher
+    publishes with. Only the account named `publisher` may publish, so the guarantee does not rest on
+    the timing of that registration.
     """
 
     def setUp(self) -> None:
         self.text = Path("compose.yaml").read_text(encoding="utf-8")
         self.dockerfile = Path("docker/Dockerfile").read_text(encoding="utf-8")
-        self.registry = block(self.text, "registry")
 
-    def test_the_registry_waits_for_its_bucket_and_its_account(self) -> None:
-        self.assertIn("registry-bucket: {condition: service_completed_successfully}", self.registry)
-        self.assertIn("registry-user: {condition: service_completed_successfully}", self.registry)
+    def test_the_registry_waits_for_its_bucket(self) -> None:
+        self.assertIn(
+            "registry-bucket: {condition: service_completed_successfully}",
+            block(self.text, "registry"),
+        )
+
+    def test_the_publisher_waits_for_its_token(self) -> None:
+        publisher = block(self.text, "mcp-publisher")
+        self.assertIn("registry-token: {condition: service_completed_successfully}", publisher)
+        # Read-only: it reads the credential it publishes with and never rewrites it.
+        self.assertIn("/registry", publisher)
 
     def test_the_bucket_is_created_by_the_application(self) -> None:
         # Not by hand: the same signed request the store already accepts for pages.
         self.assertIn("orchestra.entrypoints.bucket", self.dockerfile)
         self.assertIn('"--bucket"', block(self.text, "registry-bucket"))
 
-    def test_the_account_is_seeded_and_registration_stays_closed(self) -> None:
-        self.assertIn("seed-user.sh", self.dockerfile)
-        self.assertIn("seed-user.sh", block(self.text, "registry-user"))
-        self.assertIn("max_users: 1", Path("docker/verdaccio/config.yaml").read_text(encoding="utf-8"))
+    def test_the_account_is_registered_once_and_no_second_one_can_be(self) -> None:
+        self.assertIn("registry_token.py", self.dockerfile)
+        self.assertIn("orchestra.entrypoints.registry_token", block(self.text, "registry-token"))
+        config = Path("docker/verdaccio/config.yaml").read_text(encoding="utf-8")
+        self.assertIn("max_users: 1", config)
+        self.assertIn("publish: publisher", config)
 
-    def test_the_seed_writes_a_hash_and_not_the_secret(self) -> None:
-        script = Path("docker/verdaccio/seed-user.sh").read_text(encoding="utf-8")
-        self.assertIn("hashSync", script)
-        # The secret reaches the hash and nowhere else: no echo of it, no plain line in the file.
-        self.assertNotIn('printf \'%s:%s\\n\' "$user" "$secret"', script)
+    def test_the_token_is_what_is_stored_and_not_the_secret(self) -> None:
+        module = Path("src/orchestra/entrypoints/registry_token.py").read_text(encoding="utf-8")
+        # The account's password is the deployment's secret; what reaches the disk is the token the
+        # registry answered with, which is what a publish uses.
+        self.assertIn("publish-token", module)
+        self.assertIn("write_text(token", module)

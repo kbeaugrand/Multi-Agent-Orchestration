@@ -109,7 +109,9 @@ class PublisherTest(unittest.TestCase):
         )
         outcome = mcpmod.publish_outcome(request_id, directory=self.outcomes)
         self.assertFalse(outcome["published"])
-        self.assertIn(mcpmod.TOKEN_ENV, outcome["detail"])
+        # The refusal names where the credential should have been: the account is registered by the
+        # `registry-token` init container, and a publisher without that file publishes nothing.
+        self.assertIn("registry-token", outcome["detail"])
 
     def test_a_request_that_names_no_package_is_refused(self) -> None:
         request_id = self.ask(package="")

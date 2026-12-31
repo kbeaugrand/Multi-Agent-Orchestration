@@ -8,66 +8,98 @@ a 401 - which is why the exchange exists at all.
 
 from __future__ import annotations
 
+import io
 import os
+import tempfile
 import unittest
+import urllib.error
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 from orchestra import mcp
-from orchestra.entrypoints import mcp_publisher
+from orchestra.entrypoints import mcp_publisher, registry_token
 
 
-class LoginTest(unittest.TestCase):
-    def test_it_exchanges_the_secret_for_a_token(self) -> None:
-        seen: list[tuple[str, dict, int]] = []
+class RegistryTokenTest(unittest.TestCase):
+    """Registering the publisher's account once, and storing the token (#260).
 
-        def put(url, body, timeout_s):
-            seen.append((url, dict(body), timeout_s))
-            return {"token": "a-jwt"}
+    Verdaccio 7 has no login: the registration endpoint answers 409 once the account exists, so the
+    token is obtained once and kept. The registry refuses a second account, and only the account
+    named `publisher` may publish.
+    """
 
-        token = mcp.registry_login("http://registry:4873", "the-secret", timeout_s=7, put_json=put)
-        self.assertEqual(token, "a-jwt")
-        url, body, timeout = seen[0]
-        self.assertEqual(url, f"http://registry:4873/-/user/org.couchdb.user:{mcp.REGISTRY_USER}")
-        self.assertEqual(body, {"name": mcp.REGISTRY_USER, "password": "the-secret"})
-        self.assertEqual(timeout, 7)
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.out = self.root / "publish-token"
 
-    def test_an_answer_without_a_token_is_a_refusal_that_says_why(self) -> None:
-        with self.assertRaises(mcp.McpError) as caught:
-            mcp.registry_login("http://registry:4873", "s", put_json=lambda *a: {"error": "nope"})
-        # The second cause is the one an operator meets: someone else registered first.
-        self.assertIn("one account already belongs", str(caught.exception))
+    def main(self, register, *, secret: str = "the-secret") -> int:  # noqa: S107 - a test value
+        with mock.patch.dict(os.environ, {"VERDACCIO_PUBLISH_TOKEN": secret}, clear=False), \
+                mock.patch.object(registry_token, "_wait_for", lambda *a, **k: None), \
+                mock.patch.object(registry_token, "_register", register), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            code = registry_token.main(["--registry", "http://registry:4873", "--out", str(self.out)])
+        self.err = err.getvalue()
+        return code
+
+    def test_it_stores_the_token_the_registry_answered_with(self) -> None:
+        self.assertEqual(self.main(lambda registry, secret: "a-jwt"), 0)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "a-jwt")
+
+    def test_an_existing_token_is_left_alone(self) -> None:
+        self.out.write_text("already-there", encoding="utf-8")
+
+        def register(*a, **k):
+            raise AssertionError("it registered again")
+
+        self.assertEqual(self.main(register), 0)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "already-there")
+
+    def test_an_account_with_no_stored_token_says_how_to_recover(self) -> None:
+        def register(registry, secret):
+            raise urllib.error.HTTPError(registry, 409, "Conflict", {}, None)
+
+        self.assertEqual(self.main(register), 1)
+        self.assertIn("Remove the 'publisher:' line", self.err)
+        self.assertFalse(self.out.exists())
 
     def test_no_secret_is_a_refusal(self) -> None:
-        with self.assertRaises(mcp.McpError) as caught:
-            mcp.registry_login("http://registry:4873", "", put_json=lambda *a: {})
-        self.assertIn(mcp.TOKEN_ENV, str(caught.exception))
+        self.assertEqual(self.main(lambda *a: "a-jwt", secret=""), 2)
+        self.assertFalse(self.out.exists())
 
 
 class PublisherCredentialTest(unittest.TestCase):
     def setUp(self) -> None:
         mcp_publisher._TOKEN = ""
         self.addCleanup(setattr, mcp_publisher, "_TOKEN", "")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.token = self.root / "publish-token"
 
-    def test_it_logs_in_once_and_reuses_the_token(self) -> None:
-        calls: list[tuple[str, str]] = []
+    def credential(self) -> str:
+        with mock.patch.dict(
+            os.environ, {mcp_publisher.TOKEN_FILE_ENV: str(self.token)}, clear=False
+        ):
+            return mcp_publisher.credential()
 
-        def login(registry, secret):
-            calls.append((registry, secret))
-            return "a-jwt"
+    def test_it_reads_the_stored_token_once(self) -> None:
+        self.token.write_text("a-jwt\n", encoding="utf-8")
+        self.assertEqual(self.credential(), "a-jwt")
+        self.token.write_text("another", encoding="utf-8")
+        self.assertEqual(self.credential(), "a-jwt")
 
-        with mock.patch.dict(os.environ, {mcp.TOKEN_ENV: "the-secret"}, clear=False), \
-                mock.patch.object(mcp_publisher.mcpmod, "registry_login", login):
-            self.assertEqual(mcp_publisher.credential(), "a-jwt")
-            self.assertEqual(mcp_publisher.credential(), "a-jwt")
-        self.assertEqual(calls, [("http://registry:4873", "the-secret")])
-
-    def test_a_registry_that_refuses_is_a_refusal_not_a_token(self) -> None:
-        def login(registry, secret):
-            raise mcp.McpError("the registry answered 401")
-
-        with mock.patch.dict(os.environ, {mcp.TOKEN_ENV: "the-secret"}, clear=False), \
-                mock.patch.object(mcp_publisher.mcpmod, "registry_login", login), \
-                self.assertRaises(mcp.McpError):
-            mcp_publisher.credential()
-        # Nothing cached from a failed login: the next request tries again.
+    def test_no_token_file_is_a_refusal_that_names_the_init_container(self) -> None:
+        with self.assertRaises(mcp.McpError) as caught:
+            self.credential()
+        self.assertIn("registry-token", str(caught.exception))
+        # Nothing cached from a failed read: the next request tries again.
         self.assertEqual(mcp_publisher._TOKEN, "")
+
+    def test_an_empty_token_file_is_a_refusal(self) -> None:
+        self.token.write_text("   \n", encoding="utf-8")
+        with self.assertRaises(mcp.McpError) as caught:
+            self.credential()
+        self.assertIn("empty", str(caught.exception))

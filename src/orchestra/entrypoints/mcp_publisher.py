@@ -48,22 +48,35 @@ def _signing_key() -> str:
     return os.environ.get(mcpmod.SIGNING_KEY_ENV, "").strip()
 
 
-#: The token this process publishes with, kept once the registry has issued it. A token expires,
-#: so it is not persisted: the next start logs in again.
+#: Where the registry-token init container stored the publisher's token.
+TOKEN_FILE_ENV = "ORCH_REGISTRY_TOKEN_FILE"  # noqa: S105 - the name of a path, not a token
+DEFAULT_TOKEN_FILE = "/registry/publish-token"  # noqa: S105 - a path, not a secret
+
+#: The token this process publishes with, read once per process.
 _TOKEN = ""
 
 
 def credential() -> str:
-    """The registry token for this process, logging in the first time it is needed.
+    """The registry token this process publishes with, read from where it was stored.
 
-    The deployment's secret is a password, not a token: the registry authenticates with htpasswd
-    and answers a bare bearer string with a 401. The first login also creates the one account the
-    registry has room for, which is this process's (#260).
+    Verdaccio 7 cannot log in: the account is registered once, after the registry is up, and the
+    token it answered with is written to a file both containers can see (`registry_token.py`).
+    The deployment's secret is that account's password, not a token, and a bare bearer string is
+    answered with a 401 - so a publisher without the file refuses rather than trying (#260).
     """
     global _TOKEN
     if not _TOKEN:
-        secret = os.environ.get(mcpmod.TOKEN_ENV, "").strip()
-        _TOKEN = mcpmod.registry_login(mcpmod.registry_url(), secret)
+        where = Path(os.environ.get(TOKEN_FILE_ENV, "").strip() or DEFAULT_TOKEN_FILE)
+        try:
+            stored = where.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise mcpmod.McpError(
+                f"no registry token at {where} ({exc}): the publisher's account is registered by "
+                "the registry-token init container, and nothing can be published without it"
+            ) from exc
+        if not stored:
+            raise mcpmod.McpError(f"the registry token file {where} is empty")
+        _TOKEN = stored
     return _TOKEN
 
 
@@ -195,15 +208,14 @@ def main(argv: list[str] | None = None) -> int:
         # is missing instead, once, at start.
         print(f"mcp publisher: {mcpmod.TOKEN_ENV} is not set; nothing can be published", flush=True)
         return 2
-    # Log in once, here, so a registry that refuses the deployment's credential says so at start
-    # rather than turning the first approval into a refusal nobody expected. The registry may not
-    # be up yet; in that case the login happens on the first request instead.
+    # Read the token once, here, so a deployment that never registered the account says so at
+    # start rather than turning the first approval into a refusal nobody expected.
     try:
         credential()
-        print(f"mcp publisher: logged in to {mcpmod.registry_url()} as {mcpmod.REGISTRY_USER}",
+        print(f"mcp publisher: publishing into {mcpmod.registry_url()} as {mcpmod.REGISTRY_USER}",
               flush=True)
     except mcpmod.McpError as exc:
-        print(f"mcp publisher: {exc} (will retry on the first request)", flush=True)
+        print(f"mcp publisher: {exc}", flush=True)
     print(f"mcp publisher: watching {_requests()}, publishing into {mcpmod.registry_url()}",
           flush=True)
     return serve(once=args.once, poll_s=args.poll)

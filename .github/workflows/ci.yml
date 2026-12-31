@@ -563,14 +563,9 @@ jobs:
       - name: build the registry
         # The Dockerfile lives under docker/, not at the context root.
         run: docker build -f docker/Dockerfile --target registry -t orchestra-registry:ci .
-      - name: seed the registry's one account
-        run: |
-          # Registration is closed on the registry, so the publisher's identity is written first,
-          # from the deployment's secret - the same init container the stack runs (#260).
-          docker volume create ci-registry-storage
-          docker run --rm --user 0:0 -v ci-registry-storage:/verdaccio/storage \
-            -e VERDACCIO_PUBLISH_TOKEN=ci-registry-token \
-            --entrypoint /usr/local/bin/seed-user.sh orchestra-registry:ci
+      - name: build the store-init image
+        # The same image the stack runs as `registry-bucket` and `registry-token`.
+        run: docker build -f docker/Dockerfile --target bucket -t orchestra-bucket:ci .
       - name: start the registry
         run: |
           docker run -d --name registry --network ci-registry -p 4873:4873 \
@@ -590,6 +585,17 @@ jobs:
             sleep 2
           done
           echo "the registry never answered"; docker logs registry; exit 1
+      - name: register the publisher's account
+        run: |
+          # Verdaccio 7 has no login: the account is registered once, here, and the token it answers
+          # with is stored on the registry's volume - which is what the publisher publishes with.
+          docker run --rm --network ci-registry -v ci-registry-storage:/verdaccio/storage \
+            -e ORCH_MCP_REGISTRY=http://registry:4873 \
+            -e ORCH_REGISTRY_TOKEN=ci-registry-token \
+            -e ORCH_REGISTRY_TOKEN_FILE=/verdaccio/storage/publish-token \
+            orchestra-bucket:ci
+          docker run --rm -v ci-registry-storage:/v alpine cat /v/publish-token | head -c 20 >/dev/null
+          echo "a token is stored"
       - name: the storage plugin loaded
         run: |
           # A registry that fell back to its own filesystem would still answer /-/ping, so the log
@@ -604,11 +610,14 @@ jobs:
           ORCH_MCP_REQUESTS: ${{ runner.temp }}/requests
           ORCH_MCP_OUTCOMES: ${{ runner.temp }}/outcomes
           ORCH_MCP_REQUESTS_KEY: ci-approval-signing-key
-          ORCH_REGISTRY_TOKEN: ci-registry-token
           ORCH_MCP_REGISTRY: http://localhost:4873
+          ORCH_REGISTRY_TOKEN_FILE: ${{ runner.temp }}/publish-token
         run: |
           set -euo pipefail
           mkdir -p "$ORCH_MCP_REQUESTS" "$ORCH_MCP_OUTCOMES"
+          # The token the registry gave the publisher's account, out of the volume it was stored on.
+          docker run --rm -v ci-registry-storage:/v alpine cat /v/publish-token > "$ORCH_REGISTRY_TOKEN_FILE"
+          test -s "$ORCH_REGISTRY_TOKEN_FILE"
           # An approval the way a person gives one: signed by the front-end that received it.
           request_id=$(python -c 'import os; from orchestra import mcp; print(mcp.record_approval({"server": "is-number", "package": "is-number", "version": "7.0.0"}, key=os.environ["ORCH_MCP_REQUESTS_KEY"], directory=mcp.requests_dir(), agent="ci"))')
           echo "signed request: $request_id"

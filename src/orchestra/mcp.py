@@ -20,7 +20,6 @@ a new installation, never a silent upgrade of the old one.
 from __future__ import annotations
 
 import base64
-import contextlib
 import hashlib
 import hmac
 import json
@@ -252,66 +251,8 @@ def _http_get_json(url: str, timeout_s: int) -> Any:
 
 #: The one account the internal registry has room for (`max_users: 1`), and it belongs to the
 #: publisher: nobody else may hold a publish identity, so nobody else can put code in front of a
-#: worker (#260).
+#: worker (#260). `packages.*.publish: publisher` is what makes that true by name.
 REGISTRY_USER = "publisher"
-
-
-def _http_put_json(url: str, body: Mapping[str, Any], timeout_s: int) -> Any:
-    import urllib.error
-    import urllib.request
-
-    payload = json.dumps(dict(body)).encode("utf-8")
-    request = urllib.request.Request(  # noqa: S310 - the address comes from the deployment
-        url,
-        data=payload,
-        method="PUT",
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout_s) as answer:  # noqa: S310
-            return json.loads(answer.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        reason = ""
-        with contextlib.suppress(Exception):
-            reason = exc.read().decode("utf-8", "replace")[:300]
-        raise McpError(f"the registry answered {exc.code} for {url}: {reason}".strip()) from exc
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise McpError(f"the registry could not be reached at {url}: {exc}") from exc
-
-
-def registry_login(
-    registry: str,
-    secret: str,
-    *,
-    timeout_s: int = 30,
-    put_json: Callable[[str, Mapping[str, Any], int], Any] | None = None,
-) -> str:
-    """Exchange the deployment's registry secret for a token the registry accepts.
-
-    The internal registry authenticates with htpasswd and has room for exactly one account, which
-    is this process's. The first call registers it - the secret is the password - and every later
-    call logs in. Logging in rather than shipping the secret as a bearer token is what the registry
-    understands: a bare string is not a token, and a publish carrying one is refused with a 401
-    that reads like a broken deployment (#260).
-
-    A token expires, so the caller keeps it only as long as it works and logs in again when a
-    publish is refused.
-    """
-    if not secret:
-        raise McpError(f"{TOKEN_ENV} is empty: the registry has no identity to log in with")
-    base = registry.rstrip("/")
-    answer = (put_json or _http_put_json)(
-        f"{base}/-/user/org.couchdb.user:{REGISTRY_USER}",
-        {"name": REGISTRY_USER, "password": secret},
-        timeout_s,
-    )
-    token = str(answer.get("token") or "") if isinstance(answer, Mapping) else ""
-    if not token:
-        raise McpError(
-            f"{base} did not return a token for {REGISTRY_USER}: the registry refused the "
-            f"deployment's credential, or its one account already belongs to something else"
-        )
-    return token
 
 
 def _digest_of(path: Path) -> str:

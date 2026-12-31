@@ -32,29 +32,30 @@ store:
     secretAccessKey: ORCH_REGISTRY_S3_SECRET_KEY
     dynamoTableName: none
 
-# One account, and it belongs to the publisher (#260). The limit is one *and the one is already
-# there*: `seed-user.sh` writes it before the registry starts, from the deployment's secret, so the
-# count is at its maximum and no container can register a second identity. A registry that let the
-# first caller register would hand the publish identity to whichever container reached it first -
-# and a worker reaches it.
+# One account, and it belongs to the publisher (#260). Verdaccio 7 has no login - the registration
+# endpoint answers 409 once the account exists - so the account is registered once, after the
+# registry is up, and its token is stored (`registry_token.py`). `max_users: 1` is what keeps the
+# registry to that one identity: a second registration is refused.
 #
-# `max_users: -1` would be the other way to refuse registration, and it does not work: the htpasswd
-# endpoint answers "user registration disabled" (409) to the publisher's own login, so the account
-# could never be used. One seeded user plus a limit of one is the same guarantee and a working login.
+# The guarantee does not rest on the timing of that registration: `publish: publisher` means only
+# that account may publish, so even a token obtained by another caller is not a publish identity.
 auth:
   htpasswd:
     file: /verdaccio/storage/htpasswd
     max_users: 1
 
+# Only the account named `publisher` may publish, by name and not by "anyone authenticated": a
+# token some other caller managed to obtain is then not a publish identity (#260). Reading stays
+# anonymous, which is what installing from this registry needs.
 packages:
   '@*/*':
     access: $all
-    publish: $authenticated
-    unpublish: $authenticated
+    publish: publisher
+    unpublish: publisher
   '**':
     access: $all
-    publish: $authenticated
-    unpublish: $authenticated
+    publish: publisher
+    unpublish: publisher
 
 # The audit endpoint would make an install call out; nothing here needs it, and the point of this
 # registry is that an install never leaves the deployment.
