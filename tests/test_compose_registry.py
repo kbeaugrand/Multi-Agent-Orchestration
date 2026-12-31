@@ -127,7 +127,10 @@ class RegistryConfigTest(unittest.TestCase):
         self.assertNotIn("AKIA", self.config)
 
     def test_nobody_can_sign_up_to_publish(self) -> None:
-        self.assertIn("max_users: -1", self.config)
+        # One account, and it is seeded before the registry starts: the limit is reached from the
+        # first second, so no container can register a second identity. `-1` would refuse
+        # registration and the publisher's login with it ("user registration disabled").
+        self.assertIn("max_users: 1", self.config)
         self.assertIn("publish: $authenticated", self.config)
 
     def test_an_install_does_not_call_out_for_an_audit(self) -> None:
@@ -226,7 +229,7 @@ class RegistryBootstrapTest(unittest.TestCase):
     def test_the_account_is_seeded_and_registration_stays_closed(self) -> None:
         self.assertIn("seed-user.sh", self.dockerfile)
         self.assertIn("seed-user.sh", block(self.text, "registry-user"))
-        self.assertIn("max_users: -1", Path("docker/verdaccio/config.yaml").read_text(encoding="utf-8"))
+        self.assertIn("max_users: 1", Path("docker/verdaccio/config.yaml").read_text(encoding="utf-8"))
 
     def test_the_seed_writes_a_hash_and_not_the_secret(self) -> None:
         script = Path("docker/verdaccio/seed-user.sh").read_text(encoding="utf-8")
