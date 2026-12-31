@@ -394,7 +394,10 @@ services:
     volumes:
       - registrydata:/verdaccio/storage
     environment:
-      VERDACCIO_PUBLISH_TOKEN: "${ORCH_REGISTRY_TOKEN:?set ORCH_REGISTRY_TOKEN in .env}"
+      # Not `:?`: compose interpolates the whole file for every `build`, so a required variable
+      # here breaks the build jobs of profiles that have nothing to do with MCP (#266 learned
+      # this once already). The script refuses an empty secret, and the registry waits for it.
+      VERDACCIO_PUBLISH_TOKEN: "${ORCH_REGISTRY_TOKEN:-}"
     network_mode: none
 
   # The internal registry for MCP server packages (#260). An approval fetches a package once and
