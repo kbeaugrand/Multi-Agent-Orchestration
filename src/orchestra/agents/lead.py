@@ -19,10 +19,11 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import answer, credential_flow, failures
+from .. import answer, credential_flow, failures, recurrence
 from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
@@ -88,6 +89,9 @@ REVIEW_LIMIT = RECALL_RELATIONS * LINKS_LIMIT
 SKILL_REVIEW_LIMIT = 40
 #: How many agent versions one review may see, and propose on. Same shape as the skills'.
 AGENT_REVIEW_LIMIT = 40
+#: How many recent catalogue rows a recurrence count reads, and how far back it reaches (#235).
+RECURRENCE_WINDOW = 400
+RECURRENCE_DAYS = recurrence.DEFAULT_WINDOW_DAYS
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -2576,6 +2580,8 @@ class Lead:
         notices += self._write_profile()
         if isinstance(plan, str):
             reply = "\n\n".join([self._answer_with_skills(plan), *notices])
+            self._record_reply(reply)
+            self._propose_recurring()
             try:
                 result = self._close("accepted", [], "", reply=reply)
                 if self.console is not None:
@@ -2928,6 +2934,79 @@ class Lead:
             f"{note['expires_at']}. After that, a run that needs this credential reads it by "
             "name."
         )
+
+    def _record_reply(self, reply: str) -> None:
+        """One row per direct answer, with the question's signature, so repeats can be counted.
+
+        The catalogue is append-only and already holds every exchange; this adds the two fields a
+        count needs - the question the person asked and the answer they got - without which
+        "the same question came back three times" is not answerable (#235).
+        """
+        with contextlib.suppress(Exception):
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="reply",
+                data={
+                    "question": getattr(self, "task", ""),
+                    "answer": reply,
+                    "signature": recurrence.signature(getattr(self, "task", "")),
+                },
+            )
+
+    def _propose_recurring(self) -> None:
+        """A repeated question, or an instruction given once, becomes a proposal (#235).
+
+        Nothing here publishes anything: the proposal goes through the same gate a run's does, and
+        a signature already proposed is not proposed again. A deployment with no container runtime
+        says so and the answer stands - this is a proposal, not part of the answer.
+        """
+        from .. import skill_job
+
+        try:
+            rows = self.catalog.exchanges(limit=RECURRENCE_WINDOW)
+        except Exception as exc:  # noqa: BLE001 - a catalogue that cannot be read is not a failure
+            self.log.emit("warn", f"recurrence not counted: {exc}")
+            return
+        recent = recurrence.within_window(
+            rows, days=RECURRENCE_DAYS,
+            now=datetime.now(timezone.utc).isoformat(),
+        )
+        done = recurrence.proposed_signatures(rows)
+        minimum = int(getattr(self.config, "skill_repeat_min", recurrence.DEFAULT_REPEAT_MIN) or 0)
+        candidates: list[dict[str, Any]] = []
+        message = getattr(self, "task", "")
+        if recurrence.is_instruction(message):
+            evidence = recurrence.instruction_evidence(message)
+            if evidence["signature"] not in done:
+                candidates.append(evidence)
+        for repeat in recurrence.repeats(recent, minimum=minimum):
+            if repeat.signature in done:
+                continue
+            candidates.append(repeat.evidence())
+        for evidence in candidates:
+            signature = str(evidence.get("signature", ""))
+            try:
+                request_id = skill_job.enqueue(self.config, evidence)
+            except skill_job.SkillJobError as exc:
+                self.catalog.append(
+                    session_id=self.config.run_id, actor="lead", kind="skill_proposal",
+                    data={"signature": signature, "source": evidence.get("source", ""),
+                          "status": "not queued", "reason": str(exc)},
+                )
+                self.log.emit("warn", f"no skill proposal: {exc}")
+                continue
+            self.catalog.append(
+                session_id=self.config.run_id, actor="lead", kind="skill_proposal",
+                data={"signature": signature, "source": evidence.get("source", ""),
+                      "status": "queued", "request": request_id,
+                      "occurrences": evidence.get("occurrences", 1)},
+            )
+            self.skill_job = {
+                "status": "queued", "request": request_id, "reason": "",
+                "at": str(evidence.get("source", "")),
+            }
+            self.log.emit("info", f"skill proposal queued ({evidence.get('source', '')})")
 
     def _answer_with_skills(self, reply: str) -> str:
         """The index is consulted before a direct answer, not only before a plan (#235).

@@ -70,8 +70,18 @@ def _proposal_reason(markdown: str, evidence: dict[str, Any]) -> str:
     if len(steps) < 2:
         return "no ordered procedure: at least two numbered steps are required"
     if "## Evidence" not in markdown:
-        return "no Evidence section: a skill must say which run proved it"
+        return "no Evidence section: a skill must say what proved it"
     tail = markdown.split("## Evidence", 1)[1]
+    source = str(evidence.get("source", ""))
+    if source in {"repeated_answer", "standing_instruction"}:
+        # A directive is proved by the person's own words, not by a run: the question that came
+        # back, or the instruction they gave once. Its evidence names that, not a unit (#235).
+        wanted = str(evidence.get("signature", "")) or str(evidence.get("task", ""))
+        if wanted and wanted[:60] not in tail:
+            return (
+                "the Evidence section does not name the question or instruction this came from"
+            )
+        return ""
     if str(evidence.get("run_id", "")) not in tail:
         return "the Evidence section does not name the run"
     accepted = [str(unit) for unit in evidence.get("units", [])]
