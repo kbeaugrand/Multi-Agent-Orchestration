@@ -1369,6 +1369,13 @@ last at <span class="mono">{esc(thread.last_at)}</span>.</p>
             if running
             else ""
         )
+        writing = self._live_tokens(session_id) if running else ""
+        live_block = (
+            f"<h2>Writing now</h2>\n<p class=\"muted\">The model's answer as it arrives, read from this"
+            f" run's own event log.</p>\n<pre class=\"stream\">{esc(writing)}</pre>"
+            if writing
+            else ""
+        )
         body = f"""{live_note}
 <div class="cards">
   <div class="card"><div class="v">{status_pill(session["status"])}</div><div class="l">status</div></div>
@@ -1378,6 +1385,7 @@ last at <span class="mono">{esc(thread.last_at)}</span>.</p>
   <div class="card"><div class="v">{esc(session["tokens"])}</div><div class="l">tokens</div></div>
   <div class="card"><div class="v">{len(exchanges)}</div><div class="l">exchanges</div></div>
 </div>
+{live_block}
 <h2>Session</h2>
 <table><tbody>
 <tr><th>task</th><td>{esc(session["task"])}</td></tr>
@@ -1407,6 +1415,35 @@ many exchanges travelled that way. Built from the log, so a session that is stil
 <h2>Report</h2>
 <details data-key="report"><summary>report.md</summary>{full_block(report, "report")}</details>"""
         return Page(f"Session {session_id}", body, "sessions", 2 if running else 0)
+
+    def _live_tokens(self, run_id: str, limit: int = 600) -> str:
+        """What the model is writing right now, from the run's own event log (#259).
+
+        Read from the registry rather than the catalogue: the catalogue holds closed
+        exchanges, and the point of this block is the text before the exchange ends. A run
+        whose log cannot be read shows nothing rather than an error.
+        """
+        path = self.workspace / "runs" / run_id / "registry.sqlite"
+        if not path.exists():
+            return ""
+        connection = None
+        try:
+            connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            rows = connection.execute(
+                "SELECT payload FROM events WHERE kind = 'token' ORDER BY seq DESC LIMIT ?", (limit,)
+            ).fetchall()
+        except sqlite3.Error:
+            return ""
+        finally:
+            if connection is not None:
+                connection.close()
+        pieces: list[str] = []
+        for row in reversed(rows):
+            try:
+                pieces.append(str(json.loads(row[0]).get("text", "")))
+            except (TypeError, ValueError):
+                continue
+        return "".join(pieces)[-4000:]
 
     def page_catalog(self) -> Page:
         """Agents and skills in one place: which versions exist, which are still offered, and
