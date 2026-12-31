@@ -2353,7 +2353,13 @@ class Lead:
             decision = "auto" if not required else self._ask_person(
                 f"mcp-install-{wanted.name}",
                 f"install MCP server {wanted.name}",
-                {"server": wanted.name, "sha256": wanted.digest(), "argv": [wanted.command, *wanted.args]},
+                {
+                    "server": wanted.name,
+                    "package": wanted.package,
+                    "version": wanted.version,
+                    "sha256": wanted.digest(),
+                    "argv": [wanted.command, *wanted.args],
+                },
             )
             applied = (not required) or decision == "approve"
             record: dict[str, Any] = {

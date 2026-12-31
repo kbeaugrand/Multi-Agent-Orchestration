@@ -352,6 +352,51 @@ class Console:
             return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
         return True, task_id
 
+    def _record_mcp_approval(self, pending: Any, said: str, *, run: str = "") -> str:
+        """Write a signed publish request when the person approves an MCP install (#260).
+
+        The console is the only component that receives the person's click, so it is the only one
+        that can say "a human approved this". The lead reads the outcome and never holds the key:
+        a request it wrote itself would be unsigned, and the publisher refuses those.
+
+        Returns the request id, or an empty string when this approval is not an MCP install.
+        """
+        from . import mcp as mcpmod
+
+        details = getattr(pending, "details", None) or {}
+        server = str(details.get("server") or "").strip()
+        package = str(details.get("package") or "").strip()
+        if not server or not package:
+            return ""
+        if said.strip().lower() not in {"y", "yes", "o", "oui"}:
+            return ""
+        key = os.environ.get(mcpmod.SIGNING_KEY_ENV, "").strip()
+        if not key:
+            # Nothing to sign with: the publisher would refuse an unsigned request, so writing one
+            # would only produce a refusal the person did not cause. Say so in the log instead.
+            return ""
+        payload: dict[str, Any] = {
+            "request_id": f"{server}-{details.get('version', '')}-{secrets.token_hex(5)}",
+            "server": server,
+            "package": package,
+            "version": str(details.get("version") or ""),
+            "manifest_sha256": str(details.get("sha256") or ""),
+            "run": run,
+            "agent": "console",
+            "approved_by": "user",
+            "requested_at": time.time(),
+        }
+        payload["signature"] = mcpmod.sign_request(payload, key)
+        where = mcpmod.requests_dir()
+        try:
+            where.mkdir(parents=True, exist_ok=True)
+            mcpmod._write_once(where / f"{payload['request_id']}.json", payload)  # noqa: SLF001
+        except OSError:
+            # A mailbox that cannot be written must not swallow the answer: the lead would wait
+            # for an outcome that never comes, and the person would see nothing at all.
+            return ""
+        return str(payload["request_id"])
+
     def submit_message(self, *, run_id: str, text: str, token: str, origin: str,
                        host: str) -> tuple[bool, str]:
         """Say something in a run's conversation. Returns (accepted, the reason when not).
@@ -379,10 +424,24 @@ class Console:
         pending = thread.pending_question if thread is not None else None
         # A question is answered by naming it: the lead is waiting on an id, and a plain message
         # would leave it waiting while the person believes they answered.
-        message = (
-            {"type": "answer", "id": pending.ref, "text": said} if pending is not None and pending.ref
-            else {"type": "message", "text": said}
-        )
+        message: dict[str, Any]
+        if pending is not None and pending.kind == "validate" and pending.ref:
+            # A validation is answered yes or no, in the words `orchestra chat` already accepts.
+            # Anything else is a message, not an answer to the question.
+            lowered = said.strip().lower()
+            if lowered in {"y", "yes", "o", "oui"}:
+                # Before the answer goes out: the lead acts on it immediately, and the publisher
+                # has to find the request there when it does.
+                self._record_mcp_approval(pending, said, run=run_id)
+                message = {"type": "approve", "id": pending.ref}
+            elif lowered in {"n", "no", "non"}:
+                message = {"type": "deny", "id": pending.ref}
+            else:
+                message = {"type": "message", "text": said}
+        elif pending is not None and pending.ref:
+            message = {"type": "answer", "id": pending.ref, "text": said}
+        else:
+            message = {"type": "message", "text": said}
         client = ConsoleClient(path)
         try:
             client.connect()

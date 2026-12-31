@@ -1068,6 +1068,9 @@ class ChatTurn:
     #: The question id, on an `ask` and on the `answer` that closes it. A person answering from
     #: the page has to name the question, or the lead is waiting for an id nobody sent.
     ref: str = ""
+    #: What a `validate` is asking about. The page needs it to know what the person approved:
+    #: an MCP install carries the package, the version and the integrity (#260).
+    details: dict[str, Any] = field(default_factory=dict)
 
     @property
     def from_person(self) -> bool:
@@ -1100,7 +1103,10 @@ class Conversation:
             # the protocol is: a plain message from the person also answers the ask.
             if turn.from_person:
                 open_ask = None
-            elif turn.kind == "ask":
+            elif turn.kind in {"ask", "validate"}:
+                # A validation is a question with a yes/no answer, and the page has to show it as
+                # one: an MCP install is approved here, and an approval nobody can give is a
+                # server nobody can install (#260).
                 open_ask = turn
         return open_ask
 
@@ -1125,7 +1131,9 @@ def _chat_turn(record: dict[str, Any]) -> ChatTurn | None:
     message = record.get("message")
     if not isinstance(message, dict):
         return None
-    text = str(message.get("text") or "").strip()
+    # A validation carries what it is asking about in `what`, not in `text`: without the fallback
+    # the page dropped the question entirely, so a person could not approve an MCP install (#260).
+    text = str(message.get("text") or message.get("what") or "").strip()
     if not text:
         return None
     # The transcript records the moment as an epoch float. A line without one is still worth
@@ -1138,6 +1146,7 @@ def _chat_turn(record: dict[str, Any]) -> ChatTurn | None:
         moment = datetime.fromtimestamp(stamp, tz=timezone.utc) if stamp > 0 else _now()
     except (OSError, OverflowError, ValueError):
         moment = _now()
+    raw_details = message.get("details")
     choices = message.get("choices")
     return ChatTurn(
         at=moment.isoformat(timespec="seconds"),
@@ -1146,6 +1155,7 @@ def _chat_turn(record: dict[str, Any]) -> ChatTurn | None:
         text=text,
         choices=tuple(str(choice) for choice in choices) if isinstance(choices, list) else (),
         ref=str(message.get("id") or ""),
+        details=dict(raw_details) if isinstance(raw_details, dict) else {},
     )
 
 

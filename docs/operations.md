@@ -272,7 +272,7 @@ like the package had been approved. So the two powers are split, and the split i
 | Component | Reads metadata | Fetches the tarball | Publishes | Holds `ORCH_REGISTRY_TOKEN` |
 | --- | --- | --- | --- | --- |
 | lead | yes | no | no | no |
-| console | no | no | no | no |
+| console | no | no | no | no (it signs the request, it cannot publish) |
 | `mcp-publisher` | yes | yes | yes | yes, its own |
 | operator CLI | no | no | no | no |
 
@@ -280,7 +280,10 @@ The lead asks; the publisher acts:
 
 1. the lead reads metadata and asks the person, naming the package, version and integrity it read;
 2. the approval writes a **request** (`ORCH_MCP_REQUESTS`, default `/requests`): package, version,
-   manifest hash, run, who approved - and no credential of any kind;
+   manifest hash, run, who approved - and no credential of any kind. The **console** writes it,
+   because it is the only component that receives the person's click, and it signs it with
+   `ORCH_MCP_REQUESTS_KEY`; the publisher refuses a request without a valid signature, and the lead
+   mounts the mailbox read-only, so a lead cannot write one for itself;
 3. **`mcp-publisher`** reads it, fetches that version, checks the bytes against the integrity the
    upstream reports, publishes into the internal registry, and writes an **outcome**
    (`ORCH_MCP_OUTCOMES`, default `/outcomes`);
