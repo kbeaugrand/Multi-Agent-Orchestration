@@ -118,6 +118,54 @@ class _Answer:
         return None
 
 
+class LayerTest(unittest.TestCase):
+    """Every refusal says which layer refused, and what would unblock it (#237).
+
+    The person's trace said `tool=refused` nine times and the answer was "nothing was found":
+    none of the five decisions that can say no was named, so none of them could be fixed.
+    """
+
+    def _layer(self, url: str = "https://example.com/", **kwargs: object) -> object:
+        with self.assertRaises(FetchRefused) as raised:
+            fetch(url, **kwargs)  # type: ignore[arg-type]
+        return raised.exception
+
+    def test_a_host_outside_the_allowlist_is_the_allowlist_layer(self) -> None:
+        refused = self._layer(url="https://evil.example/", allowlist="example.com", proxy="p:1")
+        self.assertEqual(refused.layer, "allowlist")
+        self.assertIn("ORCH_WEB_ALLOWED_HOSTS", refused.fix)
+        self.assertIn("evil.example", refused.fix)
+
+    def test_no_proxy_is_the_proxy_layer(self) -> None:
+        refused = self._layer(allowlist="example.com", proxy="")
+        self.assertEqual(refused.layer, "proxy")
+        self.assertIn("ORCH_WEB_PROXY", refused.fix)
+
+    def test_a_contract_that_did_not_grant_the_host_is_the_contract_layer(self) -> None:
+        refused = self._layer(
+            url="https://docs.example.com/", allowlist=".example.com", proxy="p:1", hosts="example.com"
+        )
+        self.assertEqual(refused.layer, "contract")
+        self.assertIn("contract", refused.fix)
+
+    def test_a_request_the_tool_does_not_send_is_the_tool_layer(self) -> None:
+        refused = self._layer(allowlist="example.com", proxy="p:1", method="TRACE")
+        self.assertEqual(refused.layer, "tool")
+        self.assertIn("TRACE", str(refused))
+
+    def test_the_line_names_the_layer_the_target_and_the_fix(self) -> None:
+        refused = self._layer(url="https://evil.example/", allowlist="example.com", proxy="p:1")
+        line = refused.line()
+        self.assertIn("layer=allowlist", line)
+        self.assertIn("target=evil.example:443", line)
+        self.assertIn("fix:", line)
+
+    def test_an_unknown_layer_is_refused_rather_than_recorded(self) -> None:
+        # A typo in a layer would make the console group refusals under a name nobody queries.
+        with self.assertRaises(ValueError):
+            FetchRefused("no", layer="allowlst")
+
+
 class FetchTest(unittest.TestCase):
     def _fetch(self, answer: _Answer, **kwargs: object) -> dict:
         opener = mock.Mock()
