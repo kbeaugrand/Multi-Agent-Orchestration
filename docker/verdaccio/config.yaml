@@ -13,6 +13,12 @@
 # in the object store below, not here.
 storage: /verdaccio/storage
 
+# Where the storage plugin is. Verdaccio does not look in this directory unless it is told to: the
+# image installs `verdaccio-aws-s3-storage` there, and without this line the registry starts with
+# "package not found, try to install ... with a package manager" and falls back to local storage -
+# a registry that accepts a publish and loses it with the container.
+plugins: /verdaccio/plugins
+
 # Packages and their metadata live in the deployment's object store (#260). Values are the
 # *names* of environment variables: the bucket, the endpoint and the credentials stay out of this
 # file, and the plugin reads them at start.

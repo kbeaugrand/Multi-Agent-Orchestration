@@ -243,6 +243,13 @@ class RegistryBootstrapTest(unittest.TestCase):
         self.assertIn("max_users: 1", config)
         self.assertIn("publish: publisher", config)
 
+    def test_the_plugin_directory_is_named(self) -> None:
+        # Verdaccio does not look in its own plugin directory unless it is told to. Without this the
+        # registry starts with "package not found" and keeps packages in local storage, which reads
+        # as a working registry until the container is replaced.
+        config = Path("docker/verdaccio/config.yaml").read_text(encoding="utf-8")
+        self.assertIn("plugins: /verdaccio/plugins", config)
+
     def test_the_token_is_what_is_stored_and_not_the_secret(self) -> None:
         module = Path("src/orchestra/entrypoints/registry_token.py").read_text(encoding="utf-8")
         # The account's password is the deployment's secret; what reaches the disk is the token the

@@ -593,7 +593,7 @@ jobs:
             -e ORCH_MCP_REGISTRY=http://registry:4873 \
             -e ORCH_REGISTRY_TOKEN=ci-registry-token \
             -e ORCH_REGISTRY_TOKEN_FILE=/verdaccio/storage/publish-token \
-            orchestra-bucket:ci
+            --entrypoint python orchestra-bucket:ci -m orchestra.entrypoints.registry_token
           docker run --rm -v ci-registry-storage:/v alpine cat /v/publish-token | head -c 20 >/dev/null
           echo "a token is stored"
       - name: the storage plugin loaded
@@ -601,7 +601,7 @@ jobs:
           # A registry that fell back to its own filesystem would still answer /-/ping, so the log
           # is where the plugin says so: a storage plugin that failed to load is the failure mode.
           docker logs registry 2>&1 | tee /tmp/registry.log
-          if grep -qiE "cannot find module|plugin .* not (found|loaded)|storage plugin .* failed" /tmp/registry.log; then
+          if grep -qiE "cannot find module|package not found|plugin .* not (found|loaded)|storage plugin .* failed" /tmp/registry.log; then
             echo "the S3 storage plugin did not load"; exit 1
           fi
       - name: approve, publish, then install from the registry
