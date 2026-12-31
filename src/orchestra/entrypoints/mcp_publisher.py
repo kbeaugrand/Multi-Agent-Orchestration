@@ -203,11 +203,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="handle at most one request, then exit")
     parser.add_argument("--poll", type=float, default=POLL_S, help="seconds between two looks")
     args = parser.parse_args(argv)
-    if not os.environ.get(mcpmod.TOKEN_ENV, "").strip():
-        # Without the token every publish would fail with a 401 that reads like a bug. Say what
-        # is missing instead, once, at start.
-        print(f"mcp publisher: {mcpmod.TOKEN_ENV} is not set; nothing can be published", flush=True)
-        return 2
     # Read the token once, here, so a deployment that never registered the account says so at
     # start rather than turning the first approval into a refusal nobody expected.
     try:
