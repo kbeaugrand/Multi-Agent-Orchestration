@@ -28,12 +28,20 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from .webfetch import FetchRefused
+
 #: What counts as an answer for an action. `json` means "a document that parses as JSON",
 #: `text` means "a body that is not an error page", `any` means "any 2xx".
 EXPECTATIONS = ("json", "text", "any")
 #: Codes a browser session would not hit the way a bare API call does: they are the site
 #: saying "not like this", not "not ever".
 BROWSER_CODES = frozenset({401, 403, 405, 418, 429})
+#: A rate limit is the site asking for less, so the browser is not the answer: trying again
+#: from another route is how a run turns "slow down" into "blocked".
+RATE_LIMIT_CODES = frozenset({429})
+#: Methods that do not change anything, and can therefore be tried twice without a second
+#: side effect.
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 #: A redirect to one of these is a login wall, whatever the code was.
 LOGIN_HINTS = ("login", "signin", "sign-in", "auth", "sso", "session/new")
 
@@ -81,6 +89,16 @@ class Action:
     @property
     def site(self) -> str:
         return urlsplit(self.url).hostname or self.url
+
+    @property
+    def is_write(self) -> bool:
+        """Whether this action changes something on the site, which makes a retry dangerous."""
+        return self.method.upper() not in SAFE_METHODS
+
+    @property
+    def has_form_route(self) -> bool:
+        """Whether the browser knows *what to submit*, not just where to go."""
+        return bool(self.selectors) and bool(self.credential)
 
 
 @dataclass(frozen=True)
@@ -166,7 +184,20 @@ def perform(
     api_error = ""
     try:
         page = fetch(action)
-    except Exception as exc:  # noqa: BLE001 - a refusal is a route decision, not a crash
+    except FetchRefused as exc:
+        # A refusal happens before anything is dialled, so nothing was sent and trying the
+        # browser cannot double anything.
+        api_error = f"the API route refused: {exc}"
+        page = None
+    except Exception as exc:  # noqa: BLE001 - a route decision, not a crash
+        if action.is_write:
+            # The request may have reached the site and its answer may have been lost. Retrying
+            # it - through any route - is how one order becomes two, so it stops here and says
+            # the outcome is unknown.
+            raise ActionRefused(
+                f"the {action.method} may or may not have happened ({exc}); it is not retried, "
+                "so check the site before repeating it"
+            ) from None
         api_error = f"the API route failed: {exc}"
         page = None
     if page is not None and _answers(page, action):
@@ -174,13 +205,30 @@ def perform(
                        str(_field(page, "text") or ""), action.url)
     reason = api_error or _api_reason(page, action)
 
+    if int(_field(page, "status") or 0) in RATE_LIMIT_CODES:
+        raise ActionRefused(
+            f"{reason}; a rate limit is not retried through the browser, that makes it worse"
+        )
     if not allow_browser:
         raise ActionRefused(f"{reason}; the browser fallback is off for this deployment")
     if browser is None:
         raise ActionRefused(f"{reason}; no browser is available to fall back to")
+    if action.is_write and not action.has_form_route:
+        # A navigation is not the action. Answering with the page's text would let a run
+        # report a write that never happened, so a write without a form route stops here.
+        raise ActionRefused(
+            f"{reason}; a {action.method} is not repeated through a browser without its form "
+            "route (selectors and the credential request), so nothing was sent again"
+        )
 
     answer = browser(action)
     if _looks_like_a_login(answer):
+        if action.credential:
+            # The credential was used and the site is still asking. Asking the person again with
+            # the same value would be a loop, so this is a refusal that names the reason.
+            raise ActionRefused(
+                f"{action.site} refused the credential the person saved; it was not tried twice"
+            )
         raise NeedsCredentials(
             action.site,
             ("username", "password"),

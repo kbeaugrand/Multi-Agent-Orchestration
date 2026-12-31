@@ -63,9 +63,11 @@ class ApiRouteTest(unittest.TestCase):
         self.assertEqual(outcome.record()["api_reason"], "")
 
     def test_a_json_expectation_rejects_an_html_login_page(self) -> None:
+        # A read, because a write now needs its form route before the browser may be used
+        # (#229): the point here is what counts as an answer, not which method is sent.
         seen: list[Action] = []
         outcome = perform(
-            self.action,
+            Action(method="GET", url="https://api.example.com/orders", expect="json"),
             fetch=fetch_returning(StubPage(200, "<html>sign in</html>")),
             browser=browser_returning({"status": 200, "url": "https://api.example.com/orders",
                                        "text": "done"}, seen),

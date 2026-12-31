@@ -60,10 +60,15 @@ TOOL_DOCS: dict[str, str] = {
     "code.run": 'args {"script": "<python source>", "timeout_s": 30}: run Python offline in a scratch '
     "directory; returns exit code, stdout, stderr and created files",
     "web.fetch": 'args {"url": "https://host/path", "method": "GET", "body": "", '
-    '"content_type": "application/json"}: call one URL through the allowlisted proxy; returns '
+    '"content_type": "application/json", "selectors": {"password": "#pass"}, "submit": "#go", '
+    '"credential": "<request id>"}: call one URL through the allowlisted proxy; returns '
     "status, final url, text (capped), the method and the rule that allowed it. Any method is "
     "sent, so the allowlist is the boundary for writes too. A host outside ORCH_WEB_ALLOWED_HOSTS "
-    "is refused before any connection is opened",
+    "is refused before any connection is opened. When the API is refused, a read falls back to "
+    "the browser; a write does too only with its form route - selectors, submit and the "
+    "credential request id from a needs_credentials answer - because a navigation is not the "
+    "action. A write is never retried after an unknown outcome, and a rate limit is never "
+    "retried through the browser",
     "audit.scan": 'args {"source": "...", "filename": "..."}: rules R001-R006 on Python source',
     "audit.classify": 'args {"findings": [...]}: severity, rationale and fix for audit.scan findings',
 }

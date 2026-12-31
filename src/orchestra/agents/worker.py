@@ -139,6 +139,9 @@ class Toolbox:
         method: str = "GET",
         body: str = "",
         content_type: str = "application/json",
+        selectors: dict[str, str] | None = None,
+        submit: str = "",
+        credential: str = "",
     ) -> dict[str, Any]:
         """Read one page through the proxy, then through the browser if the API is refused.
 
@@ -173,6 +176,12 @@ class Toolbox:
             method=(method or "GET").upper(),
             url=url,
             expect="json" if "json" in (content_type or "") else "text",
+            # The form route (#229): which selector each field goes into, what submits it, and
+            # which credential request fills it. Without these a write is refused rather than
+            # "retried" by a navigation that sends nothing.
+            selectors=dict(selectors or {}),
+            submit=submit,
+            credential=credential,
         )
         started = time.monotonic()
         try:
