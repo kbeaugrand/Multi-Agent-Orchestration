@@ -179,6 +179,26 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
 # The agent runtime: the lead, the workers, the verifier, the memory review, the MCP
 # client, the vault and the store clients. This is the image the trigger starts a lead,
 # a unit and a curator from, so it is the last stage: a plain `docker build` gets it.
+# The filesystem MCP servers: node and the package, baked in (#256).
+#
+# The agent image is `python:*-slim`: no node, and an MCP server runs with `network: none`, so an
+# entry that said `npx @modelcontextprotocol/server-filesystem` could never fetch it - the install
+# would pass and the first call would answer "command not found". That is the same shape of
+# failure the browser server had before #200, so it gets the same answer: its own image, with the
+# base pinned by digest and the package pinned by version.
+#
+# The server takes the one directory it may serve as its argument, so the role decides the reach:
+# `/data` (the read-only corpus) or `/unit` (the run's own writable directory).
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS mcp-filesystem
+
+ARG FILESYSTEM_MCP_VERSION=2.6.0
+
+RUN npm install -g "@modelcontextprotocol/server-filesystem@${FILESYSTEM_MCP_VERSION}" \
+ && npm cache clean --force \
+ && ls "$(npm root -g)/@modelcontextprotocol/server-filesystem/dist/index.js"
+
+ENTRYPOINT ["mcp-server-filesystem"]
+
 FROM base AS agent
 
 COPY --chown=root:root src ./src

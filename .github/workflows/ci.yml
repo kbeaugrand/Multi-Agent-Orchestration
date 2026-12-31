@@ -1093,6 +1093,35 @@ jobs:
           printf '%s\n' "$out" | while IFS= read -r line; do echo "::error::image: ${line//\%/%25}"; done
           exit 0
 
+      - name: a filesystem server answers from its own image
+        # #256: the index names `orchestra-mcp-filesystem:local`, and the agent image has no node,
+        # so the claim "this server is available" is only true if the image carries the package
+        # and a session gets through. Both are checked here, from the index the deployment ships.
+        env:
+          ORCH_HOST_INPUTS: ${{ github.workspace }}/data
+        run: |
+          set +e
+          docker build -f docker/Dockerfile --target mcp-filesystem -t orchestra-mcp-filesystem:local . >/tmp/mcp-fs-build.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            tail -20 /tmp/mcp-fs-build.log | while IFS= read -r line; do echo "::error::build: ${line//\%/%25}"; done
+            exit $status
+          fi
+          docker compose up -d trigger
+          printf 'y\n' | docker compose run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
+            orchestra-cli mcp install --name filesystem-readonly --dir /workspace/mcp --index /data/mcp/index.json
+          out=$(docker compose run --rm --no-TTY \
+            -e ORCH_QUEUE_DIR=/queue -e ORCH_MCP_DIR=/workspace/mcp \
+            orchestra-cli mcp call --name filesystem-readonly --dir /workspace/mcp --unit ci-fs --agent lead 2>&1)
+          echo "$out"
+          printf '%s\n' "$out" > "$GITHUB_WORKSPACE/mcp-filesystem.log"
+          echo "$out" | grep -q '"server": "filesystem-readonly"' || { echo "the answer came from another server"; exit 1; }
+          # No --tool: this is the spawn path, so what it proves is that the binary exists in the
+          # image and starts. A tool call would prove more and needs a tool name this test would
+          # then have to keep in step with the package.
+          echo "$out" | grep -q '"exit_code": 0' || { echo "the server did not start cleanly"; exit 1; }
+
       - name: a worker drives the browser through the MCP
         # #200: the browser server is the one MCP allowed a network, and the proof is a real
         # page opened through it. The step is deliberately loud on failure: the job log needs
