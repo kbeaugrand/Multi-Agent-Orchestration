@@ -75,6 +75,9 @@ class MockProvider(Provider):
             text = self._verify(metadata)
         elif tag == "skill":
             text = self._skill(metadata)
+        elif tag == "status":
+            # One sentence, deterministic, and about the moment it was asked at (#259).
+            text = f"En cours : {str(metadata.get('step') or 'le travail avance').replace('_', ' ')}."
         elif tag == "agent":
             text = self._agent(metadata)
         else:  # pragma: no cover - defensive

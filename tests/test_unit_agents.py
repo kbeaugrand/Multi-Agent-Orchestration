@@ -75,6 +75,10 @@ class _Recorder:
         self.replies = list(replies)
 
     def complete(self, *, tag, system, user, model=None, metadata=None):
+        # The status line (#259) is written by the same provider but is not one of the
+        # turns this fixture scripts, so it answers without consuming a reply.
+        if tag == "status":
+            return SimpleNamespace(text="en cours", model=model or "mock", tokens_in=1, tokens_out=1)
         return SimpleNamespace(text=self.replies.pop(0), model=model or "mock", tokens_in=1, tokens_out=1)
 
 

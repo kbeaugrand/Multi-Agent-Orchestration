@@ -195,6 +195,32 @@ than failing the page. That is deliberate, a viewer must not take the console do
 means a page of zeros is a read failure rather than an empty history: `orchestra catalog` reads
 the same file and reports the error instead of the zeroes.
 
+### What a person sees while a run is going
+
+Two things arrive before the run ends, and both are recorded, so a page opened afterwards can
+replay them.
+
+**The answer as it is written.** The lead streams its two long model calls - the plan, and an
+answer written from a procedure - and each piece is a `token` event in the run's
+`registry.sqlite`. A terminal attached with `orchestra chat` prints the pieces as they arrive and
+prints the finished sentence once; a run page that is still going shows them under *Writing now*.
+A stream that stops halfway keeps what arrived and says why it stopped, and a plan stream that
+stops is asked again without one rather than failing the run.
+
+**Where the run is, in words.** One short sentence, written by the non-reasoning model, saying
+what is happening now and what is left. Two settings decide when it is written:
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `ORCH_MODEL_STATUS` | `ORCH_MODEL_WORKER` | the model that writes the line. Point it at a small, fast model: it describes work already done, so thinking hard about it buys nothing |
+| `ORCH_STATUS_EVERY_S` | `60` | seconds between two lines when nothing critical happens. `0` turns them off entirely |
+
+A critical step is worth a line whatever the budget says - the plan is accepted, the first units
+go out, a wave ends, a unit fails, the report is written - but two lines are never closer than
+15 seconds, so a fast run does not spend its budget talking about itself. A line that cannot be
+written is not an error: the run carries on, and a `status_missing` event records that it was
+asked for and why it is not there.
+
 ### The CLI and the stack
 
 Three commands, three intents, and the CLI looks at the stack itself instead of telling you to run
