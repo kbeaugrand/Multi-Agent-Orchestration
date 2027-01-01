@@ -1369,6 +1369,13 @@ last at <span class="mono">{esc(thread.last_at)}</span>.</p>
             if running
             else ""
         )
+        writing = self._live_tokens(session_id) if running else ""
+        live_block = (
+            f"<h2>Writing now</h2>\n<p class=\"muted\">The model's answer as it arrives, read from this"
+            f" run's own event log.</p>\n<pre class=\"stream\">{esc(writing)}</pre>"
+            if writing
+            else ""
+        )
         body = f"""{live_note}
 <div class="cards">
   <div class="card"><div class="v">{status_pill(session["status"])}</div><div class="l">status</div></div>
@@ -1378,6 +1385,7 @@ last at <span class="mono">{esc(thread.last_at)}</span>.</p>
   <div class="card"><div class="v">{esc(session["tokens"])}</div><div class="l">tokens</div></div>
   <div class="card"><div class="v">{len(exchanges)}</div><div class="l">exchanges</div></div>
 </div>
+{live_block}
 <h2>Session</h2>
 <table><tbody>
 <tr><th>task</th><td>{esc(session["task"])}</td></tr>
@@ -1407,6 +1415,35 @@ many exchanges travelled that way. Built from the log, so a session that is stil
 <h2>Report</h2>
 <details data-key="report"><summary>report.md</summary>{full_block(report, "report")}</details>"""
         return Page(f"Session {session_id}", body, "sessions", 2 if running else 0)
+
+    def _live_tokens(self, run_id: str, limit: int = 600) -> str:
+        """What the model is writing right now, from the run's own event log (#259).
+
+        Read from the registry rather than the catalogue: the catalogue holds closed
+        exchanges, and the point of this block is the text before the exchange ends. A run
+        whose log cannot be read shows nothing rather than an error.
+        """
+        path = self.workspace / "runs" / run_id / "registry.sqlite"
+        if not path.exists():
+            return ""
+        connection = None
+        try:
+            connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            rows = connection.execute(
+                "SELECT payload FROM events WHERE kind = 'token' ORDER BY seq DESC LIMIT ?", (limit,)
+            ).fetchall()
+        except sqlite3.Error:
+            return ""
+        finally:
+            if connection is not None:
+                connection.close()
+        pieces: list[str] = []
+        for row in reversed(rows):
+            try:
+                pieces.append(str(json.loads(row[0]).get("text", "")))
+            except (TypeError, ValueError):
+                continue
+        return "".join(pieces)[-4000:]
 
     def page_catalog(self) -> Page:
         """Agents and skills in one place: which versions exist, which are still offered, and
@@ -1598,11 +1635,23 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
         from .credential_request import RequestError, RequestStore
 
         requests = []
-        if self.queue_dir:
+        unreadable = ""
+        if not self.queue_dir:
+            # Three situations used to render as one "nothing is waiting" (#336): nothing is
+            # waiting, the console was given no directory to look in, and the directory could
+            # not be read. Only the first is a fact about the world.
+            unreadable = (
+                "this console was not given a queue directory, so it cannot see the requests: "
+                "set ORCH_QUEUE_DIR, the directory the runs write them into"
+            )
+        else:
             try:
                 requests = RequestStore(Path(self.queue_dir) / "vault-requests").pending()
-            except (RequestError, OSError):
-                requests = []
+            except (RequestError, OSError) as exc:
+                unreadable = (
+                    f"the requests could not be read from {Path(self.queue_dir) / 'vault-requests'}: "
+                    f"{exc}"
+                )
         base = os.environ.get("ORCH_VAULT_REQUEST_URL", "").strip() or "http://127.0.0.1:8099"
         rows = ""
         for request in requests:
@@ -1612,13 +1661,20 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
                 f'<td><a href="{esc(request.link(base))}">fill it in</a></td>'
                 f"<td>{esc(request.expires_at)}</td></tr>"
             )
+        if unreadable:
+            state = f'<p class="pill warn">{esc(unreadable)}</p>'
+            empty = '<tr><td colspan="6" class="muted">unknown - the list could not be read</td></tr>'
+        else:
+            state = ""
+            empty = '<tr><td colspan="6" class="muted">nothing is waiting</td></tr>'
         body = f"""<h1>Credentials</h1>
 <p class="muted">A run that needs a password it cannot get any other way asks here. The form
 writes straight into the vault: what you type is never shown to the assistant and never stored
-in the run. {len(requests)} request(s) waiting.</p>
+in the run. {"" if unreadable else f"{len(requests)} request(s) waiting."}</p>
+{state}
 <table><thead><tr><th>site</th><th>run</th><th>unit</th><th>why</th><th>link</th>
 <th>expires</th></tr></thead>
-<tbody>{rows or '<tr><td colspan="6" class="muted">nothing is waiting</td></tr>'}</tbody></table>"""
+<tbody>{rows or empty}</tbody></table>"""
         return Page("Credentials", body, "credentials")
 
     def _mcp_calls(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -1672,11 +1728,15 @@ in the run. {len(requests)} request(s) waiting.</p>
             payload = json.loads(str(row["payload"]))
             allowed = bool(payload.get("allowed"))
             verdict = '<span class="ok">allowed</span>' if allowed else '<span class="bad">refused</span>'
+            layer = str(payload.get("layer", ""))
+            fix = str(payload.get("fix", ""))
+            fix_note = f'<br><span class="muted">fix: {esc(fix)}</span>' if fix else ""
             rows += (
                 f"<tr class=\"{'refused' if not allowed else ''}\"><td>{esc(str(row['ts']))}</td>"
                 f"<td>{verdict}</td><td>{esc(str(payload.get('method', '')))}</td>"
                 f"<td>{esc(str(payload.get('host', '')))}:{payload.get('port', '')}</td>"
-                f"<td>{esc(str(payload.get('reason', '')))}</td></tr>"
+                f"<td>{esc(layer or '-')}</td>"
+                f"<td>{esc(str(payload.get('reason', '')))}{fix_note}</td></tr>"
             )
         shots = self._screenshots()
         shot_rows = "".join(
@@ -1684,12 +1744,25 @@ in the run. {len(requests)} request(s) waiting.</p>
             for shot in shots
         )
         refusals = sum(1 for row in steps if not json.loads(str(row["payload"])).get("allowed"))
+        by_layer: dict[str, int] = {}
+        for row in steps:
+            layer = str(json.loads(str(row["payload"])).get("layer", ""))
+            if layer:
+                by_layer[layer] = by_layer.get(layer, 0) + 1
+        layers = ""
+        if by_layer:
+            layers = "<p>Refused by layer: " + ", ".join(
+                f"<strong>{esc(name)}</strong> {count}" for name, count in sorted(by_layer.items())
+            ) + ". The layer is the whole answer: the allowlist is a host to add, the proxy is a "
+            "service to start, the contract is a grant to widen, the tool is a grant to hand "
+            "over, and the answer is a site that did not answer.</p>"
         body = f"""<h1>Web</h1>
 <p class="muted">Every navigation, fill and refusal the allowlist proxy decided.
-{len(steps)} step(s), {refusals} refused. A refusal is recorded with its host, so
-"what did it try to reach" is answerable.</p>
-<table><thead><tr><th>when</th><th>decision</th><th>method</th><th>host</th><th>reason</th></tr></thead>
-<tbody>{rows or '<tr><td colspan="5" class="muted">no web step yet</td></tr>'}</tbody></table>
+{len(steps)} step(s), {refusals} refused. A refusal is recorded with its host and the layer
+that refused it, so "what did it try to reach, and what do I change" is answerable.</p>
+{layers}
+<table><thead><tr><th>when</th><th>decision</th><th>method</th><th>host</th><th>layer</th><th>reason</th></tr></thead>
+<tbody>{rows or '<tr><td colspan="6" class="muted">no web step yet</td></tr>'}</tbody></table>
 <h2>Screenshots</h2>
 <table><thead><tr><th>run</th><th>file</th><th>size</th></tr></thead>
 <tbody>{shot_rows or '<tr><td colspan="3" class="muted">none</td></tr>'}</tbody></table>"""
@@ -2215,22 +2288,36 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         The store is never exposed: the person opens one loopback URL, the console asks
         the store for the object, and the page comes back exactly as it was rendered.
         """
-        from .publish import PublishError, S3Client, config_from_env
+        from .publish import PublishError, S3Client, StoreUnavailable, config_from_env
 
         if not run_id or "/" in run_id:
             return 404, self._shell(Page("Not found", "<p>unknown page</p>"))
         try:
             store = config_from_env(dict(os.environ))
-        except PublishError:
-            store = None
+        except PublishError as exc:
+            # Configured and unusable is not the same as absent (#332): the first sends a
+            # person to the credentials they set, the second to the store they never set.
+            return 503, self._shell(
+                Page("Pages", "<p>the page store is configured but not usable: "
+                              f"{html.escape(str(exc))}</p>")
+            )
         if store is None:
             return 404, self._shell(
                 Page("Pages", "<p>no page store is configured, so nothing has been published</p>")
             )
         try:
             page = S3Client(store).get(f"runs/{run_id}/index.html").decode("utf-8", "replace")
+        except StoreUnavailable as exc:
+            return 503, self._shell(
+                Page("Pages", f"<p>the page store did not answer: {html.escape(str(exc))}</p>")
+            )
         except PublishError as exc:
-            return 404, self._shell(Page("Not found", f"<p>{html.escape(str(exc))}</p>"))
+            # The store answered, and said no: 404 only when it said the object is not there.
+            # A refused signature or a forbidden bucket is the store failing, not the page.
+            missing = "HTTP 404" in str(exc)
+            return (404 if missing else 503), self._shell(
+                Page("Not found" if missing else "Pages", f"<p>{html.escape(str(exc))}</p>")
+            )
         # The page is already a complete document: it is returned as it was rendered, not
         # wrapped in the console shell, so what a person sees is what the run published.
         return 200, page

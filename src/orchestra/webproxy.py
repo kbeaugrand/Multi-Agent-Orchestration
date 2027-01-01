@@ -145,9 +145,13 @@ class _Handler(socketserver.BaseRequestHandler):
         host = parsed.group("host").strip("[]")
         port = int(parsed.group("port") or 443)
         allowed, reason = decide(self.proxy.rules, host, port)
-        self.proxy.record(
-            {"method": "CONNECT", "host": host, "port": port, "allowed": allowed, "reason": reason}
-        )
+        step = {"method": "CONNECT", "host": host, "port": port}
+        if not allowed and self.proxy.tunnels is not None:
+            other = self.proxy.tunnels(host, port)
+            if other is not None:
+                step["protocol"], reason = other
+                allowed = True
+        self.proxy.record({**step, "allowed": allowed, "reason": reason})
         if not allowed:
             client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             return
@@ -159,8 +163,11 @@ class _Handler(socketserver.BaseRequestHandler):
                                "reason": f"connection failed: {exc}"})
             return
         client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        threading.Thread(target=_relay, args=(client, upstream), daemon=True).start()
-        _relay(upstream, client)
+        outbound = threading.Thread(target=_relay, args=(client, upstream), daemon=True)
+        outbound.start()
+        with upstream:
+            _relay(upstream, client)
+            outbound.join(timeout=10)
 
     def _plain(
         self, client: socket.socket, method: str, target: str, headers: list[str], body: bytes
@@ -210,7 +217,10 @@ class Proxy:
         record: Callable[[dict[str, Any]], None],
         host: str = "127.0.0.1",
         port: int = 0,
+        tunnels: Callable[[str, int], tuple[str, str] | None] | None = None,
     ) -> None:
+        #: What else may be tunnelled: the enabled non-web protocols (#236). None means nothing.
+        self.tunnels = tunnels
         self.rules = rules
         self.record = record
         self._server = _Server((host, port), _Handler)

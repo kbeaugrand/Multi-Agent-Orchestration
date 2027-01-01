@@ -18,6 +18,8 @@ import json
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Generator
+from typing import Any
 from urllib.parse import urlparse
 
 from .base import Completion, Provider, ProviderError
@@ -173,4 +175,113 @@ class OpenAICompatibleProvider(Provider):
                 last_error = ProviderError(f"{tag}: {type(exc).__name__}: {exc}")
             if attempt < self.retries:
                 time.sleep(1.5 * (attempt + 1))
+        raise last_error or ProviderError(f"{tag}: provider call failed")
+
+    # -- streaming (#259) ----------------------------------------------------
+    def stream(
+        self,
+        *,
+        tag: str,
+        system: str,
+        user: str,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> Generator[str, None, dict[str, Any]]:
+        """Yield the answer as it is written, and return the usage when it ends.
+
+        ``yield`` gives the caller each delta in order; the ``return`` value is a dict the
+        caller turns into a :class:`Completion`. A stream that stops after the first delta
+        raises rather than retrying: a retry would repeat the text that already arrived.
+        """
+        chosen = model or (self.model_lead if tag == "plan" else self.model_worker)
+        if not chosen:
+            raise ProviderError(f"no model configured for {tag!r}")
+        payload: dict[str, Any] = {
+            "model": chosen,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": True,
+            # The last chunk carries the usage; a server that does not know the field says
+            # so with a 400 and we ask again without it.
+            "stream_options": {"include_usage": True},
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": _user_content(user, metadata)},
+            ],
+        }
+        effort = self.reasoning_by_tag.get(tag, "")
+        if effort:
+            payload["reasoning_effort"] = effort
+        headers = {"Content-Type": "application/json", "User-Agent": "orchestra-demo/0.1",
+                   "Accept": "text/event-stream"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        text: list[str] = []
+        usage: dict[str, Any] = {}
+        started = False
+        last_error: Exception | None = None
+        for attempt in range(self.retries + 1):
+            body = json.dumps(payload).encode("utf-8")
+            request = urllib.request.Request(  # noqa: S310
+                f"{self.base_url}/chat/completions", data=body, headers=headers, method="POST"
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout_s) as response:  # noqa: S310
+                    for raw in response:
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue  # a comment, a keep-alive, or the event name
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        if chunk.get("usage"):
+                            usage = chunk["usage"]
+                        for choice in chunk.get("choices") or []:
+                            piece = (choice.get("delta") or {}).get("content")
+                            if piece:
+                                started = True
+                                text.append(piece)
+                                yield piece
+                            if choice.get("finish_reason") == "length":
+                                raise ProviderError(
+                                    f"{tag}: the reply was cut at max_tokens={self.max_tokens} "
+                                    "(finish_reason=length); raise ORCH_LLM_MAX_TOKENS or the model's context"
+                                )
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:400]
+                last_error = ProviderError(f"{tag}: HTTP {exc.code} from {self.host}: {detail}")
+                if started:
+                    raise last_error from exc
+                dropped = False
+                if exc.code == 400 and "reasoning" in detail.lower() and "reasoning_effort" in payload:
+                    payload.pop("reasoning_effort", None)
+                    dropped = True
+                if exc.code == 400 and "stream_options" in detail.lower() and "stream_options" in payload:
+                    payload.pop("stream_options", None)
+                    dropped = True
+                if not dropped and exc.code in {400, 401, 403, 404}:
+                    raise last_error from exc
+                if not dropped:
+                    time.sleep(1.5 * (attempt + 1))
+                continue
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                last_error = ProviderError(f"{tag}: {type(exc).__name__}: {exc}")
+                if started:
+                    raise last_error from exc  # what arrived is the caller's; do not repeat it
+                if attempt < self.retries:
+                    time.sleep(1.5 * (attempt + 1))
+                continue
+            written = "".join(text)
+            tokens_in = int(usage.get("prompt_tokens") or 0)
+            return {
+                "model": str(usage.get("model") or chosen),
+                "tokens_in": tokens_in,
+                "tokens_out": int(usage.get("completion_tokens") or max(1, len(written) // CHARS_PER_TOKEN)),
+                "truncation_warning": _truncation_warning(tokens_in, system, user, tag),
+            }
         raise last_error or ProviderError(f"{tag}: provider call failed")

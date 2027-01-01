@@ -249,13 +249,34 @@ class Registry:
         return [{"ts": row["ts"], **json.loads(row["payload"])} for row in rows]
 
     def record_web_step(
-        self, *, host: str, port: int, method: str, allowed: bool, reason: str
+        self,
+        *,
+        host: str,
+        port: int,
+        method: str,
+        allowed: bool,
+        reason: str,
+        layer: str = "",
+        fix: str = "",
     ) -> None:
-        """One row per proxy decision: the host, the method, and why."""
+        """One row per proxy decision: the host, the method, and why.
+
+        A refusal also names the layer that refused it and the fix, when the caller knows them:
+        the console's Web page reads this table, and "refused" alone is the answer that sends a
+        person through four modules (#237).
+        """
         self.log(
             "web_step",
             None,
-            {"host": host, "port": port, "method": method, "allowed": allowed, "reason": reason},
+            {
+                "host": host,
+                "port": port,
+                "method": method,
+                "allowed": allowed,
+                "reason": reason,
+                "layer": layer,
+                "fix": fix,
+            },
         )
 
     def web_steps(self) -> list[dict[str, Any]]:

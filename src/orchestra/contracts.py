@@ -40,6 +40,11 @@ KNOWN_TOOLS: frozenset[str] = frozenset(
         "audit.classify",
         "code.run",
         "web.fetch",
+        # A mailbox is reached on its own protocol, and only with a grant (#236).
+        "mail.list",
+        "mail.search",
+        "mail.fetch",
+        "mail.send",
     }
 )
 
@@ -59,6 +64,13 @@ TOOL_DOCS: dict[str, str] = {
     ),
     "code.run": 'args {"script": "<python source>", "timeout_s": 30}: run Python offline in a scratch '
     "directory; returns exit code, stdout, stderr and created files",
+    "mail.list": 'args {"folder": "INBOX"}: the folders of the mailbox the contract grants',
+    "mail.search": 'args {"text": "invoice", "folder": "INBOX"}: message numbers whose text '
+    "matches, in a folder opened read-only",
+    "mail.fetch": 'args {"id": "12", "folder": "INBOX"}: one message, by number, read without '
+    "marking it seen",
+    "mail.send": 'args {"to": ["you@example.com"], "subject": "...", "body": "..."}: send to a '
+    "recipient the contract names, and to no other",
     "web.fetch": 'args {"url": "https://host/path", "method": "GET", "body": "", '
     '"content_type": "application/json", "selectors": {"password": "#pass"}, "submit": "#go", '
     '"credential": "<request id>"}: call one URL through the allowlisted proxy; returns '
@@ -144,6 +156,47 @@ def parse_unit_agent(raw: Any) -> UnitAgent | None:
     return UnitAgent(name=name, version=version)
 
 
+#: A hostname, and nothing that could become a URL, a path or a port smuggled in a name.
+HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+
+@dataclass(frozen=True)
+class ProtocolGrant:
+    """What a contract lets one unit do on one service, and nothing else (#236).
+
+    A grant names a declared protocol, the host and port it is reached on, the operations the
+    unit may ask for - a subset of what the declaration lists - and, for a sender, the exact
+    recipients. The credential is named by the request id the person answered on the vault
+    page; the value is never part of a contract.
+    """
+
+    protocol: str
+    host: str
+    port: int
+    operations: tuple[str, ...] = ()
+    recipients: tuple[str, ...] = ()
+    credential: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "protocol": self.protocol, "host": self.host, "port": self.port,
+            "operations": list(self.operations),
+        }
+        if self.recipients:
+            out["recipients"] = list(self.recipients)
+        if self.credential:
+            out["credential"] = self.credential
+        return out
+
+    def to_markdown(self) -> str:
+        what = f"`{self.protocol}://{self.host}:{self.port}`"
+        if self.operations:
+            what += " (" + ", ".join(self.operations) + ")"
+        if self.recipients:
+            what += " to " + ", ".join(self.recipients)
+        return what
+
+
 @dataclass(frozen=True)
 class TaskContract:
     id: str
@@ -157,6 +210,9 @@ class TaskContract:
     payload: Mapping[str, Any] = field(default_factory=dict)
     #: The stored agent this unit runs as (#198). None means the default worker.
     agent: UnitAgent | None = None
+    #: The services this unit may speak to on their own protocol (#236). Empty is the norm:
+    #: a unit reaches the web, and nothing else, unless its contract says so.
+    protocols: tuple[ProtocolGrant, ...] = ()
 
     # -- validation ---------------------------------------------------------
     def validate(self, *, installed_mcp: Iterable[str] = (), run_id: str = "") -> None:
@@ -205,6 +261,7 @@ class TaskContract:
                 problems.append(f"acceptance criterion too vague: {criterion!r}")
         if not self.allowed_tools:
             problems.append("allowed_tools must list the tools the worker may use")
+        problems.extend(protocol_problems(self.protocols))
         # Bare names are the contract with the caller (`sqlite-readonly`); a caller that
         # hands over the catalogue form (`mcp:sqlite-readonly`) is normalised here rather
         # than producing `mcp:mcp:...`. The allowlist only ever comes from the installed
@@ -248,6 +305,7 @@ class TaskContract:
                 kind=str(raw.get("kind", "generic")),
                 payload=dict(raw.get("payload", {})),
                 agent=parse_unit_agent(raw.get("agent")),
+                protocols=parse_protocol_grants(raw.get("protocols", ())),
             )
         except TypeError as exc:
             raise ContractError(f"malformed contract: {exc}") from exc
@@ -266,6 +324,7 @@ class TaskContract:
             "kind": self.kind,
             "payload": dict(self.payload),
             **({"agent": self.agent.as_dict()} if self.agent else {}),
+            **({"protocols": [grant.as_dict() for grant in self.protocols]} if self.protocols else {}),
         }
 
     def to_markdown(self) -> str:
@@ -280,6 +339,11 @@ class TaskContract:
         ]
         if self.depends_on:
             lines.append(f"- **Depends on**: {', '.join(f'`{d}`' for d in self.depends_on)}")
+        if self.protocols:
+            # Shown in the plan, so a person sees the mailbox a run may read before it does.
+            lines.append(
+                "- **Protocols**: " + "; ".join(grant.to_markdown() for grant in self.protocols)
+            )
         if self.agent:
             # The plan says who runs each unit, so a person can see it before the run spends
             # tokens and correct it (#198). It is shown, not waited on.
@@ -288,6 +352,93 @@ class TaskContract:
         lines.append("- **Acceptance**:")
         lines.extend(f"  - {c}" for c in self.acceptance)
         return "\n".join(lines)
+
+
+def parse_protocol_grants(raw: Any) -> tuple[ProtocolGrant, ...]:
+    """Read the ``protocols`` field of a contract: a list of grants, or nothing."""
+    if not raw:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ContractError("protocols must be a list of grants")
+    grants: list[ProtocolGrant] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            raise ContractError("each protocol grant must be an object")
+        unknown = set(item) - {"protocol", "host", "port", "operations", "recipients", "credential"}
+        if unknown:
+            raise ContractError(f"a protocol grant may not name {sorted(unknown)}")
+        try:
+            grants.append(
+                ProtocolGrant(
+                    protocol=str(item.get("protocol", "")).strip().lower(),
+                    host=str(item.get("host", "")).strip().lower(),
+                    port=int(item.get("port", 0) or 0),
+                    operations=tuple(str(op).strip().lower() for op in item.get("operations", ())),
+                    recipients=tuple(str(address).strip() for address in item.get("recipients", ())),
+                    credential=str(item.get("credential", "")).strip(),
+                )
+            )
+        except (TypeError, ValueError) as exc:
+            raise ContractError(f"malformed protocol grant: {exc}") from exc
+    return tuple(grants)
+
+
+def protocol_problems(grants: Iterable[ProtocolGrant]) -> list[str]:
+    """Every way a grant can be wrong, in the words the lead has to correct it with.
+
+    The declaration is the authority, not this function: the operations must be ones the
+    protocol lists, the port one it uses, and a sender must name its recipients, because
+    "send to anyone" is the one thing a contract must never be able to say.
+    """
+    from .protocols import DECLARED
+
+    problems: list[str] = []
+    declared = {protocol.name: protocol for protocol in DECLARED}
+    seen: set[tuple[str, str, int]] = set()
+    for grant in grants:
+        label = f"{grant.protocol or 'no protocol'}://{grant.host}:{grant.port}"
+        declaration = declared.get(grant.protocol)
+        if declaration is None:
+            problems.append(
+                f"protocols: {grant.protocol or 'no protocol'} is not a declared protocol "
+                f"(one of {', '.join(sorted(declared))})"
+            )
+            continue
+        if grant.protocol in {"http", "https"}:
+            problems.append(f"protocols: {label} is the web; use the web tools and web_hosts")
+            continue
+        if not HOST_RE.match(grant.host or ""):
+            problems.append(f"protocols: {label} needs a plain hostname, not a URL")
+        if grant.port not in declaration.ports:
+            problems.append(
+                f"protocols: {label} is not a port {grant.protocol} uses "
+                f"({', '.join(str(number) for number in declaration.ports)})"
+            )
+        if not grant.operations:
+            problems.append(f"protocols: {label} names no operation")
+        for operation in grant.operations:
+            if not declaration.allows(operation):
+                problems.append(
+                    f"protocols: {label} may not {operation}; {grant.protocol} lists "
+                    f"{', '.join(declaration.operations)}"
+                )
+        if grant.operations and declaration.fields and not grant.credential:
+            problems.append(
+                f"protocols: {label} needs a credential request id, because {grant.protocol} "
+                f"asks for {', '.join(declaration.fields)}"
+            )
+        if "send" in grant.operations and not grant.recipients:
+            problems.append(f"protocols: {label} sends, so it must name the recipients")
+        if "send" not in grant.operations and grant.recipients:
+            problems.append(f"protocols: {label} does not send, so it must not name recipients")
+        for address in grant.recipients:
+            if "@" not in address or any(char.isspace() for char in address):
+                problems.append(f"protocols: {address!r} is not an email address")
+        key = (grant.protocol, grant.host, grant.port)
+        if key in seen:
+            problems.append(f"protocols: {label} is granted twice")
+        seen.add(key)
+    return problems
 
 
 def validate_plan(

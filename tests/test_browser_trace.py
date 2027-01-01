@@ -82,6 +82,23 @@ class WorkerTraceTest(unittest.TestCase):
         self.assertEqual(line["images"], [])
 
 
+    def test_a_refused_call_keeps_the_layer_and_the_fix(self) -> None:
+        answer = {"server": "webactions", "tool": "webactions", "result": {}, "images": [],
+                  "exit_code": 0, "duration_s": 0.1}
+        self.toolbox._record_browser_step(  # noqa: SLF001
+            "webactions", "refused", {"url": "https://shop.example.com", "reason": "403 then 500"},
+            answer, layer="answer", fix="open shop.example.com in a browser",
+        )
+        line = json.loads(
+            (self.workspace / "runs" / "r1" / "artifacts" / "web" / "steps.jsonl")
+            .read_text()
+            .splitlines()[0]
+        )
+        self.assertEqual(line["layer"], "answer")
+        self.assertEqual(line["fix"], "open shop.example.com in a browser")
+        self.assertEqual(line["reason"], "403 then 500")
+
+
 class ReportSectionTest(unittest.TestCase):
     def test_the_report_lists_the_actions_and_the_screenshots(self) -> None:
         report = render_report(
@@ -105,6 +122,19 @@ class ReportSectionTest(unittest.TestCase):
         self.assertIn("browser_navigate", report)
         self.assertIn("http://pages/", report)
         self.assertIn("`runs/r1/web/a.png`", report)
+
+    def test_a_refused_step_is_reported_with_its_layer_and_fix(self) -> None:
+        report = render_report(
+            run_id="r1", task="audit", status="failed", plan_markdown="| unit |",
+            tasks=[], verdicts=[], metrics={}, skill=None,
+            web={"steps": [{"unit": "u1", "tool": "webactions", "target": "shop.example.com",
+                            "exit_code": 0, "duration_ms": 90, "images": [],
+                            "layer": "allowlist",
+                            "fix": "add shop.example.com to ORCH_WEB_ALLOWED_HOSTS"}],
+                  "images": []},
+        )
+        self.assertIn("layer `allowlist`", report)
+        self.assertIn("add shop.example.com to ORCH_WEB_ALLOWED_HOSTS", report)
 
     def test_a_run_that_never_opened_a_browser_has_no_section(self) -> None:
         report = render_report(

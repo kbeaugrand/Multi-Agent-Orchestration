@@ -64,6 +64,39 @@ The lead gets one repair round: the rejection message is sent back to the model 
 the plan request. A second invalid plan fails the run before anything is spawned,
 which is the point - a bad plan must not cost a wave of processes.
 
+## A unit reaches a service only if its contract says so
+
+A contract can name the services a unit may speak to on their own protocol (#236). The field is
+`protocols`, a list of grants, and it is absent from almost every contract:
+
+```json
+"protocols": [
+  {"protocol": "imap", "host": "imap.example.com", "port": 993,
+   "operations": ["list", "search", "fetch"], "credential": "REQID"},
+  {"protocol": "smtp", "host": "smtp.example.com", "port": 587,
+   "operations": ["send"], "recipients": ["you@example.com"], "credential": "REQID"}
+]
+```
+
+The protocol's own declaration is the authority, so validation only has to check that the grant
+stays inside it:
+
+- the protocol must be one this repository declares (`imap`, `smtp`; the web is not a grant -
+  a unit reaches the web with `web.fetch` and `web_hosts`, which have their own allowlist);
+- the port must be one the protocol uses, and the host must be a plain hostname - a URL, a path
+  or a port smuggled into the name is refused;
+- the operations must be ones the declaration lists, so `store` and `expunge` cannot appear in a
+  contract at all;
+- a grant that sends must name its recipients, and a grant that does not send must not: "send to
+  anyone" is the one thing a contract must never be able to say;
+- a protocol that asks for a login needs a credential request id - the one the person answered on
+  the page that writes the vault (#229). The value is never part of a contract;
+- a field a grant invents (`password`, `token`, ...) is refused, and the same service cannot be
+  granted twice.
+
+The grant is shown in the plan the run writes, so a person sees the mailbox a run may read before
+it reads it.
+
 ## Dependencies are a scheduling fact, not a chat
 
 `depends_on` does not create a conversation. The registry simply refuses to hand a

@@ -195,10 +195,17 @@ class S3Client:
         try:
             with self._open(request, timeout=self.config.timeout_s):
                 return
-        except (urllib.error.HTTPError, urllib.error.URLError, OSError):
-            # A bucket that already exists, or a store that refuses the call, is not a
-            # reason to stop: the PUT that follows says what actually went wrong.
+        except urllib.error.HTTPError:
+            # A bucket that already exists, or a store that refuses this call, is not a reason to
+            # stop here: the PUT that follows says what actually went wrong.
             return
+        except (urllib.error.URLError, OSError) as exc:
+            # A store that is not listening is not a bucket that exists (#292). Swallowing this
+            # made the init container report success while nothing had been created, and the
+            # registry that waits for it then started against an empty store.
+            raise PublishError(
+                f"cannot reach the store at {self.config.endpoint}: {exc}"
+            ) from exc
 
     @staticmethod
     def _reason(exc: urllib.error.HTTPError) -> str:

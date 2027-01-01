@@ -69,8 +69,16 @@ produce files, the verifier judges files, and the skill writer packages what wor
 6. **Package.** For an audit run, the skill writer turns the traces (what was
    produced, which defects were found) into a skill folder and runs the acceptance
    gate. The report, metrics, registry snapshot and event log are written next to
-   the artifacts, and the lead's final chat message carries the accepted
-   deliverables of the units nothing depends on.
+   the artifacts.
+7. **Answer.** The lead writes the reply to the person from the accepted results,
+   what failed and what was refused - in the person's language, answering the
+   question in its first sentence. The text is judged before it is shown
+   (`answer.py`): empty or status-only answers, verbatim copies of a unit's report,
+   the wrong language, and paths the run did not produce are refused, and the lead
+   is asked once more with the reason. Both attempts land in the catalog, the
+   verdict in the registry. If the model cannot answer at all, the composed
+   material is the answer, so a run never ends with an empty screen. That one
+   string is the CLI session's answer, the run page's answer and the chat's answer.
 
 ## Why one process per unit
 

@@ -1351,8 +1351,33 @@ def _talk(client: Any, run_id: str, first: dict[str, Any] | None = None) -> str:
     from .console_link import render, reply_for
 
     pending: dict[str, Any] | None = None
+    streaming = False
+
+    written: list[str] = []
+
+    def show(message: dict[str, Any]) -> None:
+        """Print one message; a streamed piece continues the line it started (#259).
+
+        A `say` that repeats what was just streamed is the same sentence a second time: the
+        pieces are the display, the `say` is the turn. It is printed once.
+        """
+        nonlocal streaming
+        if message.get("type") == "token":
+            print(str(message.get("text", "")), end="", flush=True)
+            written.append(str(message.get("text", "")))
+            streaming = True
+            return
+        if streaming:
+            print(flush=True)
+            streaming = False
+        said = "".join(written).strip()
+        written.clear()
+        if message.get("type") == "say" and said and said == str(message.get("text", "")).strip():
+            return
+        print(render(message), flush=True)
+
     if first is not None:
-        print(render(first), flush=True)
+        show(first)
         if first.get("type") == "say" and first.get("final"):
             return TALK_REPLIED
         pending = first if first.get("type") in {"ask", "validate"} else None
@@ -1365,7 +1390,7 @@ def _talk(client: Any, run_id: str, first: dict[str, Any] | None = None) -> str:
                     return TALK_CLOSED
                 if message is None:
                     return TALK_CLOSED
-                print(render(message), flush=True)
+                show(message)
                 if message.get("type") == "say" and message.get("final"):
                     return TALK_REPLIED
                 pending = message if message.get("type") in {"ask", "validate"} else None
@@ -1395,6 +1420,7 @@ def _cmd_webproxy(args: argparse.Namespace) -> int:
     """Run the allowlist proxy. Every decision is one JSON line on stdout."""
     import json as _json
 
+    from .protocols import tunnel_rule
     from .webproxy import Proxy, parse_allowlist
 
     rules = parse_allowlist(os.environ.get("ORCH_WEB_ALLOWED_HOSTS", ""))
@@ -1406,6 +1432,7 @@ def _cmd_webproxy(args: argparse.Namespace) -> int:
         # network; it is not published, so this is not an exposure.
         host=host or "0.0.0.0",  # noqa: S104
         port=int(port or 3128),
+        tunnels=tunnel_rule(),
     )
     if not rules:
         print("webproxy: empty ORCH_WEB_ALLOWED_HOSTS, every host is refused", flush=True)

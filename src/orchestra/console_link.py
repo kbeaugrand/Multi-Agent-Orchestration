@@ -46,7 +46,7 @@ MODE = 0o600
 TOKEN_BYTES = 32
 HELLO = "hello"
 PERSON_TYPES = {"message", "answer", "approve", "deny"}
-ORCHESTRATOR_TYPES = {"say", "ask", "progress", "validate", "done", "history"}
+ORCHESTRATOR_TYPES = {"say", "ask", "progress", "validate", "done", "history", "token", "status"}
 
 
 class ConsoleLinkError(RuntimeError):
@@ -134,7 +134,9 @@ class Session:
     def send(self, message: dict[str, Any]) -> None:
         if message.get("type") not in ORCHESTRATOR_TYPES:
             raise ConsoleLinkError(f"the orchestrator cannot send {message.get('type')!r}")
-        if self.transcript is not None and message.get("type") != "history":
+        # A streamed piece is a display, not a turn: a transcript of it would be thousands of
+        # half-words in the conversation, and the finished `say` already carries the text.
+        if self.transcript is not None and message.get("type") not in {"history", "token", "status"}:
             self.transcript.append("orchestrator", message)
         with self._lock:
             try:
@@ -144,6 +146,14 @@ class Session:
 
     def say(self, text: str) -> None:
         self.send({"type": "say", "text": text})
+
+    def status(self, text: str, *, step: str = "") -> None:
+        """Where the run is, in words (#259): a line to read, not a turn of the conversation."""
+        self.send({"type": "status", "text": text, "step": step})
+
+    def token(self, text: str, *, phase: str = "") -> None:
+        """One piece of an answer as it is written (#259): printed, never stored as a turn."""
+        self.send({"type": "token", "text": text, "phase": phase})
 
     def progress(self, unit: str, state: str, **extra: Any) -> None:
         self.send({"type": "progress", "unit": unit, "state": state, **extra})
@@ -448,6 +458,11 @@ def render(message: dict[str, Any]) -> str:
         return "--- earlier in this session ---\n" + "\n".join(lines)
     if kind == "say":
         return str(message.get("text", ""))
+    if kind == "status":
+        return f"· {message.get('text', '')}"
+    if kind == "token":
+        # The caller prints this one without a newline: a rendered line would break the flow.
+        return ""
     if kind == "progress":
         unit = message.get("unit", "")
         state = message.get("state", "")

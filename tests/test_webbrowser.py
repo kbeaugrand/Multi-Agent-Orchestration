@@ -45,6 +45,29 @@ def _sidecar(proxy: str) -> ThreadingHTTPServer:
     return server
 
 
+class LayerTest(unittest.TestCase):
+    """The browser refuses with the same vocabulary as the fetch (#237)."""
+
+    def _browser(self, endpoint: str = "http://browser:8000") -> WebBrowser:
+        return WebBrowser(
+            endpoint, rules=parse_allowlist("example.com"), proxy="proxy:3128",
+            run_dir=Path(tempfile.mkdtemp()),
+        )
+
+    def test_a_host_outside_the_allowlist_is_the_allowlist_layer(self) -> None:
+        with self.assertRaises(WebRefused) as raised:
+            self._browser()._decide("https://evil.example/", "GET")
+        self.assertEqual(raised.exception.layer, "allowlist")
+        self.assertIn("ORCH_WEB_ALLOWED_HOSTS", raised.exception.fix)
+        self.assertEqual(raised.exception.target, "evil.example:443")
+
+    def test_no_endpoint_is_the_tool_layer(self) -> None:
+        with self.assertRaises(WebRefused) as raised:
+            self._browser(endpoint="")._post("/open", {})
+        self.assertEqual(raised.exception.layer, "tool")
+        self.assertIn("ORCH_WEB_ENDPOINT", raised.exception.fix)
+
+
 class WebBrowserTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

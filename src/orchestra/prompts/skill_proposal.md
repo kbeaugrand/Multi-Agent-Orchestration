@@ -30,3 +30,13 @@ Return Markdown only, no prose around it, in exactly this shape:
 Rules: the description must start with "Use when"; at least two numbered steps; the Evidence
 section must name the run and at least one unit that was accepted. Write only what the
 evidence shows - if the run proves nothing reusable, return `{"skip": "why"}` instead.
+
+## A directive: no run, the person's own words
+
+When the evidence has a `source` of `repeated_answer` or `standing_instruction`, there is no run
+and no unit to name. Write the procedure from the question and the `answers`, keep the same shape,
+and make the Evidence section quote the evidence's `signature` exactly as given, unchanged:
+
+    ## Evidence
+
+    - from: <signature>

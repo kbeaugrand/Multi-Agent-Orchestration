@@ -327,6 +327,32 @@ class RuntimeContextTest(_Base):
         self.assertEqual(self.lead.plan(), "Bonjour !")
 
 
+    def test_the_answer_names_the_layer_that_refused_a_web_call(self) -> None:
+        self.lead.web = {
+            "steps": [
+                {"unit": "facts", "tool": "webactions", "target": "shop.example.com",
+                 "layer": "answer", "fix": "open shop.example.com and read what it says"},
+                {"unit": "facts", "tool": "fetch", "target": "api.example.com:443",
+                 "layer": "allowlist", "fix": "add api.example.com to ORCH_WEB_ALLOWED_HOSTS"},
+                {"unit": "facts", "tool": "fetch", "target": "ok.example.com:443"},
+            ],
+            "images": [],
+            "error": "",
+        }
+        note = self.lead._web_refusal_note()  # noqa: SLF001
+        # Outermost first, so the answer reads as the chain a person has to walk.
+        self.assertLess(note.index("**allowlist**"), note.index("**answer**"))
+        self.assertIn("api.example.com:443", note)
+        self.assertIn("add api.example.com to ORCH_WEB_ALLOWED_HOSTS", note)
+        self.assertIn("open shop.example.com and read what it says", note)
+        self.assertNotIn("ok.example.com", note)
+
+    def test_an_answer_with_no_web_refusal_adds_nothing(self) -> None:
+        self.lead.web = {"steps": [{"tool": "webactions", "target": "ok.example.com"}],
+                         "images": [], "error": ""}
+        self.assertEqual(self.lead._web_refusal_note(), "")  # noqa: SLF001
+
+
 class FinalAnswerTest(_Base):
     def test_the_answer_shows_the_accepted_result_and_names_what_failed(self) -> None:
         def unit(uid: str, depends_on: list[str]) -> dict:

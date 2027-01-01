@@ -28,9 +28,11 @@ class DependabotTest(unittest.TestCase):
             self.assertIn(f"package-ecosystem: {ecosystem}", self.body)
 
     def test_the_images_compose_runs_are_watched(self) -> None:
-        # One entry reads `docker/` (the Dockerfile stages) and one reads `/` (compose.yaml names
-        # verdaccio, seaweedfs, neo4j and openbao by tag).
+        # One entry reads `docker/` (the Dockerfile stages), one reads `/` with the compose
+        # ecosystem: `docker` alone only looks at Dockerfiles and Kubernetes manifests, and an
+        # entry for `/` failed with "No Dockerfiles nor Kubernetes YAML found in /".
         self.assertIn('directory: "/docker"', self.body)
+        self.assertIn("package-ecosystem: docker-compose", self.body)
         self.assertIn('directory: "/"', self.body)
 
     def test_updates_are_weekly_and_limited(self) -> None:

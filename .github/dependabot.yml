@@ -41,8 +41,10 @@ updates:
     labels: ["dependencies", "docker"]
 
   # The images compose runs as services (verdaccio, seaweedfs, neo4j, openbao) are named by tag
-  # in compose.yaml, which is the file this entry reads.
-  - package-ecosystem: docker
+  # in compose.yaml. The `docker` ecosystem reads Dockerfiles and Kubernetes manifests only - an
+  # entry for `/` failed with "No Dockerfiles nor Kubernetes YAML found in /" - so the compose
+  # file has its own ecosystem.
+  - package-ecosystem: docker-compose
     directory: "/"
     schedule:
       interval: weekly

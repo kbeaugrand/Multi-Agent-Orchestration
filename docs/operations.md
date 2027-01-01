@@ -4,28 +4,91 @@
 
 | Command | What it does |
 | --- | --- |
-| `make demo` | Run the demo locally, no Docker, no network, no key |
-| `make test` | 46 unit and end-to-end tests |
+| `make demo` | Run the demo in the container, offline: it is the only way a run happens (`demo` is an alias of `docker-demo`) |
+| `make test` | The full suite, end-to-end runs included |
 | `make lint` / `make typecheck` | ruff and mypy |
-| `make isolation` | Sandbox assertions on the host |
+| `python3 -m orchestra isolation-check` | Sandbox assertions on the host, no Docker |
 | `make docker-build` | Build the hardened image |
 | `make docker-demo` | Run the demo in the container (`--profile demo`; `docker compose up` runs no task) |
 | `make docker-check` | Prove the container isolation from inside |
 | `make docker-llm` | Run against the model configured in `.env` (LM Studio profile) |
 | `docker compose --profile llm run --rm orchestra-llm-cli netcheck` | Show what the container can actually reach |
-| `make netcheck` | Same probe, without Docker |
+| `python3 -m orchestra netcheck` | The same probe as above, on the host and without Docker |
 | `docker compose --profile demo run --rm orchestra-cli catalog` | Sessions, agents, skills and the chain head |
-| `make docker-up` | The stack, with the read-only console on http://127.0.0.1:8080 |
+| `make docker-up` | The stack, with the console on http://127.0.0.1:8080 |
 | `orchestra serve` | Start the stack the way `chat --start` does, print the console URL, and return with the services still up |
 | `orchestra serve --local [--workspace PATH]` | The console over a directory on this machine, in the foreground (`ORCH_WORKSPACE`, `/workspace` by default) |
 | `orchestra stack status` | Which stack services are running, and what to run when one is not |
 | `orchestra stack rebuild [--no-cache]` | Rebuild every image, including the ones behind a profile, then start the stack |
-| `docker compose --profile demo run --rm orchestra-cli export --out /workspace/console` | The console as static HTML |
-| `make docker-export` | Same, from inside the isolated container |
+| `docker compose --profile demo run --rm orchestra-cli export --out /workspace/console` | The console as static HTML, written by the isolated container |
 | `python -m orchestra report --run-id <id>` | Print a finished run's report |
 | `python -m orchestra skills` | List generated skills and rejected candidates |
 | `python -m orchestra reindex-memory [--force] [--dry-run]` | Embed into the vector index the graph nodes it lacks (semantic memory) |
 | `python -m orchestra recall "<task>"` | Show what semantic recall would give a task, with its sources |
+
+### Every command, and which ones are yours
+
+`orchestra --help` lists 33 commands and the table above is the handful a person actually types. The
+rest are not a second interface: a container never runs `orchestra <command>`. Each image stage
+runs `python -m orchestra.entrypoints.<name>`, a module that does exactly one thing, and the agent
+image's own command is `orchestra run`. The commands below exist so that a person can do, by hand,
+what a container does on its own - which is what you want at 2 a.m. when one of them misbehaves.
+
+**Run and talk**
+
+| Command | What it does |
+| --- | --- |
+| `orchestra run` | Plan and execute the demo task (the agent image's default command) |
+| `orchestra demo` | The canned demo task, one command, nothing to configure |
+| `orchestra chat` | Attach to the session that is running |
+| `orchestra session` | Start a run and talk to it, in this process |
+| `orchestra assistant` | Talk to a running orchestrator without starting one |
+| `orchestra serve` | The console, in the foreground (`--local` for a directory on this machine) |
+| `orchestra stack status` / `rebuild` | Is the stack up; rebuild every image and start it |
+
+**Look at what happened**
+
+| Command | What it does |
+| --- | --- |
+| `orchestra report` | A finished run's report |
+| `orchestra skills` | Generated skills and the candidates that were rejected |
+| `orchestra catalog` | Sessions, agents, skills and the chain head |
+| `orchestra export` | The console as static HTML |
+| `orchestra memory` | List, add, trace or verify long-term memory |
+| `orchestra recall` | What semantic memory finds for a task |
+| `orchestra reindex-memory` | Embed what the vector index lacks, discard what it should not hold |
+| `orchestra schedule` | Manage scheduled requests |
+| `orchestra mcp` | Search, install and call MCP servers |
+| `orchestra vault` | List secret names, or check for leaks |
+
+**Check the guarantees**
+
+| Command | What it does |
+| --- | --- |
+| `orchestra netcheck` | What the container can reach, and what it cannot |
+| `orchestra isolation-check` | Assert the sandbox and container guarantees |
+| `orchestra roles` | What each container role mounts and may join |
+| `orchestra exec` | Run a script the way an agent would, with the same limits |
+| `orchestra web` | Open a page through the browser sidecar, the way a unit does |
+| `orchestra publish` | Render a run's page and put it in the store |
+| `orchestra store-identities` | Write the store's identities file from `.env` |
+
+**What a container runs, which you can run too**
+
+Each of these reproduces one step of the stack by hand. "Started by" is what does the same thing on
+its own, so that a failure has somewhere to be compared against.
+
+| Command | What it does | Started by |
+| --- | --- | --- |
+| `orchestra lead` | Run the lead of one existing run, in its own container | the `trigger` service, as a container from the `orchestra` image |
+| `orchestra skill` | Propose a skill for one run | the trigger, after a run ends |
+| `orchestra agent` | Propose an agent for one run | the trigger, after a run ends |
+| `orchestra curation` | Review one run's memory links | the trigger, when memory review is on |
+| `orchestra trigger` | The trigger loop: queue in, containers out | the `trigger` service |
+| `orchestra scheduler` | The scheduler loop: a clock, a queue | the `scheduler` service |
+| `orchestra launcher` | Serve the socket a container uses to start another container | the `run-supervisor` service, which opens it in process |
+| `orchestra webproxy` | The allowlist proxy every browser request goes through | the `webproxy` service |
+| `orchestra model-relay` | Relay the internal model network to `ORCH_BASE_URL` | the `modelrelay` service, in the `llm` profile |
 
 ## Configuration
 
@@ -114,6 +177,112 @@ and excluded keys and reports failures. `--force` re-embeds all eligible nodes.
 `recall` previews just the semantic part, not the named and recent supplements.
 Check the `semantic_recalled` event for candidate, judged, rejected and expanded counts.
 
+### Everything else the code reads
+
+The tables above are what a person sets to change a run. These are the rest of the settings
+`src/orchestra` reads: the console, the services, and the paths `compose.yaml` fills in. A row
+that says "set by Compose" is a value the stack owns - changing it in `.env` is how a deployment
+moves it, not how a run is tuned.
+
+#### The console and the conversation
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_CONSOLE` | `0` | `1` opens a console for the run; the chat client sets it, a plain run does not |
+| `ORCH_CHAT_SESSION` | none | Every request of one conversation carries the same value, so the run sees one thread rather than several |
+| `ORCH_CONSOLE_SOCKET` | none | The console's socket path, set by the launcher inside a container |
+| `ORCH_CONSOLE_TIMEOUT_S` | `300` | How long a client waits for the console to answer before giving up |
+| `ORCH_CONSOLE_PORT` | `8080` | The host port the console is published on, loopback only |
+| `ORCH_CLI_RUN_TIMEOUT_S` | `3600` | Wall clock of one `chat` conversation before it is stopped; a value under 60 s is refused |
+| `ORCH_SCHEDULE_DIR` | none | Where the console writes a scheduled request, set by Compose |
+| `ORCH_SCHEDULE_FIRED_DIR` | none | Where the scheduler records what it already fired, set by Compose |
+
+#### Memory and Neo4j
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_MEMORY` | `1` | `0` turns memory off entirely: no graph, no recall, and the run says so when asked |
+| `ORCH_MEMORY_DIR` | none | Directory the file-backed memory uses when there is no graph |
+| `ORCH_NEO4J_URL` | none | Neo4j's HTTP endpoint; without it and `ORCH_NEO4J_PASSWORD`, memory commands say there is nothing to index |
+| `ORCH_NEO4J_USER` | `neo4j` | Neo4j user |
+| `ORCH_NEO4J_PASSWORD` | none | Neo4j password; in Compose it comes from `.env` and the service is not reachable without it |
+| `ORCH_NEO4J_DATABASE` | `neo4j` | Database name |
+| `ORCH_NEO4J_TIMEOUT` | `10` | Seconds one Neo4j call may take |
+| `ORCH_SKILL_MATCH_MIN` | `0.35` | How close a stored skill has to be to the task before it is offered to a plan |
+
+#### Object storage: pages, the shared area, the registry
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_S3_ACCESS_KEY` / `ORCH_S3_SECRET_KEY` | none | The orchestrator's own identity; Compose refuses to start without them |
+| `ORCH_S3_CONSOLE_ACCESS_KEY` / `ORCH_S3_CONSOLE_SECRET_KEY` | none | The console's identity: read-only, and a different pair on purpose |
+| `ORCH_S3_BUCKET` | `pages` | Bucket published run pages are written to |
+| `ORCH_S3_REGION` | `us-east-1` | Region the client signs with; SeaweedFS does not care, the signature does |
+| `ORCH_S3_TIMEOUT` | `10` | Seconds one store call may take |
+| `ORCH_S3_DEBUG` | unset | Set to anything to log the store client's requests |
+| `ORCH_SHARED_PREFIX` | per run | The run's prefix in the shared area, set by the supervisor |
+| `ORCH_SHARED_WRITE_PREFIX` | per unit | The prefix a unit may write, set by the supervisor; a sibling's prefix is refused |
+| `ORCH_SHARED_QUOTA_BYTES` | `ORCH_WRITE_QUOTA_MB` | Bytes the shared area accepts for a run; the run's write quota is the default |
+
+#### The vault
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_VAULT_URL` | none | OpenBao's address; without it and `ORCH_VAULT_TOKEN`, vault commands say there is no vault |
+| `ORCH_VAULT_TOKEN` | none | The token the orchestrator reads with. Never written to a run's artifacts |
+| `ORCH_VAULT_FILE` | none | A file of `NAME=value` secrets, for a deployment with no OpenBao |
+| `ORCH_VAULT_MOUNT` | `secret` | The KV mount secrets are read from |
+| `ORCH_VAULT_POLICY` | `/openbao/config/openbao-policy.hcl` | The policy file `vault setup` applies |
+| `ORCH_VAULT_ROOT_TOKEN` | none | The root token `vault setup` uses for its two calls; never stored |
+| `ORCH_VAULT_REQUEST_URL` | `http://127.0.0.1:8099` | Where a person fills a credential request (#312) |
+
+#### The web, the browser, and what a model may see
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_WEB_ENDPOINT` | none | The browser sidecar's `host:port`; without it a browser action says to start the sidecar |
+| `ORCH_WEB_PROXY` | none | The proxy every browser request goes through |
+| `ORCH_WEB_ALLOWED_HOSTS` | none | The proxy's allowlist; empty means every host is refused |
+| `ORCH_WEB_FALLBACK` | `browser` | `off` turns the browser fallback off, so a refused API stays refused instead of opening a page |
+| `ORCH_NET_PROTOCOLS` | `web` | Which protocols this deployment enables (`web`, `imap`, `smtp`); an upgrade never opens a mailbox port by itself |
+| `ORCH_VISION_IMAGES` | `0` | `1` sends screenshots to the model; off by default because they cost tokens |
+| `ORCH_VISION_MAX_IMAGES` | `2` | How many screenshots go with one call |
+
+#### Execution and the sandbox
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_EXEC_TIMEOUT_S` | `30` | How long `code.run` may take, enforced by the parent and by `RLIMIT_CPU` |
+| `ORCH_UNIT_DIR` | none | The unit's own directory inside its container, set by the supervisor |
+| `ORCH_AGENT_UID` / `ORCH_AGENT_GID` | `10001` | The uid and gid agent code runs as |
+
+#### Containers and the launcher
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_QUEUE_DIR` | none | The trigger queue; a run without a container runtime refuses rather than running in process |
+| `ORCH_BROKER_DIR` | `ORCH_QUEUE_DIR/broker` | Where a container's requests to the launcher are written |
+| `ORCH_LAUNCHER_SOCKET` | none | The launcher's socket, when it is the thing starting containers |
+| `ORCH_LAUNCHER_IMAGE` | `orchestra-demo:local` | The image a unit runs in |
+| `ORCH_LEAD_NETWORKS` | `memory,secrets,storage` | The networks the lead may join; empty means it cannot start |
+| `ORCH_QUEUE_VOLUME` | `multi-agent-orchestration_queue` | Compose's volume for the queue |
+| `ORCH_WORKSPACE_VOLUME` | `multi-agent-orchestration_workspace` | Compose's volume for the workspace |
+| `ORCH_NETWORK_PREFIX` | `multi-agent-orchestration` | Prefix of the networks the launcher creates |
+| `ORCH_HOST_INPUTS` | none | The host path of the read-only inputs, for a deployment whose paths differ from the container's |
+
+#### Models, agents and approvals
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_REASONING_LEAD` | `high` | Reasoning effort for the lead, where the provider supports it |
+| `ORCH_REASONING_WORKER` | `medium` | For a worker |
+| `ORCH_REASONING_VERIFIER` | `high` | For the verifier |
+| `ORCH_REASONING_SKILL` | `low` | For the skill writer |
+| `ORCH_PICK_AGENTS` | `1` | `0` stops the lead from choosing a stored specialist agent |
+| `ORCH_MCP_REQUIRE_APPROVAL` | on | `0` installs an MCP server without asking; the registry still only holds what was approved |
+| `ORCH_CREDENTIAL_WAIT_S` | `300` | How long a plan waits for a person to fill a credential request; `0` never waits, which is what an unattended deployment wants |
+| `ORCH_REGISTRY_TOKEN_FILE` | `/verdaccio/storage/publish-token` | Where the publisher's own credential is written |
+
 ## What a run leaves behind
 
 ```
@@ -195,6 +364,32 @@ than failing the page. That is deliberate, a viewer must not take the console do
 means a page of zeros is a read failure rather than an empty history: `orchestra catalog` reads
 the same file and reports the error instead of the zeroes.
 
+### What a person sees while a run is going
+
+Two things arrive before the run ends, and both are recorded, so a page opened afterwards can
+replay them.
+
+**The answer as it is written.** The lead streams its two long model calls - the plan, and an
+answer written from a procedure - and each piece is a `token` event in the run's
+`registry.sqlite`. A terminal attached with `orchestra chat` prints the pieces as they arrive and
+prints the finished sentence once; a run page that is still going shows them under *Writing now*.
+A stream that stops halfway keeps what arrived and says why it stopped, and a plan stream that
+stops is asked again without one rather than failing the run.
+
+**Where the run is, in words.** One short sentence, written by the non-reasoning model, saying
+what is happening now and what is left. Two settings decide when it is written:
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `ORCH_MODEL_STATUS` | `ORCH_MODEL_WORKER` | the model that writes the line. Point it at a small, fast model: it describes work already done, so thinking hard about it buys nothing |
+| `ORCH_STATUS_EVERY_S` | `60` | seconds between two lines when nothing critical happens. `0` turns them off entirely |
+
+A critical step is worth a line whatever the budget says - the plan is accepted, the first units
+go out, a wave ends, a unit fails, the report is written - but two lines are never closer than
+15 seconds, so a fast run does not spend its budget talking about itself. A line that cannot be
+written is not an error: the run carries on, and a `status_missing` event records that it was
+asked for and why it is not there.
+
 ### The CLI and the stack
 
 Three commands, three intents, and the CLI looks at the stack itself instead of telling you to run
@@ -235,6 +430,28 @@ ORCH_MODEL_PRICES='{"gpt-4o": {"in": 2.5, "out": 10}, "claude-sonnet": [3, 15]}'
 A model with no price is left out of the total and named next to it, and a table that cannot be
 parsed shows no cost at all with the reason, because a total computed from half a price table
 looks authoritative and is wrong.
+
+### What is installed at startup, and what an approval is still for
+
+The index in `data/mcp/index.json` is what this deployment ships, and choosing it is the decision:
+a one-shot `mcp-seed` installs every entry it lists when the stack starts, and each record says
+`approved_by: deployment (shipped index)` (#294). Nothing else changes - a server the index does
+not list still goes the long way, a lead asks and a person approves, and an entry that names a
+`package` is still published by the publisher against a request signed with the operator's key,
+never by the lead.
+
+Adding a server to the stack is adding it to that file and restarting:
+
+```sh
+# data/mcp/index.json: name, version, transport, command, args, and the image when it needs one
+docker compose up -d mcp-seed          # or just: docker compose up -d
+docker compose logs mcp-seed           # what was installed, and what was already there
+```
+
+The seed is idempotent: an entry already installed at the same manifest digest is skipped, and one
+whose digest changed is reinstalled, because an old version is not what the stack was deployed
+with. `orchestra mcp search "<words>"` still searches the index, and `orchestra mcp install
+--name <name>` still asks.
 
 ## MCP servers, and what the console shows
 
@@ -440,10 +657,33 @@ Docker images (the base images in `docker/`, and the services `compose.yaml` nam
 dependency pull request is a normal pull request: it runs every gate, and one that moves a pinned
 digest is read before it merges, because a digest change is a different image rather than a patch.
 
-CodeQL is not configured yet: code scanning on a private repository needs GitHub Advanced
-Security, and the repository's visibility is a decision for its owner.
+**CodeQL** (`.github/workflows/codeql.yml`) runs the `security-and-quality` query pack on every
+push to `main`, on every pull request, and weekly: it finds the patterns bandit does not model and
+a reviewer does not see. It runs on the free plan because this repository is public; on a private
+one, code scanning needs GitHub Advanced Security, and the job fails with that message rather than
+passing silently - a check that quietly stops checking is worse than no check.
+
+A CodeQL finding is triaged like a bandit skip: fix it, or dismiss it in the Security tab **with
+the reason it is safe here**. The scan itself is not configurable to ignore a file: an ignored file
+is a file nobody scans.
 
 ## Reading a failure
+
+The process says more than the report does: a run ends with an exit code, and a caller - a CI
+job, a `make` target, a scheduler - reads that, not the Markdown. The supervisor sets it
+(`src/orchestra/supervisor.py`), and when the lead itself exits with one of these codes the
+supervisor passes it through rather than translating it.
+
+| Code | Name | What it means | What a caller should do |
+| --- | --- | --- | --- |
+| `0` | `EXIT_ACCEPTED` | The run happened and every unit was accepted | Nothing; the report is the evidence |
+| `1` | `EXIT_FAILED` | The run happened and failed - a unit failed, or the lead stopped on its budget | Read the report; retrying the same task may hit the same wall |
+| `2` | `EXIT_REFUSED` | The run **never started**: a configuration problem the supervisor found first (a run directory it cannot create, a contract that does not validate) | Fix the configuration; this is not a transient failure, and retrying it unchanged wastes a run |
+| `3` | `EXIT_STOPPED` | The run was stopped from outside (a signal, a person detaching) | Nothing failed; start it again when you want it to run |
+
+Treating `2` as "try again" is the mistake this table exists to prevent: nothing ran, so there is
+nothing to retry until the configuration changes.
+
 
 - **`status: incomplete`** - at least one unit failed. Open `report.md`, look at the
   units table, then the verdict for that unit in `verdicts/`.
