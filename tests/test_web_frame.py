@@ -12,6 +12,7 @@ import html
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from orchestra.catalog import open_catalog
 from orchestra.web import NAV_GROUPS, REDIRECTS, Console
@@ -237,3 +238,60 @@ class PageTitleOnceTest(unittest.TestCase):
         _, page = self.console.render("/runs")
         self.assertNotIn("T14:", page.split("<tbody>", 1)[1].split("</tbody>", 1)[0])
         self.assertIn("<td class=\"muted mono\">", page)
+
+
+class ChatLiveTest(unittest.TestCase):
+    """The conversation updates in place (#366): no reload, and the input stays live.
+
+    The script itself runs in the browser, so what is held here is what the page hands it: the
+    run it is about, whether the run is going, the markup it appends to, and the absence of the
+    meta refresh that used to wipe the composer every ten seconds.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name) / "workspace"
+        self.workspace.mkdir(parents=True)
+        self.queue = Path(self._tmp.name) / "queue"
+        self.queue.mkdir()
+        open_catalog(self.workspace).close()
+        self.console = Console(self.workspace, queue_dir=self.queue)
+        directory = self.workspace / "runs" / "run-live"
+        directory.mkdir(parents=True)
+        import json
+
+        (directory / "console.log").write_text(json.dumps(
+            {"at": 1767270000.0, "from": "person",
+             "message": {"type": "message", "text": "audit the repo"}}) + "\n", encoding="utf-8")
+        (directory / "console.sock").write_text("", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a_running_conversation_tells_the_script_it_is_live(self) -> None:
+        with mock.patch.object(Console, "_run_is_running", return_value=True):
+            _, page = self.console.render("/chat/run-live")
+        self.assertIn('data-run="run-live"', page)
+        self.assertIn('data-live="1"', page)
+        self.assertIn("setInterval(poll, 1500)", page)
+
+    def test_a_finished_conversation_does_not_poll_forever(self) -> None:
+        with mock.patch.object(Console, "_run_is_running", return_value=False):
+            _, page = self.console.render("/chat/run-live")
+        self.assertIn('data-live="0"', page)
+
+    def test_the_page_no_longer_reloads_itself(self) -> None:
+        with mock.patch.object(Console, "_run_is_running", return_value=True):
+            _, page = self.console.render("/chat/run-live")
+        # A meta refresh would wipe what the person is typing, which is the whole point of #366.
+        self.assertNotIn('http-equiv="refresh"', page)
+
+    def test_without_the_script_the_form_still_posts(self) -> None:
+        _, page = self.console.render("/chat/run-live")
+        self.assertIn('action="/chat/run-live"', page)
+        self.assertIn('method="post"', page)
+        self.assertIn('name="text"', page)
+
+    def test_other_pages_do_not_carry_the_chat_script(self) -> None:
+        _, page = self.console.render("/deck")
+        self.assertNotIn("setInterval(poll, 1500)", page)

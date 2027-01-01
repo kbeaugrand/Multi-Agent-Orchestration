@@ -56,6 +56,103 @@ OPEN_STATE_JS = """
 })();
 """
 
+#: The conversation updates in place (#366): poll the endpoint that already exists, append the
+#: turns the page has not shown yet, and send the person's message without reloading. Written by
+#: hand and kept small on purpose: this console has no build step and no dependency, and the page
+#: still works with the form when the script does not run.
+CHAT_JS = """
+(function () {
+  var page = document.querySelector(".chatpage[data-run]");
+  if (!page) { return; }
+  var run = page.getAttribute("data-run");
+  var live = page.getAttribute("data-live") === "1";
+  var thread = page.querySelector(".messages");
+  var form = page.querySelector("form.composer");
+  var field = form ? form.querySelector("input[name=text]") : null;
+  var note = page.querySelector(".composer-note");
+  var seen = thread ? thread.querySelectorAll(".msg").length : 0;
+
+  function atBottom() {
+    return window.innerHeight + window.scrollY >= document.body.offsetHeight - 80;
+  }
+  function bubble(turn) {
+    var wrap = document.createElement("div");
+    wrap.className = "msg " + (turn.speaker === "person" ? "me" : "them");
+    var avatar = document.createElement("span");
+    avatar.className = "avatar";
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.textContent = turn.speaker === "person" ? "you" : "OR";
+    var box = document.createElement("div");
+    box.className = "bubble";
+    var said = document.createElement("div");
+    said.className = "said";
+    said.textContent = turn.text;
+    var meta = document.createElement("div");
+    meta.className = "meta";
+    var clock = document.createElement("span");
+    clock.className = "mono";
+    clock.textContent = (turn.at || "").slice(11, 16);
+    meta.appendChild(clock);
+    box.appendChild(said);
+    box.appendChild(meta);
+    wrap.appendChild(avatar);
+    wrap.appendChild(box);
+    return wrap;
+  }
+  function append(turns) {
+    if (!thread || !turns.length) { return; }
+    var stick = atBottom();
+    turns.forEach(function (turn) { thread.appendChild(bubble(turn)); });
+    if (stick) { window.scrollTo(0, document.body.scrollHeight); }
+  }
+  function poll() {
+    fetch("/api/chat/" + encodeURIComponent(run), {headers: {"Accept": "application/json"}})
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (data) {
+        if (!data || !data.turns) { return; }
+        append(data.turns.slice(seen));
+        seen = Math.max(seen, data.turns.length);
+      })
+      .catch(function () { /* a poll that fails is retried; the page keeps what it has */ });
+  }
+  if (form && field) {
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      var said = field.value.trim();
+      if (!said) { return; }
+      var body = new URLSearchParams();
+      body.set("text", said);
+      var token = form.querySelector("input[name=csrf]");
+      if (token) { body.set("csrf", token.value); }
+      fetch(form.getAttribute("action"), {method: "POST", body: body,
+             headers: {"Content-Type": "application/x-www-form-urlencoded"}})
+        .then(function (response) {
+          if (response.ok || response.redirected) {
+            field.value = "";
+            if (note) { note.textContent = ""; }
+            poll();
+          } else {
+            return response.text().then(function (html) {
+              if (note) {
+                note.textContent = "The message was not sent. "
+                  + (html.indexOf("no console") >= 0 ? "This run has no console." : "Try again.");
+              }
+            });
+          }
+        })
+        .catch(function () {
+          if (note) { note.textContent = "The message was not sent: the console did not answer."; }
+        });
+      field.focus();
+    });
+  }
+  if (live) { window.setInterval(poll, 1500); }
+  window.addEventListener("load", function () {
+    if (atBottom()) { window.scrollTo(0, document.body.scrollHeight); }
+  });
+})();
+"""
+
 CSS = """
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
@@ -145,6 +242,8 @@ tr.refused td { color: #ffb4b4; }
 .composer.sticky { position: sticky; bottom: 16px; margin: 0; z-index: 5;
                    box-shadow: 0 10px 30px rgba(0,0,0,.5); background: #12151c; }
 .hint { margin: 10px 2px 0; font-size: 12px; color: #79818f; }
+.composer-note { margin: 8px 2px 0; font-size: 12px; color: #ffb4b4; }
+.composer-note:empty { display: none; }
 .threads { display: flex; flex-direction: column; gap: 6px; }
 .thread { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px;
           padding: 11px 14px; border: 1px solid #1d2027; border-radius: 10px; background: #12151c;
@@ -657,6 +756,8 @@ class Console:
             for name, links in NAV_GROUPS
         )
         refresh = f'<meta http-equiv="refresh" content="{page.refresh_s}">' if page.refresh_s else ""
+        # The chat brings its own script; every other page stays server-rendered and quiet.
+        chat_script = f"<script>{CHAT_JS}</script>" if page.active == "chat" else ""
         # A sidebar, the way the dashboards this console is measured against do it (#354): every
         # page in one column, grouped, with the current one marked. The chat is the front door,
         # so the first thing in the column is a way to start another one.
@@ -682,7 +783,7 @@ class Console:
 <main>{page.body}</main>
 {'' if page.active == "chat" else FOOTER}
 </div>
-<script>{OPEN_STATE_JS}</script>
+<script>{OPEN_STATE_JS}</script>{chat_script}
 </body></html>"""
 
     # -- graph --------------------------------------------------------------
@@ -1144,9 +1245,11 @@ going has to finish first.</p>"""
   </label>
   <button type="submit">Send</button>
 </form>
+<p class="composer-note" role="status" aria-live="polite"></p>
 <p class="hint">This is the same conversation a terminal attaches to: one of them holds it at a
 time, and the run has to be started with its console on.</p>"""
-        body = f"""<div class="chatpage">
+        running = self._run_is_running(run_id)
+        body = f"""<div class="chatpage" data-run="{esc(run_id)}" data-live="{1 if running else 0}">
 <p class="crumbs"><a href="/">All conversations</a> - {len(thread.turns)} turn(s), last at
 <span class="mono">{esc(clock(thread.last_at))}</span> - run
 <span class="mono">{esc(thread.run_id)}</span>.</p>
@@ -1154,9 +1257,9 @@ time, and the run has to be started with its console on.</p>"""
 <div class="messages">{bubbles}</div>
 {reply}
 </div>"""
-        page = Page(chat_title(thread), body, "chat")
-        page.refresh_s = 10 if self._run_is_running(run_id) else 0
-        return page
+        # No meta refresh: the script appends what is new, which keeps the composer and the
+        # person's place in the conversation (#366). Without the script the page is what it was.
+        return Page(chat_title(thread), body, "chat")
 
     def _run_is_running(self, run_id: str) -> bool:
         """A conversation that is still going refreshes itself; a finished one does not."""
