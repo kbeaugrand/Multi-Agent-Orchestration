@@ -114,6 +114,112 @@ and excluded keys and reports failures. `--force` re-embeds all eligible nodes.
 `recall` previews just the semantic part, not the named and recent supplements.
 Check the `semantic_recalled` event for candidate, judged, rejected and expanded counts.
 
+### Everything else the code reads
+
+The tables above are what a person sets to change a run. These are the rest of the settings
+`src/orchestra` reads: the console, the services, and the paths `compose.yaml` fills in. A row
+that says "set by Compose" is a value the stack owns - changing it in `.env` is how a deployment
+moves it, not how a run is tuned.
+
+#### The console and the conversation
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_CONSOLE` | `0` | `1` opens a console for the run; the chat client sets it, a plain run does not |
+| `ORCH_CHAT_SESSION` | none | Every request of one conversation carries the same value, so the run sees one thread rather than several |
+| `ORCH_CONSOLE_SOCKET` | none | The console's socket path, set by the launcher inside a container |
+| `ORCH_CONSOLE_TIMEOUT_S` | `300` | How long a client waits for the console to answer before giving up |
+| `ORCH_CONSOLE_PORT` | `8080` | The host port the console is published on, loopback only |
+| `ORCH_CLI_RUN_TIMEOUT_S` | `3600` | Wall clock of one `chat` conversation before it is stopped; a value under 60 s is refused |
+| `ORCH_SCHEDULE_DIR` | none | Where the console writes a scheduled request, set by Compose |
+| `ORCH_SCHEDULE_FIRED_DIR` | none | Where the scheduler records what it already fired, set by Compose |
+
+#### Memory and Neo4j
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_MEMORY` | `1` | `0` turns memory off entirely: no graph, no recall, and the run says so when asked |
+| `ORCH_MEMORY_DIR` | none | Directory the file-backed memory uses when there is no graph |
+| `ORCH_NEO4J_URL` | none | Neo4j's HTTP endpoint; without it and `ORCH_NEO4J_PASSWORD`, memory commands say there is nothing to index |
+| `ORCH_NEO4J_USER` | `neo4j` | Neo4j user |
+| `ORCH_NEO4J_PASSWORD` | none | Neo4j password; in Compose it comes from `.env` and the service is not reachable without it |
+| `ORCH_NEO4J_DATABASE` | `neo4j` | Database name |
+| `ORCH_NEO4J_TIMEOUT` | `10` | Seconds one Neo4j call may take |
+| `ORCH_SKILL_MATCH_MIN` | `0.35` | How close a stored skill has to be to the task before it is offered to a plan |
+
+#### Object storage: pages, the shared area, the registry
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_S3_ACCESS_KEY` / `ORCH_S3_SECRET_KEY` | none | The orchestrator's own identity; Compose refuses to start without them |
+| `ORCH_S3_CONSOLE_ACCESS_KEY` / `ORCH_S3_CONSOLE_SECRET_KEY` | none | The console's identity: read-only, and a different pair on purpose |
+| `ORCH_S3_BUCKET` | `pages` | Bucket published run pages are written to |
+| `ORCH_S3_REGION` | `us-east-1` | Region the client signs with; SeaweedFS does not care, the signature does |
+| `ORCH_S3_TIMEOUT` | `10` | Seconds one store call may take |
+| `ORCH_S3_DEBUG` | unset | Set to anything to log the store client's requests |
+| `ORCH_SHARED_PREFIX` | per run | The run's prefix in the shared area, set by the supervisor |
+| `ORCH_SHARED_WRITE_PREFIX` | per unit | The prefix a unit may write, set by the supervisor; a sibling's prefix is refused |
+| `ORCH_SHARED_QUOTA_BYTES` | `ORCH_WRITE_QUOTA_MB` | Bytes the shared area accepts for a run; the run's write quota is the default |
+
+#### The vault
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_VAULT_URL` | none | OpenBao's address; without it and `ORCH_VAULT_TOKEN`, vault commands say there is no vault |
+| `ORCH_VAULT_TOKEN` | none | The token the orchestrator reads with. Never written to a run's artifacts |
+| `ORCH_VAULT_FILE` | none | A file of `NAME=value` secrets, for a deployment with no OpenBao |
+| `ORCH_VAULT_MOUNT` | `secret` | The KV mount secrets are read from |
+| `ORCH_VAULT_POLICY` | `/openbao/config/openbao-policy.hcl` | The policy file `vault setup` applies |
+| `ORCH_VAULT_ROOT_TOKEN` | none | The root token `vault setup` uses for its two calls; never stored |
+| `ORCH_VAULT_REQUEST_URL` | `http://127.0.0.1:8099` | Where a person fills a credential request (#312) |
+
+#### The web, the browser, and what a model may see
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_WEB_ENDPOINT` | none | The browser sidecar's `host:port`; without it a browser action says to start the sidecar |
+| `ORCH_WEB_PROXY` | none | The proxy every browser request goes through |
+| `ORCH_WEB_ALLOWED_HOSTS` | none | The proxy's allowlist; empty means every host is refused |
+| `ORCH_WEB_FALLBACK` | `browser` | `off` turns the browser fallback off, so a refused API stays refused instead of opening a page |
+| `ORCH_NET_PROTOCOLS` | `web` | Which protocols this deployment enables (`web`, `imap`, `smtp`); an upgrade never opens a mailbox port by itself |
+| `ORCH_VISION_IMAGES` | `0` | `1` sends screenshots to the model; off by default because they cost tokens |
+| `ORCH_VISION_MAX_IMAGES` | `2` | How many screenshots go with one call |
+
+#### Execution and the sandbox
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_EXEC_TIMEOUT_S` | `30` | How long `code.run` may take, enforced by the parent and by `RLIMIT_CPU` |
+| `ORCH_UNIT_DIR` | none | The unit's own directory inside its container, set by the supervisor |
+| `ORCH_AGENT_UID` / `ORCH_AGENT_GID` | `10001` | The uid and gid agent code runs as |
+
+#### Containers and the launcher
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_QUEUE_DIR` | none | The trigger queue; a run without a container runtime refuses rather than running in process |
+| `ORCH_BROKER_DIR` | `ORCH_QUEUE_DIR/broker` | Where a container's requests to the launcher are written |
+| `ORCH_LAUNCHER_SOCKET` | none | The launcher's socket, when it is the thing starting containers |
+| `ORCH_LAUNCHER_IMAGE` | `orchestra-demo:local` | The image a unit runs in |
+| `ORCH_LEAD_NETWORKS` | `memory,secrets,storage` | The networks the lead may join; empty means it cannot start |
+| `ORCH_QUEUE_VOLUME` | `multi-agent-orchestration_queue` | Compose's volume for the queue |
+| `ORCH_WORKSPACE_VOLUME` | `multi-agent-orchestration_workspace` | Compose's volume for the workspace |
+| `ORCH_NETWORK_PREFIX` | `multi-agent-orchestration` | Prefix of the networks the launcher creates |
+| `ORCH_HOST_INPUTS` | none | The host path of the read-only inputs, for a deployment whose paths differ from the container's |
+
+#### Models, agents and approvals
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ORCH_REASONING_LEAD` | `high` | Reasoning effort for the lead, where the provider supports it |
+| `ORCH_REASONING_WORKER` | `medium` | For a worker |
+| `ORCH_REASONING_VERIFIER` | `high` | For the verifier |
+| `ORCH_REASONING_SKILL` | `low` | For the skill writer |
+| `ORCH_PICK_AGENTS` | `1` | `0` stops the lead from choosing a stored specialist agent |
+| `ORCH_MCP_REQUIRE_APPROVAL` | on | `0` installs an MCP server without asking; the registry still only holds what was approved |
+| `ORCH_CREDENTIAL_WAIT_S` | `300` | How long a plan waits for a person to fill a credential request; `0` never waits, which is what an unattended deployment wants |
+| `ORCH_REGISTRY_TOKEN_FILE` | `/verdaccio/storage/publish-token` | Where the publisher's own credential is written |
+
 ## What a run leaves behind
 
 ```
