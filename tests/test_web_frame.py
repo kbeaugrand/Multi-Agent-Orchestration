@@ -128,16 +128,13 @@ class ChatLookTest(unittest.TestCase):
         self.assertIn("audit the sample repo", page)
         self.assertIn("I started with the tests", page)
 
-    def test_a_closed_console_gets_a_form_that_starts_a_new_run(self) -> None:
-        # The owner's report (#377): a finished conversation had no form and no explanation, so
-        # the page read as broken. The box now starts a new run, and says why it is not the
-        # same box.
+    def test_a_closed_console_keeps_the_same_composer(self) -> None:
+        # Kevin's rule (#379): nothing changes for the person. The box is the same box, on the
+        # same route, and what it does is start the next run of this conversation.
         _, page = self.console.render("/chat/run-one")
-        self.assertNotIn('action="/chat/run-one"', page, "a closed console cannot take a message")
-        self.assertIn('action="/runs/new"', page)
-        self.assertIn('name="task"', page)
-        self.assertIn("cannot reach it", page)
-        self.assertIn("starts a new conversation", page)
+        self.assertIn('action="/chat/run-one"', page)
+        self.assertIn('name="text"', page)
+        self.assertIn("starts the next one in this conversation", page)
 
     def test_a_live_console_takes_the_message_and_gets_no_second_form(self) -> None:
         (self.workspace / "runs" / "run-one" / "console.sock").write_text("", encoding="utf-8")

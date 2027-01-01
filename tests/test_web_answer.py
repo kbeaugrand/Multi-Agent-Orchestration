@@ -121,10 +121,13 @@ class AnswerTest(unittest.TestCase):
         self.assertFalse(accepted)
         self.assertIn("4000", detail)
 
-    def test_a_run_without_a_console_says_so(self) -> None:
+    def test_a_console_without_a_queue_cannot_continue_a_conversation(self) -> None:
+        # With a queue this message starts the next run of the conversation (#379); without
+        # one there is nothing to queue into, and the refusal says that rather than claiming
+        # the run took the message.
         accepted, detail = self.say("hello")
         self.assertFalse(accepted)
-        self.assertIn("no console", detail)
+        self.assertIn("no queue", detail)
 
     def test_a_run_that_never_had_a_console_has_no_conversation_to_show(self) -> None:
         # 404 rather than an empty page: a run with no console never had a conversation, and
