@@ -2269,22 +2269,36 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         The store is never exposed: the person opens one loopback URL, the console asks
         the store for the object, and the page comes back exactly as it was rendered.
         """
-        from .publish import PublishError, S3Client, config_from_env
+        from .publish import PublishError, S3Client, StoreUnavailable, config_from_env
 
         if not run_id or "/" in run_id:
             return 404, self._shell(Page("Not found", "<p>unknown page</p>"))
         try:
             store = config_from_env(dict(os.environ))
-        except PublishError:
-            store = None
+        except PublishError as exc:
+            # Configured and unusable is not the same as absent (#332): the first sends a
+            # person to the credentials they set, the second to the store they never set.
+            return 503, self._shell(
+                Page("Pages", "<p>the page store is configured but not usable: "
+                              f"{html.escape(str(exc))}</p>")
+            )
         if store is None:
             return 404, self._shell(
                 Page("Pages", "<p>no page store is configured, so nothing has been published</p>")
             )
         try:
             page = S3Client(store).get(f"runs/{run_id}/index.html").decode("utf-8", "replace")
+        except StoreUnavailable as exc:
+            return 503, self._shell(
+                Page("Pages", f"<p>the page store did not answer: {html.escape(str(exc))}</p>")
+            )
         except PublishError as exc:
-            return 404, self._shell(Page("Not found", f"<p>{html.escape(str(exc))}</p>"))
+            # The store answered, and said no: 404 only when it said the object is not there.
+            # A refused signature or a forbidden bucket is the store failing, not the page.
+            missing = "HTTP 404" in str(exc)
+            return (404 if missing else 503), self._shell(
+                Page("Not found" if missing else "Pages", f"<p>{html.escape(str(exc))}</p>")
+            )
         # The page is already a complete document: it is returned as it was rendered, not
         # wrapped in the console shell, so what a person sees is what the run published.
         return 200, page
