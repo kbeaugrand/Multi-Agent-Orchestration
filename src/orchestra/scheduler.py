@@ -95,6 +95,36 @@ def remove(schedule_dir: Path, schedule_id: str) -> bool:
     return False
 
 
+def unreadable(schedule_dir: Path) -> list[str]:
+    """The files in the schedule directory that `load_all` had to skip, by name (#340).
+
+    The scheduler and the console read the same directory for different reasons: the scheduler
+    fires what it can, the console reports what is there. A file the parser cannot read is
+    still a schedule somebody wrote, so the page says it exists rather than showing a smaller
+    number than the truth.
+    """
+    if not schedule_dir.is_dir():
+        return []
+    skipped: list[str] = []
+    for path in sorted(schedule_dir.glob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            Schedule(
+                id=str(payload["id"]),
+                every_s=int(payload["every_s"]),
+                unit_id=str(payload["unit_id"]),
+                image=str(payload["image"]),
+                argv=[str(part) for part in payload["argv"]],
+                timeout_s=int(payload.get("timeout_s", 30)),
+                network=str(payload.get("network", "none")),
+                created_at=float(payload.get("created_at", 0)),
+                enabled=bool(payload.get("enabled", True)),
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            skipped.append(path.name)
+    return skipped
+
+
 def load_all(schedule_dir: Path) -> list[Schedule]:
     if not schedule_dir.is_dir():
         return []

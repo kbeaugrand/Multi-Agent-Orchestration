@@ -1600,6 +1600,7 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
         schedule_dir = Path(self.schedule_dir) if self.schedule_dir else None
         fired_dir = Path(self.fired_dir) if self.fired_dir else None
         schedules = sched.load_all(schedule_dir) if schedule_dir else []
+        skipped = sched.unreadable(schedule_dir) if schedule_dir else []
         rows = ""
         for schedule in schedules:
             fired = sched.last_fired(fired_dir, schedule.id) if fired_dir else 0.0
@@ -1617,12 +1618,33 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
                 f"<td>{esc(schedule.unit_id)}</td><td>{esc(schedule.image)}</td>"
                 f"<td>{esc(when)}</td><td>{esc(error) or DASH}</td></tr>"
             )
+        if schedule_dir is None:
+            # No directory is not "zero schedules" (#340): the console never looked.
+            state = (
+                '<p class="pill warn">this console was not given a schedule directory, so it '
+                "cannot see the schedules: set ORCH_SCHEDULE_DIR, the directory the orchestrator "
+                "writes them into</p>"
+            )
+            count = ""
+            empty = '<tr><td colspan="6" class="muted">unknown - the directory is not configured</td></tr>'
+        else:
+            state = ""
+            count = f"{len(schedules)} schedule(s)."
+            empty = '<tr><td colspan="6" class="muted">no schedules</td></tr>'
+            if skipped:
+                state = (
+                    '<p class="pill warn">'
+                    f"{len(skipped)} file(s) in the directory could not be read and are not in "
+                    f"the table: {esc(', '.join(skipped))}. The scheduler still reads them, so a "
+                    "schedule missing here may still fire.</p>"
+                )
         body = f"""<h1>Schedules</h1>
 <p class="muted">Written by the orchestrator only: the scheduler mounts this directory
-read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
+read-only, so a write there fails with EROFS. {count}</p>
+{state}
 <table><thead><tr><th>id</th><th>every</th><th>unit</th><th>image</th>
 <th>last fired</th><th>last error</th></tr></thead>
-<tbody>{rows or '<tr><td colspan="6" class="muted">no schedules</td></tr>'}</tbody></table>"""
+<tbody>{rows or empty}</tbody></table>"""
         return Page("Schedules", body, "schedules")
 
     def page_credentials(self) -> Page:
