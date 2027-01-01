@@ -430,11 +430,32 @@ class LauncherExecuteTest(unittest.TestCase):
     def test_secret_references_are_refused_rather_than_dropped(self) -> None:
         with self.assertRaises(LaunchRefused):
             execute(
-                self.request(secrets=("GITHUB_TOKEN",)),
+                self.request(mount_refs=("GITHUB_TOKEN",)),
                 workspace=self.workspace,
                 store=self.store,
                 runner=FakeRunner(),
             )
+
+    def test_the_old_field_name_still_parses(self) -> None:
+        # A queue volume outlives a rebuild (#338): a request written before the rename must
+        # still be understood, references included, or a container would silently lose them.
+        import json
+
+        line = json.dumps(
+            {
+                "unit_id": "u2",
+                "image": "python:3.12-slim",
+                "argv": ["python", "-c", "print(1)"],
+                "secrets": ["GITHUB_TOKEN"],
+            }
+        )
+        # `handle` is the parser: it refuses a request that carries references, which is only
+        # reachable if the old key was read into `mount_refs`.
+        response = json.loads(
+            handle(line, workspace=self.workspace, store=self.store, runner=FakeRunner())
+        )
+        self.assertFalse(response["ok"])
+        self.assertIn("secret references", response["refused"])
 
     def test_handle_round_trip(self) -> None:
         import json
