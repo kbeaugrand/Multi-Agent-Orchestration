@@ -139,21 +139,13 @@ class ChatLookTest(unittest.TestCase):
         self.assertIn("cannot reach it", page)
         self.assertIn("starts a new conversation", page)
 
-    def test_a_finished_conversation_offers_to_run_the_same_request_again(self) -> None:
-        # Kevin: "Enfin le relancer" (#377). The same request, one click, without retyping it.
-        _, page = self.console.render("/chat/run-one")
-        self.assertIn('class="relaunch"', page)
-        self.assertIn("Relaunch this run", page)
-        self.assertIn('value="audit the sample repo"', page)
-        self.assertIn('action="/runs/new"', page)
-
     def test_a_live_console_takes_the_message_and_gets_no_second_form(self) -> None:
         (self.workspace / "runs" / "run-one" / "console.sock").write_text("", encoding="utf-8")
         _, page = self.console.render("/chat/run-one")
         self.assertIn('class="composer sticky"', page)
         self.assertIn('action="/chat/run-one"', page)
         self.assertNotIn('action="/runs/new"', page, "a live console takes the message itself")
-        self.assertNotIn('class="relaunch"', page, "a live run is not relaunched, it is answered")
+
 
     def test_a_console_without_a_queue_says_it_cannot_start_one(self) -> None:
         console = Console(self.workspace)
