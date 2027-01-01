@@ -378,6 +378,44 @@ class ConsoleServingTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertIn("HTTP 404", body)
 
+    def test_a_store_that_is_configured_and_unusable_is_not_called_absent(self):
+        # #332: the URL is set and one credential is missing. Saying "no store is configured"
+        # sends a person looking for a store they already set.
+        os.environ.pop("ORCH_S3_ACCESS_KEY", None)
+        status, body = self.console().render("/pages/run-1/")
+        self.assertEqual(status, 503)
+        self.assertIn("configured but not usable", body)
+        self.assertIn("ORCH_S3_ACCESS_KEY", body)
+        self.assertNotIn("no page store is configured", body)
+
+    def test_a_store_that_does_not_answer_is_an_unavailable_not_a_missing_page(self):
+        from unittest import mock
+
+        from orchestra.publish import StoreUnavailable
+
+        class Down:
+            def get(self, key):
+                raise StoreUnavailable("the store did not answer at http://seaweedfs:8333: timed out")
+
+        with mock.patch("orchestra.publish.S3Client", lambda config: Down()):
+            status, body = self.console().render("/pages/run-1/")
+        self.assertEqual(status, 503)
+        self.assertIn("did not answer", body)
+
+    def test_a_refusal_that_is_not_a_missing_object_is_not_a_404(self):
+        from unittest import mock
+
+        from orchestra.publish import PublishError
+
+        class Forbidden:
+            def get(self, key):
+                raise PublishError("the store refused GET runs/run-1/index.html: HTTP 403 AccessDenied")
+
+        with mock.patch("orchestra.publish.S3Client", lambda config: Forbidden()):
+            status, body = self.console().render("/pages/run-1/")
+        self.assertEqual(status, 503)
+        self.assertIn("HTTP 403", body)
+
     def test_without_a_store_the_console_says_so(self):
         for key in ("ORCH_S3_URL",):
             os.environ.pop(key, None)
