@@ -31,6 +31,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ORCH_PROVIDER=mock \
     HOME=/tmp
 
+# libatomic1 is not for us: it is for the Node binary the agent stages copy out of the
+# `nodejs` stage (#281). Node 26 links it, the Debian slim base does not ship it, and without
+# it `node --version` fails with "error while loading shared libraries: libatomic.so.1" - a
+# build that reads like a broken base image rather than a missing library. One package, no
+# recommended extras, and the apt lists removed again so the layer carries only the library.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 \
+ && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --gid 10001 orchestra \
  && useradd --uid 10001 --gid orchestra --no-create-home --shell /usr/sbin/nologin orchestra
 
@@ -222,7 +231,7 @@ USER 10001
 # npm is configured to talk to the internal registry and nothing else. The registry is where an
 # approval put the package; a worker that reached npmjs directly would be a second, unaudited
 # source of code.
-FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS nodejs
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS nodejs
 
 FROM base AS agent
 
