@@ -114,7 +114,7 @@ class ConsoleTests(unittest.TestCase):
         # It used to be the home; the chat is the front door now (#354).
         status, body = self.console.render("/deck")
         self.assertEqual(status, 200)
-        self.assertIn("Flight deck", body)
+        self.assertIn("Internal view of this deployment", body)
         self.assertIn("active now", body)
         self.assertIn("errors 24h / 7d / 30d", body)
         self.assertIn("run-web-01", body)  # the last runs are on the same screen
@@ -126,7 +126,7 @@ class ConsoleTests(unittest.TestCase):
         with mock.patch("orchestra.console_stats.overview", side_effect=AttributeError("no geteuid")):
             status, body = self.console.render("/deck")
         self.assertEqual(status, 200)
-        self.assertIn("Flight deck", body)
+        self.assertIn("Internal view of this deployment", body)
         self.assertIn("errors 24h / 7d / 30d", body)
 
     def test_the_overview_is_served_as_json(self):

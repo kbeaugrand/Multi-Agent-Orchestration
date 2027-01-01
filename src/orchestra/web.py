@@ -86,10 +86,23 @@ aside.rail .navgroup a:hover { background: #141922; color: #e6e8ee; text-decorat
 aside.rail .navgroup a.active { background: #182231; color: #e6e8ee; font-weight: 600; }
 aside.rail .railfoot { margin-top: auto; font-size: 11px; word-break: break-all; padding: 0 8px; }
 .page { display: flex; flex-direction: column; min-width: 0; }
+/* On a phone the rail becomes a strip across the top: a stacked sidebar pushes the
+   conversation below the fold, which is the one thing a chat must never do (#358). */
 @media (max-width: 760px) {
   body { grid-template-columns: minmax(0, 1fr); }
-  aside.rail { position: static; height: auto; border-right: 0; border-bottom: 1px solid #23262f; }
-  aside.rail .railfoot { margin-top: 0; }
+  aside.rail { position: sticky; top: 0; z-index: 20; height: auto; flex-direction: row;
+               align-items: center; gap: 8px; padding: 8px 10px; border-right: 0;
+               border-bottom: 1px solid #23262f; overflow-x: auto; }
+  aside.rail .brand { padding: 0 4px 0 0; white-space: nowrap; }
+  aside.rail .new { padding: 6px 10px; white-space: nowrap; }
+  aside.rail nav { flex-direction: row; gap: 4px; }
+  aside.rail .navgroup { flex-direction: row; gap: 4px; }
+  aside.rail .navgroup .group { display: none; }
+  aside.rail .navgroup a { white-space: nowrap; padding: 6px 8px; }
+  aside.rail .railfoot { display: none; }
+  main { padding: 16px 14px 40px; }
+  header { padding: 12px 14px; gap: 12px; }
+  .msg { max-width: 92%; }
 }
 header { padding: 18px 28px; border-bottom: 1px solid #23262f; display: flex; gap: 24px; align-items: baseline;
          flex-wrap: wrap; }
@@ -141,18 +154,24 @@ a.thread:hover { border-color: #2b303c; background: #151a23; text-decoration: no
 .thread .meta .waiting { color: #ffd479; }
 .thread .preview { grid-column: 1 / -1; font-size: 13px; color: #a7adba; overflow: hidden;
                    text-overflow: ellipsis; white-space: nowrap; }
-.chat { display: flex; flex-direction: column; gap: 14px; }
-.msg { display: flex; gap: 10px; align-items: flex-start; max-width: 82%; }
-.msg.me { margin-left: auto; flex-direction: row-reverse; }
-.msg .avatar { flex: 0 0 auto; width: 28px; height: 28px; border-radius: 50%; background: #1c2432;
+/* The thread: bubbles that sit on a side, a small clock under each, and room to breathe. */
+.messages { display: flex; flex-direction: column; gap: 18px; padding: 6px 2px 12px; }
+.msg { display: flex; gap: 10px; align-items: flex-end; max-width: 74%; }
+.msg.me { align-self: flex-end; flex-direction: row-reverse; }
+.msg .avatar { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; background: #1c2432;
                color: #8ab4ff; display: flex; align-items: center; justify-content: center;
-               font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+               font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .msg.me .avatar { background: #1e3a5f; color: #dbe8ff; }
-.msg .bubble { border: 1px solid #23262f; border-radius: 14px; padding: 9px 14px; background: #12151c;
-               min-width: 0; }
-.msg.me .bubble { background: #1b2b3f; border-color: #24405f; }
-.msg .meta { font-size: 11px; color: #79818f; margin-bottom: 3px; }
-.msg .said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg .bubble { border-radius: 16px; padding: 11px 15px; background: #171b24; min-width: 0;
+               border: 1px solid #1f2531; }
+.msg.me .bubble { background: #1d3552; border-color: #27456b; border-bottom-right-radius: 5px; }
+.msg.them .bubble { border-bottom-left-radius: 5px; }
+.msg .meta { font-size: 10px; color: #6b7280; margin-top: 5px; display: flex; gap: 8px;
+             align-items: center; }
+.msg.me .meta { justify-content: flex-end; }
+.msg .said { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.asking { margin: 0; padding: 9px 14px; border-radius: 10px; background: #251f10;
+          border: 1px solid #4d3d1f; color: #ffd479; font-size: 13px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .turn { border: 1px solid #23262f; border-radius: 10px; padding: 10px 14px; background: #12151c; }
 .turn .said { white-space: pre-wrap; }
@@ -290,6 +309,29 @@ def status_pill(status: str) -> str:
     return pill(status or "?", kind)
 
 
+def clock(value: str) -> str:
+    """The time of a turn, the way a chat shows it: 12:20, not an ISO timestamp (#358).
+
+    The transcript writes full ISO instants, which are right for a log and wrong in a bubble. A
+    value that does not parse is shown as it is: a page must not hide what it cannot format.
+    """
+    moment = _ts(value)
+    return moment.strftime("%H:%M") if moment is not None else value
+
+
+def chat_title(thread: Any) -> str:
+    """A conversation is named by the first thing that was said, the way a chat list names it.
+
+    Falling back to the run id, because a thread with no text yet still needs a title that says
+    which conversation it is.
+    """
+    for turn in thread.turns:
+        said = " ".join(str(turn.text or "").split())
+        if said:
+            return said if len(said) <= 56 else said[:53].rstrip() + "..."
+    return f"Chat {thread.run_id}"
+
+
 def _ts(value: str) -> datetime | None:
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -319,11 +361,8 @@ DASH = '<span class="muted">-</span>'
 #: Four groups instead of eleven flat links (#232). A person looking for "the numbers" and a
 #: person looking for "the vault" are asking different questions, and the nav should say so.
 NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
-    ("Monitor", (
-        ("/", "Chat", "chat"),
-        ("/deck", "Flight deck", "home"),
-        ("/live", "Live", "live"),
-    )),
+    ("Chat", (("/", "Conversations", "chat"),)),
+    ("Monitor", (("/live", "Live", "live"),)),
     ("Runs", (("/runs", "Runs", "runs"), ("/analytics", "Analytics", "analytics"))),
     ("Catalog", (
         ("/catalog", "Agents & skills", "catalog"),
@@ -331,6 +370,9 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
         ("/mcp", "MCP", "mcp"),
     )),
     ("System", (
+        # The flight deck is not a page for the person chatting: it is the internal view for
+        # understanding and diagnosing a deployment (#358), so it sits with the technical pages.
+        ("/deck", "Diagnostics", "home"),
         ("/schedules", "Schedules", "schedules"),
         ("/credentials", "Credentials", "credentials"),
         ("/web", "Web", "web"),
@@ -340,6 +382,12 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
 
 #: Routes that moved, and where they moved to. A bookmark from before #232 keeps working.
 REDIRECTS: dict[str, str] = {"/sessions": "/runs", "/home": "/"}
+
+#: The console's own honesty note, on the pages that are views of the catalog. Not on the chat:
+#: a person reading a conversation is not reading a database dump, and the sentence belongs with
+#: the tables it describes (#358).
+FOOTER = ('<footer>Read-only view of the append-only catalog. Nothing on this page can modify a '
+          "session.</footer>")
 
 #: How long the waiting page follows a task before it stops refreshing and says what it knows
 #: (#350). The supervisor polls every two seconds, so a task still untouched after this long is
@@ -591,7 +639,7 @@ class Console:
   </form>
 </header>
 <main>{page.body}</main>
-<footer>Read-only view of the append-only catalog. Nothing on this page can modify a session.</footer>
+{'' if page.active == "chat" else FOOTER}
 </div>
 <script>{OPEN_STATE_JS}</script>
 </body></html>"""
@@ -830,31 +878,22 @@ class Console:
             needs = f"""<p class="muted">{day.errors} error(s) in the last 24 hours,
 {waiting} request(s) waiting for you - <a href="/credentials">credentials</a>,
 <a href="/runs?errors=1">failed runs</a>.</p>"""
-        start = ""
-        if self.queue_dir:
-            start = f"""<h2>Start a run</h2>
-<form method="post" action="/runs/new" class="filters">
-  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
-  <label class="field grow">
-    <span>your first message</span>
-    <input type="text" name="task" maxlength="2000" required
-           placeholder="say what the team should do - this message starts the run" />
-  </label>
-  <button type="submit">Start the run</button>
-</form>
-<p class="muted">Chatting starts the run: your first message is the run's task, and the page
-hands you that run's conversation as soon as the supervisor has started it. The image and the
-command line belong to the deployment, and one run runs at a time.</p>"""
-        body = f"""{cards}
+        # No "start a run" form here: starting a run is the chat's job now that the chat is the
+        # front door (#358). A diagnostics view that also asks for work would be two front doors,
+        # and this page is the one that has to stay readable while something is going wrong.
+
+        body = f"""<p class="intro">Internal view of this deployment: what ran, what it cost, what
+failed and what is waiting. It is here to understand and diagnose a stack, not to be the page you
+start from - that is <a href="/">the conversation</a>.</p>
+{cards}
 {needs}
-{start}
 <h2>Tokens by model</h2>
 <table><thead><tr><th>model</th><th>exchanges</th><th>in</th><th>out</th><th>total</th></tr></thead>
 <tbody>{models}</tbody></table>
 <h2>Last runs</h2>
 <table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tokens</th>
 <th>duration</th><th>models</th></tr></thead><tbody>{rows}</tbody></table>"""
-        return Page("Flight deck", body, "home")
+        return Page("Diagnostics", body, "home")
 
     def page_start(self, task_id: str) -> Page | None:
         """The page a person lands on between their first message and the run's conversation (#346).
@@ -1014,7 +1053,7 @@ going has to finish first.</p>"""
             threads = "".join(
                 f"""<a class="thread" href="/chat/{esc(item.run_id)}">
   <span class="tid">{esc(item.run_id)}</span>
-  <span class="meta">{len(item.turns)} turn(s) - <span class="mono">{esc(item.last_at)}</span>
+  <span class="meta">{len(item.turns)} turn(s) - <span class="mono">{esc(clock(item.last_at))}</span>
     {'<span class="waiting">waiting for you</span>'
      if item.pending_question is not None else ''}</span>
   <span class="preview">{preview(item)}</span>
@@ -1032,19 +1071,18 @@ going has to finish first.</p>"""
             return None
         pending = thread.pending_question
         waiting = (
-            f'<p class="pill warn">The lead asked something and is waiting: '
-            f'"{esc(pending.text)}". Answer it with <span class="mono">orchestra chat</span>, '
-            f"or in the box below when this run has its console open.</p>"
+            f'<p class="asking">The lead is waiting for you: "{esc(pending.text)}" '
+            f'Answer with <span class="mono">orchestra chat</span>, or in the box below when this '
+            f"run has its console open.</p>"
             if pending is not None else ""
         )
         bubbles = "".join(
             f"""<div class="msg {"me" if turn.from_person else "them"}">
   <span class="avatar" aria-hidden="true">{esc("you" if turn.from_person else "OR")}</span>
   <div class="bubble">
-    <div class="meta">{esc("you" if turn.from_person else "orchestra")} -
-      <span class="mono">{esc(turn.at)}</span> - <span class="mono">{esc(turn.kind)}</span></div>
     <div class="said">{esc(turn.text)}</div>
-    {''.join(f'<span class="pill">{esc(choice)}</span>' for choice in turn.choices)}
+    <div class="meta"><span class="mono">{esc(clock(turn.at))}</span>
+      {''.join(f'<span class="pill">{esc(choice)}</span>' for choice in turn.choices)}</div>
   </div>
 </div>"""
             for turn in thread.turns
@@ -1063,14 +1101,14 @@ going has to finish first.</p>"""
 <p class="hint">This is the same conversation a terminal attaches to: one of them holds it at a
 time, and the run has to be started with its console on.</p>"""
         body = f"""<div class="chatpage">
-<p class="crumbs"><a href="/">all conversations</a> - run
-<span class="mono">{esc(thread.run_id)}</span>, {len(thread.turns)} turn(s),
-last at <span class="mono">{esc(thread.last_at)}</span>.</p>
+<p class="crumbs"><a href="/">All conversations</a> - {len(thread.turns)} turn(s), last at
+<span class="mono">{esc(clock(thread.last_at))}</span> - run
+<span class="mono">{esc(thread.run_id)}</span>.</p>
 {waiting}
-<div class="thread">{bubbles}</div>
+<div class="messages">{bubbles}</div>
 {reply}
 </div>"""
-        page = Page(f"Chat {run_id}", body, "chat")
+        page = Page(chat_title(thread), body, "chat")
         page.refresh_s = 10 if self._run_is_running(run_id) else 0
         return page
 

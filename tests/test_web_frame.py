@@ -61,7 +61,7 @@ class FrameTest(unittest.TestCase):
     def test_the_current_page_is_marked_and_only_it(self) -> None:
         _, page = self.console.render("/")
         self.assertEqual(page.count('class="active"'), 1)
-        self.assertIn('href="/" class="active">Chat</a>', page)
+        self.assertIn('href="/" class="active">Conversations</a>', page)
 
     def test_the_sidebar_is_the_only_navigation(self) -> None:
         _, page = self.console.render("/")
@@ -132,3 +132,69 @@ class ChatLookTest(unittest.TestCase):
         _, page = self.console.render("/chat/run-one")
         self.assertIn('class="composer sticky"', page)
         self.assertIn('action="/chat/run-one"', page)
+
+
+class ChatRenderingTest(unittest.TestCase):
+    """The chat renders as a chat, and the flight deck is the internal view (#358).
+
+    The owner's verdict on the previous slice was "ca ne ressemble toujours pas a un tchat": the
+    structure was there but the message list collapsed. These hold the two things that were
+    actually wrong - the message container reused the conversation-row class, so every bubble was
+    a grid cell across the page, and the chat carried the catalog's footer - plus the framing he
+    asked for: the deck is a technical view, not a front door.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name) / "workspace"
+        self.workspace.mkdir(parents=True)
+        self.queue = Path(self._tmp.name) / "queue"
+        self.queue.mkdir()
+        open_catalog(self.workspace).close()
+        self.console = Console(self.workspace, queue_dir=self.queue)
+        directory = self.workspace / "runs" / "run-one"
+        directory.mkdir(parents=True)
+        import json
+
+        (directory / "console.log").write_text("\n".join([
+            json.dumps({"at": 1767270000.0, "from": "person",
+                        "message": {"type": "message", "text": "audit the repo"}}),
+            json.dumps({"at": 1767270060.0, "from": "orchestrator",
+                        "message": {"type": "say", "text": "started with the tests"}}),
+        ]) + "\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_the_thread_is_not_the_conversation_row_class(self) -> None:
+        _, page = self.console.render("/chat/run-one")
+        # `.thread` is the conversation row in the list (a grid). Reusing it for the message
+        # container made every bubble a grid cell the width of the page.
+        self.assertIn('<div class="messages">', page)
+        self.assertNotIn('<div class="thread"><div class="msg', page)
+
+    def test_a_conversation_carries_no_catalog_footer(self) -> None:
+        _, page = self.console.render("/chat/run-one")
+        self.assertNotIn("Read-only view of the append-only catalog", page)
+        _, deck = self.console.render("/deck")
+        self.assertIn("Read-only view of the append-only catalog", deck)
+
+    def test_a_conversation_is_named_by_what_was_said_first(self) -> None:
+        _, page = self.console.render("/chat/run-one")
+        self.assertIn("<h1>audit the repo</h1>", page)
+        self.assertNotIn("<h1>Chat run-one</h1>", page)
+
+    def test_a_bubble_shows_a_clock_not_a_timestamp(self) -> None:
+        _, page = self.console.render("/chat/run-one")
+        self.assertIn(">12:20<", page)
+        self.assertNotIn("2026-01-01T", page)
+
+    def test_the_flight_deck_is_the_internal_diagnostics_view(self) -> None:
+        _, page = self.console.render("/deck")
+        self.assertIn("<h1>Diagnostics</h1>", page)
+        self.assertIn("Internal view of this deployment", page)
+        self.assertIn("diagnose", page)
+        # Starting a run belongs to the front door: a diagnostics page that also asks for work
+        # would be two front doors.
+        self.assertNotIn('action="/runs/new"', page)
+        self.assertIn('href="/deck" class="active">Diagnostics</a>', page)
