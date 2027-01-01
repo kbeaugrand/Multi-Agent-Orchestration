@@ -6,7 +6,7 @@ order is what makes a bubble safe - a message that says `<script>` shows the wor
 it.
 
 What is supported is what people type in a chat: fenced code, inline code, bold, italic, links,
-headings, bullet and numbered lists, and line breaks inside a paragraph. What is not supported is
+headings, bullet and numbered lists, quotes, and line breaks inside a paragraph. What is not supported is
 deliberately not: raw HTML, tables, images, footnotes, nested lists. A dependency-free renderer
 that tries to be CommonMark is a renderer with holes in it.
 
@@ -23,6 +23,9 @@ FENCE = re.compile(r"^\s*(```|~~~)\s*([\w+-]*)\s*$")
 HEADING = re.compile(r"^(#{1,4})\s+(.*)$")
 BULLET = re.compile(r"^\s*[-*+]\s+(.*)$")
 NUMBERED = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+#: The block rules run on the escaped text, so a quote marker is `&gt;` here, not `>`. That is the
+#: price of escaping first, and it is why this pattern looks odd.
+QUOTE = re.compile(r"^\s*&gt;\s?(.*)$")
 INLINE_CODE = re.compile(r"`([^`\n]+)`")
 BOLD = re.compile(r"\*\*([^*\n]+)\*\*")
 ITALIC = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)")
@@ -107,6 +110,17 @@ def render_markdown(text: str) -> str:
                 items.append(f"<li>{_inline(bullet.group(1))}</li>")
                 index += 1
             out.append("<ul>" + "".join(items) + "</ul>")
+            continue
+        if QUOTE.match(line):
+            flush()
+            quoted: list[str] = []
+            while index < len(lines):
+                quote = QUOTE.match(lines[index])
+                if quote is None:
+                    break
+                quoted.append(quote.group(1))
+                index += 1
+            out.append(f"<blockquote>{_inline('<br>'.join(quoted))}</blockquote>")
             continue
         if NUMBERED.match(line):
             flush()

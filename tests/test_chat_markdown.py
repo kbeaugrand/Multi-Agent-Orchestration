@@ -116,3 +116,25 @@ class InTheConversationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuoteTest(unittest.TestCase):
+    """A quoted line is a quote, not a stray > (#370)."""
+
+    def test_a_quote_renders_as_a_quote_with_its_inline_markdown(self) -> None:
+        rendered = render_markdown("> a check that cannot fail is **decoration**")
+        self.assertIn("<blockquote>a check that cannot fail is <strong>decoration</strong>",
+                      rendered)
+
+    def test_consecutive_quoted_lines_are_one_quote(self) -> None:
+        rendered = render_markdown("> one\n> two")
+        self.assertEqual(rendered, "<blockquote>one<br>two</blockquote>")
+
+    def test_a_blank_line_ends_the_quote(self) -> None:
+        rendered = render_markdown("> quoted\n\nafter")
+        self.assertEqual(rendered, "<blockquote>quoted</blockquote><p>after</p>")
+
+    def test_a_quote_cannot_introduce_html(self) -> None:
+        rendered = render_markdown("> <script>alert(1)</script>")
+        self.assertNotIn("<script>", rendered)
+        self.assertIn("&lt;script&gt;", rendered)
