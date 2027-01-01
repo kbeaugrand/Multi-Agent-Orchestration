@@ -34,5 +34,5 @@ regexes = [
 # because its text is not one of these names.
 description = "empty placeholders in .env.example whose names are long enough to look like a value"
 paths = ['''\.env\.example$''']
-regexes = ['''^ORCH_S3_ATTACHMENTS(_CONSOLE)?_(ACCESS|SECRET)_KEY$''']
+regexes = ['''^ORCH_S3_ATTACHMENTS(_CONSOLE)?_(ACCESS|SECRET)_KEY=?$''']
 condition = "AND"
