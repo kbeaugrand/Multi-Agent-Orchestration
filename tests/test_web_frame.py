@@ -128,13 +128,38 @@ class ChatLookTest(unittest.TestCase):
         self.assertIn("audit the sample repo", page)
         self.assertIn("I started with the tests", page)
 
-    def test_the_composer_is_only_there_when_the_run_can_be_answered(self) -> None:
+    def test_a_closed_console_gets_a_form_that_starts_a_new_run(self) -> None:
+        # The owner's report (#377): a finished conversation had no form and no explanation, so
+        # the page read as broken. The box now starts a new run, and says why it is not the
+        # same box.
         _, page = self.console.render("/chat/run-one")
-        self.assertNotIn('class="composer sticky"', page, "no console socket, no form")
+        self.assertNotIn('action="/chat/run-one"', page, "a closed console cannot take a message")
+        self.assertIn('action="/runs/new"', page)
+        self.assertIn('name="task"', page)
+        self.assertIn("cannot reach it", page)
+        self.assertIn("starts a new conversation", page)
+
+    def test_a_finished_conversation_offers_to_run_the_same_request_again(self) -> None:
+        # Kevin: "Enfin le relancer" (#377). The same request, one click, without retyping it.
+        _, page = self.console.render("/chat/run-one")
+        self.assertIn('class="relaunch"', page)
+        self.assertIn("Relaunch this run", page)
+        self.assertIn('value="audit the sample repo"', page)
+        self.assertIn('action="/runs/new"', page)
+
+    def test_a_live_console_takes_the_message_and_gets_no_second_form(self) -> None:
         (self.workspace / "runs" / "run-one" / "console.sock").write_text("", encoding="utf-8")
         _, page = self.console.render("/chat/run-one")
         self.assertIn('class="composer sticky"', page)
         self.assertIn('action="/chat/run-one"', page)
+        self.assertNotIn('action="/runs/new"', page, "a live console takes the message itself")
+        self.assertNotIn('class="relaunch"', page, "a live run is not relaunched, it is answered")
+
+    def test_a_console_without_a_queue_says_it_cannot_start_one(self) -> None:
+        console = Console(self.workspace)
+        _, page = console.render("/chat/run-one")
+        self.assertNotIn('action="/runs/new"', page)
+        self.assertIn("cannot start another one", page)
 
 
 class ChatRenderingTest(unittest.TestCase):

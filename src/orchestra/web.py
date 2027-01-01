@@ -243,6 +243,10 @@ tr.refused td { color: #ffb4b4; }
 .composer.sticky { position: sticky; bottom: 16px; margin: 0; z-index: 5;
                    box-shadow: 0 10px 30px rgba(0,0,0,.5); background: #12151c; }
 .hint { margin: 10px 2px 0; font-size: 12px; color: #79818f; }
+.relaunch { margin: 10px 0 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.relaunch button { background: transparent; border: 1px solid #2a3547; color: #cfd6e4;
+                   font-weight: 500; }
+.relaunch button:hover { filter: none; border-color: #3d4a60; background: #161b24; }
 .composer-note { margin: 8px 2px 0; font-size: 12px; color: #ffb4b4; }
 .composer-note:empty { display: none; }
 .threads { display: flex; flex-direction: column; gap: 6px; }
@@ -1215,7 +1219,8 @@ to finish first.</p>
 
         The console talks to a live run through the same socket a terminal uses, so a person can
         answer here - but only when the run opened a console. The page says which case it is
-        rather than offering a form that could not deliver.
+        rather than offering a form that could not deliver: a closed console gets a form that
+        starts a new run, and a sentence saying why the box is not the same box (#377).
         """
         from .chat_markdown import render_markdown
         from .console_stats import conversation, conversations
@@ -1290,7 +1295,8 @@ going has to finish first.</p>"""
             for turn in thread.turns
         ) or '<p class="muted">this run has a console log with nothing in it yet</p>'
         reply = ""
-        if (self.workspace / "runs" / run_id / "console.sock").exists():
+        open_console = (self.workspace / "runs" / run_id / "console.sock").exists()
+        if open_console:
             reply = f"""<form method="post" action="/chat/{esc(run_id)}" class="composer sticky">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
   <label class="grow">
@@ -1303,6 +1309,49 @@ going has to finish first.</p>"""
 <p class="composer-note" role="status" aria-live="polite"></p>
 <p class="hint">This is the same conversation a terminal attaches to: one of them holds it at a
 time, and the run has to be started with its console on.</p>"""
+        elif self.queue_dir:
+            # The run's console is closed - it finished, or it was started without one - so a
+            # message here has nowhere to go. Saying nothing left the page looking broken: no
+            # form, no reason, a conversation a person could only read (#377). The page says
+            # which case it is and offers the one thing it can still do: start a new run with
+            # what the person types. The turns above stay where they are.
+            finished = not self._run_is_running(run_id)
+            # Kevin, on the finished conversation: "if the run is no longer alive, sending a new
+            # message starts a new run - and relaunch it". So the same request can be run again
+            # without retyping it (#377). The button only exists when the request is known and
+            # short enough to be a task; a button that re-runs nothing is worse than none.
+            original = self._original_task(run_id, thread)
+            relaunch = ""
+            if original:
+                relaunch = f"""<form method="post" action="/runs/new" class="relaunch">
+  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  <input type="hidden" name="task" value="{esc(original)}" />
+  <button type="submit">Relaunch this run</button>
+  <span class="muted">runs the same request again: "{esc(original[:90])}{"..." if len(original) > 90 else ""}"</span>
+</form>""" if len(original) <= 2000 else ""
+            why = (
+                "This run has finished, so its console is closed and a message here cannot "
+                "reach it."
+                if finished else
+                "This run is still going but was started without a console, so a message here "
+                "cannot reach it."
+            )
+            reply = f"""<form method="post" action="/runs/new" class="composer sticky">
+  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  <label class="grow">
+    <span class="sr">your message</span>
+    <input type="text" name="task" maxlength="2000" required
+           placeholder="Write the next request - it starts a new conversation"
+           aria-label="your message" />
+  </label>
+  <button type="submit">Start a new run</button>
+</form>
+<p class="hint">{esc(why)} What you send here starts a new conversation; the turns above stay in
+this one. A run already going has to finish first.</p>
+{relaunch}"""
+        else:
+            reply = ('<p class="hint">This run has finished, and this console has no queue, so it '
+                     'cannot start another one.</p>')
         running = self._run_is_running(run_id)
         body = f"""<div class="chatpage" data-run="{esc(run_id)}" data-live="{1 if running else 0}">
 <p class="crumbs"><a href="/">All conversations</a> - {len(thread.turns)} turn(s), last at
@@ -1315,6 +1364,32 @@ time, and the run has to be started with its console on.</p>"""
         # No meta refresh: the script appends what is new, which keeps the composer and the
         # person's place in the conversation (#366). Without the script the page is what it was.
         return Page(chat_title(thread), body, "chat")
+
+    def _original_task(self, run_id: str, thread: Any) -> str:
+        """What this run was asked to do, for the button that runs it again (#377).
+
+        The catalogue is the record; a run that never wrote a session, or a catalogue that
+        cannot be read, falls back to the first thing the person said in the transcript. Empty
+        when neither knows, and the page then offers no relaunch.
+        """
+        catalog = None
+        try:
+            catalog = self._catalog()
+            session = catalog.session(run_id)
+        except (CatalogUnavailable, sqlite3.DatabaseError, OSError):
+            session = None
+        finally:
+            if catalog is not None:
+                catalog.close()
+        task = str((session or {}).get("task") or "").strip()
+        if task:
+            return task
+        for turn in getattr(thread, "turns", ()):
+            if turn.from_person:
+                said = " ".join(str(turn.text or "").split())
+                if said:
+                    return said
+        return ""
 
     def _run_is_running(self, run_id: str) -> bool:
         """A conversation that is still going refreshes itself; a finished one does not."""
