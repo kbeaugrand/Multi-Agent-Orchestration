@@ -125,6 +125,8 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .bad { color: #ff9b9b; border-color: #4d2121; background: #2a1212; }
 tr.refused td { color: #ffb4b4; }
 .warn { color: #ffd479; border-color: #4d3d1f; background: #251f10; }
+.alarm { padding: 10px 14px; border-radius: 10px; background: #2a1212; border: 1px solid #4d2121;
+         color: #ffb4b4; margin: 0 0 16px; }
 .live { color: #7dd3fc; border-color: #1d3f52; background: #0d2230; }
 /* The chat (#356): an invitation on the front door, then conversations that read as
    conversations - bubbles, sides, times, and a composer that stays in reach. */
@@ -565,6 +567,35 @@ class Console:
         return True, said
 
     # -- data ---------------------------------------------------------------
+    def _catalog_health(self) -> str:
+        """Why the catalogue cannot be read, or "" when it can (#364).
+
+        A page that shows zeroes because the database is unreadable is a page that lies: it reads
+        as "nothing has run" when the truth is "I could not look". One cheap query answers the
+        only question the banner needs.
+        """
+        path = catalog_path(self.workspace)
+        if not path.is_file():
+            return ""  # no catalogue yet is a different, honest state
+        connection = None
+        try:
+            connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            connection.execute("SELECT 1 FROM sessions LIMIT 1").fetchone()
+        except sqlite3.DatabaseError as exc:
+            return f"{path} cannot be read: {exc}"
+        finally:
+            if connection is not None:
+                connection.close()
+        return ""
+
+    @staticmethod
+    def _catalog_banner(reason: str) -> str:
+        """The sentence a page owes a person when it could not read what it is about."""
+        if not reason:
+            return ""
+        return (f'<p class="alarm">This page cannot read the catalogue - {esc(reason)}. '
+                "Nothing below is a statement about your runs.</p>")
+
     def _catalog_or_none(self) -> Catalog | None:
         """The catalogue, or `None` when there is not one yet.
 
@@ -863,6 +894,7 @@ class Console:
   <div class="card"><div class="v">{waiting}</div><div class="l">waiting on a person</div></div>
 </div>"""
 
+        banner = self._catalog_banner(self._catalog_health())
         models = "".join(
             f"<tr><td class=\"mono\">{esc(slice_.model)}</td><td>{slice_.exchanges}</td>"
             f"<td>{human_tokens(slice_.tokens_in)}</td><td>{human_tokens(slice_.tokens_out)}</td>"
@@ -892,7 +924,7 @@ class Console:
         # front door (#358). A diagnostics view that also asks for work would be two front doors,
         # and this page is the one that has to stay readable while something is going wrong.
 
-        body = f"""<p class="intro">Internal view of this deployment: what ran, what it cost, what
+        body = f"""{banner}<p class="intro">Internal view of this deployment: what ran, what it cost, what
 failed and what is waiting. It is here to understand and diagnose a stack, not to be the page you
 start from - that is <a href="/">the conversation</a>.</p>
 {cards}
@@ -1237,7 +1269,7 @@ time, and the run has to be started with its console on.</p>"""
             for sig in stats.signatures
         ) or '<tr><td colspan="3" class="muted">no error recorded</td></tr>'
 
-        body = f"""{cards}
+        body = f"""{self._catalog_banner(self._catalog_health())}{cards}
 {price_note}
 <h2>Tokens per day</h2>
 {chart}
@@ -1377,7 +1409,7 @@ time, and the run has to be started with its console on.</p>"""
             f'<option value="{name}"{" selected" if query.sort == name else ""}>{name}</option>'
             for name in ("started", "tokens", "units", "status")
         )
-        body = f"""
+        body = f"""{self._catalog_banner(self._catalog_health())}
 <form method="get" action="/runs" class="filters">
   <label class="field grow">
     <span>search</span>
@@ -1780,7 +1812,7 @@ many exchanges travelled that way. Built from the log, so a session that is stil
             "passed nor retired: they were rejected and are never offered.</p>"
             if view.skills_other else ""
         )
-        body = f"""{cards}
+        body = f"""{self._catalog_banner(self._catalog_health())}{cards}
 <p class="muted">Usage counts cover the last {view.window_days} days. An agent is "selected"
 when the orchestrator picked that version for a unit; a skill is "reused" when a run took it
 from the catalogue. A version nobody used reads zero, because that is what the record says.</p>
@@ -2463,6 +2495,16 @@ the predicate is on the arrow; the sentence, the source and the state are in the
                 "No catalogue yet",
                 f'<p class="muted">{esc(str(exc))}</p>'
                 '<p class="muted">Start a run, then reload this page.</p>',
+            ))
+        except sqlite3.DatabaseError as exc:
+            # A catalogue that exists and is not a database used to leave the handler raising,
+            # which closes the connection on the person (#364). It is a page, and it says what
+            # it knows: the file, the reason, and that nothing on it can be trusted.
+            return 200, self._shell(Page(
+                "Catalogue unreadable",
+                f'<p class="alarm">The catalogue at {esc(catalog_path(self.workspace))} cannot be '
+                f"read: {esc(str(exc))}. Nothing on this page is a statement about your "
+                "runs.</p>",
             ))
 
     def _render(self, path: str) -> tuple[int, str]:
