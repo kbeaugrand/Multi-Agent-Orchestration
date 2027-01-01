@@ -153,7 +153,7 @@ class StartRunHttpTest(unittest.TestCase):
     def test_a_post_with_the_token_is_accepted_and_redirects(self) -> None:
         response = self._post({"task": "audit the repo", "csrf": self.token})
         self.assertEqual(response.status, 303)
-        self.assertTrue(response.headers["Location"].startswith("/runs?queued="))
+        self.assertTrue(response.headers["Location"].startswith("/start/"))
         self.assertEqual(len(self._written()), 1)
         self.assertEqual(json.loads(self._written()[0].read_text())["task"], "audit the repo")
 
