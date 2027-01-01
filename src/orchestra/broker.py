@@ -66,13 +66,26 @@ def _dirs(queue_dir: Path) -> tuple[Path, Path]:
     requests = root / "requests"
     results = root / "results"
     for path in (requests, results):
-        path.mkdir(parents=True, exist_ok=True)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            # The same failure the queue explains (#334), in the other half of the same
+            # mechanism: the lead and the supervisor share this directory and do not share a
+            # uid, so a path neither can write is the failure a person actually meets (#342).
+            raise BrokerError(
+                f"the broker directory {path} cannot be created: {exc}. The broker is the "
+                "directory the lead and the supervisor share (ORCH_QUEUE_DIR): it has to exist, "
+                "or be creatable, by both, and a path whose parent is a file is not a directory."
+            ) from exc
     return requests, results
 
 
 def _write(path: Path, payload: dict[str, Any], *, secret: bool = False) -> None:
     temp = path.with_suffix(".json.tmp")
-    temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    try:
+        temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except OSError as exc:
+        raise BrokerError(f"{path.name} cannot be written to {path.parent}: {exc}") from exc
     if secret:
         # A credential is written where only its owner can read it; a filesystem without modes
         # is not a reason to refuse the answer.
