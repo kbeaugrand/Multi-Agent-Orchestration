@@ -110,8 +110,9 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("run-web-01", body)
         self.assertIn("accepted", body)
 
-    def test_the_flight_deck_is_the_home_and_carries_the_kpis(self):
-        status, body = self.console.render("/")
+    def test_the_flight_deck_is_at_deck_and_carries_the_kpis(self):
+        # It used to be the home; the chat is the front door now (#354).
+        status, body = self.console.render("/deck")
         self.assertEqual(status, 200)
         self.assertIn("Flight deck", body)
         self.assertIn("active now", body)
@@ -123,7 +124,7 @@ class ConsoleTests(unittest.TestCase):
         # fall back to an Overview with no windows and then raise `KeyError: '24h'` asking it for
         # one, which is what a Windows host saw on every page load.
         with mock.patch("orchestra.console_stats.overview", side_effect=AttributeError("no geteuid")):
-            status, body = self.console.render("/")
+            status, body = self.console.render("/deck")
         self.assertEqual(status, 200)
         self.assertIn("Flight deck", body)
         self.assertIn("errors 24h / 7d / 30d", body)
@@ -198,9 +199,14 @@ class ConsoleTests(unittest.TestCase):
         written = self.console.export(out)
         names = sorted(path.name for path in written)
         self.assertIn("index.html", names)
+        self.assertIn("deck.html", names)
         self.assertIn("session-run-web-01.html", names)
+        # The chat is the front door, so index.html is the chat (#354); the flight deck, which
+        # carries the last runs, has its own file.
         index = (out / "index.html").read_text(encoding="utf-8")
-        self.assertIn('href="session-run-web-01.html"', index)
+        self.assertIn("<h1>Chat</h1>", index)
+        deck = (out / "deck.html").read_text(encoding="utf-8")
+        self.assertIn('href="session-run-web-01.html"', deck)
 
 
 class ServerTests(unittest.TestCase):
@@ -215,7 +221,7 @@ class ServerTests(unittest.TestCase):
             thread = threading.Thread(target=thread_server.serve_forever, daemon=True)
             thread.start()
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/deck", timeout=5) as response:
                     body = response.read().decode("utf-8")
                 self.assertEqual(response.status, 200)
                 self.assertIn("run-web-01", body)
@@ -388,7 +394,9 @@ class InterfaceNameTest(unittest.TestCase):
 
     def test_the_header_carries_the_name_and_nothing_else(self):
         _, page = self.console.render("/")
-        self.assertIn("<h1>Orchestra</h1>", page)
+        # The name lives in the sidebar's brand, and the header's h1 is the page's own title.
+        self.assertIn('<div class="brand"><span class="dot"></span>Orchestra</div>', page)
+        self.assertIn("<h1>Chat</h1>", page)
         self.assertNotIn("<h1>orchestra catalog</h1>", page)
         self.assertNotIn("orchestra catalog", page)
 
