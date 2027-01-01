@@ -162,4 +162,4 @@ class BrowserImageTest(unittest.TestCase):
         self.assertIn('@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}', dockerfile)
         self.assertIn("ARG PLAYWRIGHT_MCP_VERSION=0.0.88", dockerfile)
         # The base image is named by digest as well as tag.
-        self.assertIn("mcr.microsoft.com/playwright:v1.49.0-noble@sha256:", dockerfile)
+        self.assertIn("mcr.microsoft.com/playwright:v1.66.1-noble@sha256:", dockerfile)
