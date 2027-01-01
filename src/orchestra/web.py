@@ -250,6 +250,10 @@ tr.refused td { color: #ffb4b4; }
           padding: 11px 14px; border: 1px solid #1d2027; border-radius: 10px; background: #12151c;
           color: #e6e8ee; }
 a.thread:hover { border-color: #2b303c; background: #151a23; text-decoration: none; }
+.thread .title { font-size: 14px; font-weight: 600; color: #e6e8ee; overflow: hidden;
+                 text-overflow: ellipsis; white-space: nowrap; }
+.thread .rid { grid-column: 1 / -1; font-size: 11px; color: #4d5361; overflow: hidden;
+               text-overflow: ellipsis; white-space: nowrap; }
 .thread .tid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
                color: #8ab4ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread .meta { font-size: 11px; color: #5f6673; text-align: right; white-space: nowrap; }
@@ -444,6 +448,32 @@ def clock(value: str) -> str:
     """
     moment = _ts(value)
     return moment.strftime("%H:%M") if moment is not None else value
+
+
+def ago(value: str, *, now: datetime | None = None) -> str:
+    """How long ago a conversation last moved, the way a chat list says it (#373).
+
+    A bare clock is right inside a bubble, where the day is obvious; in a list it is not. Recent
+    times are relative, older ones are a date, and a value that does not parse is shown as it is.
+    """
+    moment = _ts(value)
+    if moment is None:
+        return value
+    delta = (now or datetime.now(timezone.utc)) - moment
+    seconds = int(delta.total_seconds())
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        minutes = seconds // 60
+        return f"{minutes} min ago"
+    if seconds < 86400:
+        hours = seconds // 3600
+        return f"{hours} h ago"
+    if seconds < 172800:
+        return "yesterday"
+    if seconds < 7 * 86400:
+        return f"{seconds // 86400} d ago"
+    return moment.strftime("%Y-%m-%d")
 
 
 def chat_title(thread: Any) -> str:
@@ -1207,6 +1237,13 @@ to finish first.</p>
 <p class="hint">Your first message is the run's task; one run runs at a time, so a run already
 going has to finish first.</p>"""
 
+            def title_of(item: Any) -> str:
+                for turn in item.turns:
+                    said = " ".join(str(turn.text or "").split())
+                    if said:
+                        return said if len(said) <= 70 else said[:67].rstrip() + "..."
+                return f"Conversation {item.run_id}"
+
             def preview(item: Any) -> str:
                 for turn in reversed(item.turns):
                     said = " ".join(str(turn.text or "").split())
@@ -1216,11 +1253,12 @@ going has to finish first.</p>"""
 
             threads = "".join(
                 f"""<a class="thread" href="/chat/{esc(item.run_id)}">
-  <span class="tid">{esc(item.run_id)}</span>
-  <span class="meta">{len(item.turns)} turn(s) - <span class="mono">{esc(clock(item.last_at))}</span>
+  <span class="title">{esc(title_of(item))}</span>
+  <span class="meta"><span class="mono">{esc(ago(item.last_at))}</span>
     {'<span class="waiting">waiting for you</span>'
      if item.pending_question is not None else ''}</span>
   <span class="preview">{preview(item)}</span>
+  <span class="rid mono">{esc(item.run_id)} - {len(item.turns)} turn(s)</span>
 </a>"""
                 for item in found
             ) or ('<p class="muted">No conversation yet. The first message above starts one.</p>')
