@@ -198,3 +198,42 @@ class ChatRenderingTest(unittest.TestCase):
         # would be two front doors.
         self.assertNotIn('action="/runs/new"', page)
         self.assertIn('href="/deck" class="active">Diagnostics</a>', page)
+
+
+class PageTitleOnceTest(unittest.TestCase):
+    """A page says its title once, and a table shows a time (#360).
+
+    Seen in the screenshots, not in a test: the shell names the page in the header, and several
+    bodies printed the same name again as an h1 just below it.
+    """
+
+    def setUp(self) -> None:
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from tests.test_web import build_workspace
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = build_workspace(Path(self._tmp.name))
+        self.console = Console(self.workspace)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_no_page_prints_its_own_title_twice(self) -> None:
+        for route in ("/runs", "/schedules", "/credentials", "/web", "/mcp", "/memory", "/deck"):
+            with self.subTest(route=route):
+                status, page = self.console.render(route)
+                self.assertEqual(status, 200)
+                # One heading per document: the shell's. A body that prints its own title again
+                # is the duplication the screenshots showed.
+                self.assertEqual(page.count("<h1>"), 1, route)
+
+    def test_the_runs_page_prints_its_pager_once(self) -> None:
+        _, page = self.console.render("/runs")
+        self.assertEqual(page.count("of 1 run(s)."), 1)
+
+    def test_the_started_column_reads_as_a_date_and_a_time(self) -> None:
+        _, page = self.console.render("/runs")
+        self.assertNotIn("T14:", page.split("<tbody>", 1)[1].split("</tbody>", 1)[0])
+        self.assertIn("<td class=\"muted mono\">", page)
