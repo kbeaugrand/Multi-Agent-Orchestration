@@ -73,3 +73,62 @@ class FrameTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatLookTest(unittest.TestCase):
+    """The chat reads as a chat (#356): an invitation, previews, bubbles, a composer in reach."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name) / "workspace"
+        self.workspace.mkdir(parents=True)
+        self.queue = Path(self._tmp.name) / "queue"
+        self.queue.mkdir()
+        open_catalog(self.workspace).close()
+        self.console = Console(self.workspace, queue_dir=self.queue)
+        self._conversation("run-one", [
+            (1000.0, "person", {"type": "message", "text": "audit the sample repo"}),
+            (1001.0, "orchestrator", {"type": "say", "text": "I started with the tests"}),
+        ])
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _conversation(self, run_id: str, records: list[tuple[float, str, dict]]) -> None:
+        import json
+
+        directory = self.workspace / "runs" / run_id
+        directory.mkdir(parents=True, exist_ok=True)
+        lines = [json.dumps({"at": at, "from": speaker, "message": message})
+                 for at, speaker, message in records]
+        (directory / "console.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_the_front_door_is_an_invitation_not_a_form(self) -> None:
+        _, page = self.console.render("/")
+        self.assertIn('<div class="hero">', page)
+        self.assertIn("<h2>What should the team do?</h2>", page)
+        self.assertIn('class="composer big"', page)
+        self.assertIn('<button type="submit">Send</button>', page)
+
+    def test_the_list_shows_what_was_said_last(self) -> None:
+        _, page = self.console.render("/")
+        self.assertIn('<span class="preview">', page)
+        self.assertIn("I started with the tests", page, "the preview is the last turn")
+        self.assertNotIn("audit the sample repo</span>", page)
+
+    def test_a_conversation_is_bubbles_with_sides(self) -> None:
+        _, page = self.console.render("/chat/run-one")
+        self.assertIn('<div class="msg me">', page)      # the person, on their own side
+        self.assertIn('<div class="msg them">', page)    # the team
+        self.assertIn('class="avatar"', page)
+        self.assertIn('<div class="bubble">', page)
+        self.assertIn("audit the sample repo", page)
+        self.assertIn("I started with the tests", page)
+
+    def test_the_composer_is_only_there_when_the_run_can_be_answered(self) -> None:
+        _, page = self.console.render("/chat/run-one")
+        self.assertNotIn('class="composer sticky"', page, "no console socket, no form")
+        (self.workspace / "runs" / "run-one" / "console.sock").write_text("", encoding="utf-8")
+        _, page = self.console.render("/chat/run-one")
+        self.assertIn('class="composer sticky"', page)
+        self.assertIn('action="/chat/run-one"', page)

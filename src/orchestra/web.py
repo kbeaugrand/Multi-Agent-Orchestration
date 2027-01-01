@@ -113,16 +113,48 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 tr.refused td { color: #ffb4b4; }
 .warn { color: #ffd479; border-color: #4d3d1f; background: #251f10; }
 .live { color: #7dd3fc; border-color: #1d3f52; background: #0d2230; }
+/* The chat (#356): an invitation on the front door, then conversations that read as
+   conversations - bubbles, sides, times, and a composer that stays in reach. */
+.chatpage { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+.hero { padding: 28px 0 6px; }
+.hero h2 { text-transform: none; letter-spacing: 0; font-size: 24px; color: #e6e8ee;
+           margin: 0 0 18px; text-align: center; }
+.crumbs { margin: 0; font-size: 12px; color: #79818f; }
 .composer { display: flex; gap: 10px; align-items: center; padding: 10px 12px; margin: 0 0 18px;
             border: 1px solid #23262f; border-radius: 12px; background: #12151c; }
 .composer .grow { flex: 1 1 auto; min-width: 0; }
 .composer button { white-space: nowrap; }
+.composer.big { padding: 10px; border-radius: 16px; margin: 0; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+.composer.big input[type="text"] { padding: 14px 16px; font-size: 14px; border-radius: 12px;
+                                   border-color: #2b303c; background: #0d1015; }
+.composer.sticky { position: sticky; bottom: 16px; margin: 0; z-index: 5;
+                   box-shadow: 0 10px 30px rgba(0,0,0,.5); background: #12151c; }
+.hint { margin: 10px 2px 0; font-size: 12px; color: #79818f; }
+.threads { display: flex; flex-direction: column; gap: 6px; }
+.thread { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px;
+          padding: 11px 14px; border: 1px solid #1d2027; border-radius: 10px; background: #12151c;
+          color: #e6e8ee; }
+a.thread:hover { border-color: #2b303c; background: #151a23; text-decoration: none; }
+.thread .tid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+               color: #8ab4ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread .meta { font-size: 11px; color: #5f6673; text-align: right; white-space: nowrap; }
+.thread .meta .waiting { color: #ffd479; }
+.thread .preview { grid-column: 1 / -1; font-size: 13px; color: #a7adba; overflow: hidden;
+                   text-overflow: ellipsis; white-space: nowrap; }
+.chat { display: flex; flex-direction: column; gap: 14px; }
+.msg { display: flex; gap: 10px; align-items: flex-start; max-width: 82%; }
+.msg.me { margin-left: auto; flex-direction: row-reverse; }
+.msg .avatar { flex: 0 0 auto; width: 28px; height: 28px; border-radius: 50%; background: #1c2432;
+               color: #8ab4ff; display: flex; align-items: center; justify-content: center;
+               font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+.msg.me .avatar { background: #1e3a5f; color: #dbe8ff; }
+.msg .bubble { border: 1px solid #23262f; border-radius: 14px; padding: 9px 14px; background: #12151c;
+               min-width: 0; }
+.msg.me .bubble { background: #1b2b3f; border-color: #24405f; }
+.msg .meta { font-size: 11px; color: #79818f; margin-bottom: 3px; }
+.msg .said { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-.chat { display: flex; flex-direction: column; gap: 10px; max-width: 900px; }
 .turn { border: 1px solid #23262f; border-radius: 10px; padding: 10px 14px; background: #12151c; }
-.turn.me { border-color: #24405f; background: #101a26; }
-.turn .who { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #9aa2b1;
-             display: flex; gap: 10px; margin-bottom: 4px; }
 .turn .said { white-space: pre-wrap; }
 .navgroup { display: inline-flex; align-items: baseline; gap: 10px; margin-right: 22px; }
 .navgroup .group { color: #5d6472; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
@@ -942,51 +974,57 @@ to finish first.</p>
         return f"/chat/{urllib.parse.quote(run_id)}" if run_id else ""
 
     def page_chat(self, run_id: str | None = None) -> Page | None:
-        """The conversation a run had with its person, as the console can show it (#232).
+        """The conversation a run had with its person (#232), and the front door to one (#354).
 
-        This is a view of `console.log`, the transcript the console link already writes. It does
-        not talk to the socket and it cannot answer a question: the console is read-only by
-        construction, and a page that could write into a live run would stop being that. When
-        the lead is waiting for an answer, the page says so and points at the terminal, which is
-        the one place that can give it.
+        Two views of one thing. The front door is an invitation and the list of conversations
+        that exist, each with the last thing that was said, because a person arriving wants to
+        know what is going on before being asked for input. A conversation is the transcript,
+        read from `console.log`, with the composer at the bottom.
+
+        The console talks to a live run through the same socket a terminal uses, so a person can
+        answer here - but only when the run opened a console. The page says which case it is
+        rather than offering a form that could not deliver.
         """
         from .console_stats import conversation, conversations
 
         if run_id is None:
             found = conversations(self.workspace)
-            rows = "".join(
-                f"""<tr>
-  <td><a href="/chat/{esc(item.run_id)}"><span class="mono">{esc(item.run_id)}</span></a></td>
-  <td>{len(item.turns)}</td>
-  <td class="muted mono">{esc(item.last_at)}</td>
-  <td>{'<span class="pill warn">waiting for you</span>'
-       if item.pending_question is not None else ''}</td>
-</tr>"""
-                for item in found
-            ) or '<tr><td colspan="4" class="muted">no run has had a conversation yet</td></tr>'
-            # The front door can start a run (#354): the person arriving here has something to
-            # ask, and asking it is what starts the run. Without this the default page would be
-            # a list of conversations they have no way to add to.
             start = ""
             if self.queue_dir:
-                start = f"""<form method="post" action="/runs/new" class="composer">
+                start = f"""<form method="post" action="/runs/new" class="composer big">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
   <label class="grow">
     <span class="sr">your first message</span>
     <input type="text" name="task" maxlength="2000" required
-           placeholder="Say what the team should do - your first message starts a run"
+           placeholder="Ask the team for something - your first message starts a run"
            aria-label="your first message" />
   </label>
-  <button type="submit">Start a run</button>
+  <button type="submit">Send</button>
 </form>
-<p class="muted">Your first message is the run's task; one run runs at a time, so a run already
+<p class="hint">Your first message is the run's task; one run runs at a time, so a run already
 going has to finish first.</p>"""
-            body = f"""{start}
-<p class="muted">A run started with its console on writes the exchange to
-<code>console.log</code>. This page reads it. Answering a question still happens in a terminal,
-with <code>orchestra chat</code>: the console cannot write into a run.</p>
-<table><thead><tr><th>run</th><th>turns</th><th>last turn</th><th></th></tr></thead>
-<tbody>{rows}</tbody></table>"""
+
+            def preview(item: Any) -> str:
+                for turn in reversed(item.turns):
+                    said = " ".join(str(turn.text or "").split())
+                    if said:
+                        return esc(said[:160])
+                return '<span class="muted">no message yet</span>'
+
+            threads = "".join(
+                f"""<a class="thread" href="/chat/{esc(item.run_id)}">
+  <span class="tid">{esc(item.run_id)}</span>
+  <span class="meta">{len(item.turns)} turn(s) - <span class="mono">{esc(item.last_at)}</span>
+    {'<span class="waiting">waiting for you</span>'
+     if item.pending_question is not None else ''}</span>
+  <span class="preview">{preview(item)}</span>
+</a>"""
+                for item in found
+            ) or ('<p class="muted">No conversation yet. The first message above starts one.</p>')
+            body = f"""<div class="chatpage">
+<div class="hero"><h2>What should the team do?</h2>{start}</div>
+<div class="threads">{threads}</div>
+</div>"""
             return Page("Chat", body, "chat")
 
         thread = conversation(self.workspace, run_id)
@@ -995,37 +1033,43 @@ with <code>orchestra chat</code>: the console cannot write into a run.</p>
         pending = thread.pending_question
         waiting = (
             f'<p class="pill warn">The lead asked something and is waiting: '
-            f'"{esc(pending.text)}". Answer it with <span class="mono">orchestra chat</span>.</p>'
+            f'"{esc(pending.text)}". Answer it with <span class="mono">orchestra chat</span>, '
+            f"or in the box below when this run has its console open.</p>"
             if pending is not None else ""
         )
         bubbles = "".join(
-            f"""<div class="turn {"me" if turn.from_person else "them"}">
-  <div class="who">{esc("you" if turn.from_person else "orchestra")}
-    <span class="muted mono">{esc(turn.at)}</span>
-    <span class="muted mono">{esc(turn.kind)}</span></div>
-  <div class="said">{esc(turn.text)}</div>
-  {''.join(f'<span class="pill">{esc(choice)}</span>' for choice in turn.choices)}
+            f"""<div class="msg {"me" if turn.from_person else "them"}">
+  <span class="avatar" aria-hidden="true">{esc("you" if turn.from_person else "OR")}</span>
+  <div class="bubble">
+    <div class="meta">{esc("you" if turn.from_person else "orchestra")} -
+      <span class="mono">{esc(turn.at)}</span> - <span class="mono">{esc(turn.kind)}</span></div>
+    <div class="said">{esc(turn.text)}</div>
+    {''.join(f'<span class="pill">{esc(choice)}</span>' for choice in turn.choices)}
+  </div>
 </div>"""
             for turn in thread.turns
         ) or '<p class="muted">this run has a console log with nothing in it yet</p>'
         reply = ""
         if (self.workspace / "runs" / run_id / "console.sock").exists():
-            reply = f"""<form method="post" action="/chat/{esc(run_id)}" class="filters">
+            reply = f"""<form method="post" action="/chat/{esc(run_id)}" class="composer sticky">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
-  <label class="field grow">
-    <span>your message</span>
-    <input type="text" name="text" maxlength="4000" required placeholder="say something" />
+  <label class="grow">
+    <span class="sr">your message</span>
+    <input type="text" name="text" maxlength="4000" required placeholder="Say something"
+           aria-label="your message" />
   </label>
   <button type="submit">Send</button>
 </form>
-<p class="muted">This is the same conversation a terminal attaches to: one of them holds it at a
+<p class="hint">This is the same conversation a terminal attaches to: one of them holds it at a
 time, and the run has to be started with its console on.</p>"""
-        body = f"""<p class="muted"><a href="/chat">all conversations</a> - run
+        body = f"""<div class="chatpage">
+<p class="crumbs"><a href="/">all conversations</a> - run
 <span class="mono">{esc(thread.run_id)}</span>, {len(thread.turns)} turn(s),
 last at <span class="mono">{esc(thread.last_at)}</span>.</p>
 {waiting}
-<div class="chat">{bubbles}</div>
-{reply}"""
+<div class="thread">{bubbles}</div>
+{reply}
+</div>"""
         page = Page(f"Chat {run_id}", body, "chat")
         page.refresh_s = 10 if self._run_is_running(run_id) else 0
         return page
