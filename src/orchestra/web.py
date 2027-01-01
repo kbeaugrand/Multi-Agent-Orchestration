@@ -309,6 +309,16 @@ def status_pill(status: str) -> str:
     return pill(status or "?", kind)
 
 
+def stamp(value: str) -> str:
+    """A date and a time, the way a table shows them: 2027-01-01 14:38 (#360).
+
+    The catalogue stores full ISO instants, which is right for a log and unreadable in a column.
+    A value that does not parse is shown as it is: a page must not hide what it cannot format.
+    """
+    moment = _ts(value)
+    return moment.strftime("%Y-%m-%d %H:%M") if moment is not None else value
+
+
 def clock(value: str) -> str:
     """The time of a turn, the way a chat shows it: 12:20, not an ISO timestamp (#358).
 
@@ -1340,7 +1350,7 @@ time, and the run has to be started with its console on.</p>"""
   <td>{human_tokens(run.tokens)}</td>
   <td>{human_duration(run.duration_s)}</td>
   <td class="mono muted">{esc(run.models)}</td>
-  <td class="muted">{esc(run.started_at)}</td>
+  <td class="muted mono">{esc(stamp(run.started_at))}</td>
 </tr>"""
             for run in rows
         ) or '<tr><td colspan="9" class="muted">no run matches these filters</td></tr>'
@@ -1363,7 +1373,7 @@ time, and the run has to be started with its console on.</p>"""
             f'<option value="{name}"{" selected" if query.sort == name else ""}>{name}</option>'
             for name in ("started", "tokens", "units", "status")
         )
-        body = f"""<h1>Runs</h1>
+        body = f"""
 <form method="get" action="/runs" class="filters">
   <label class="field grow">
     <span>search</span>
@@ -1406,8 +1416,7 @@ time, and the run has to be started with its console on.</p>"""
 </form>
 {pager}
 <table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tries</th><th>tokens</th>
-<th>duration</th><th>models</th><th>started</th></tr></thead><tbody>{body_rows}</tbody></table>
-{pager}"""
+<th>duration</th><th>models</th><th>started</th></tr></thead><tbody>{body_rows}</tbody></table>"""
         return Page("Runs", body, "runs")
 
     def _pending_credentials(self) -> int:
@@ -1904,7 +1913,7 @@ somewhere the agents cannot write: that is the one guarantee a local file cannot
                     f"the table: {esc(', '.join(skipped))}. The scheduler still reads them, so a "
                     "schedule missing here may still fire.</p>"
                 )
-        body = f"""<h1>Schedules</h1>
+        body = f"""
 <p class="muted">Written by the orchestrator only: the scheduler mounts this directory
 read-only, so a write there fails with EROFS. {count}</p>
 {state}
@@ -1955,7 +1964,7 @@ read-only, so a write there fails with EROFS. {count}</p>
         else:
             state = ""
             empty = '<tr><td colspan="6" class="muted">nothing is waiting</td></tr>'
-        body = f"""<h1>Credentials</h1>
+        body = f"""
 <p class="muted">A run that needs a password it cannot get any other way asks here. The form
 writes straight into the vault: what you type is never shown to the assistant and never stored
 in the run. {"" if unreadable else f"{len(requests)} request(s) waiting."}</p>
@@ -2044,7 +2053,7 @@ in the run. {"" if unreadable else f"{len(requests)} request(s) waiting."}</p>
             ) + ". The layer is the whole answer: the allowlist is a host to add, the proxy is a "
             "service to start, the contract is a grant to widen, the tool is a grant to hand "
             "over, and the answer is a site that did not answer.</p>"
-        body = f"""<h1>Web</h1>
+        body = f"""
 <p class="muted">Every navigation, fill and refusal the allowlist proxy decided.
 {len(steps)} step(s), {refusals} refused. A refusal is recorded with its host and the layer
 that refused it, so "what did it try to reach, and what do I change" is answerable.</p>
@@ -2132,7 +2141,7 @@ that refused it, so "what did it try to reach, and what do I change" is answerab
                 f"<td>{esc(str(payload.get('unit', '')))}</td><td>{payload.get('exit_code', '')}</td>"
                 f"<td>{payload.get('duration_ms', '')} ms</td></tr>"
             )
-        body = f"""<h1>MCP servers</h1>
+        body = f"""
 <h2>Available</h2>
 {index_note}
 <table><thead><tr><th>name</th><th>version</th><th>transport</th><th>needs</th><th>state</th></tr></thead>
@@ -2162,7 +2171,7 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
         if client is None:
             return Page(
                 "Memory",
-                '<h1>Long-term memory</h1><p class="muted">No memory database is configured:'
+                '<p class="muted">No memory database is configured:'
                 " set ORCH_NEO4J_URL and ORCH_NEO4J_PASSWORD.</p>",
                 "memory",
             )
@@ -2173,7 +2182,7 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
         except Neo4jError as error:
             return Page(
                 "Memory",
-                f'<h1>Long-term memory</h1><p class="muted">The memory database is unreachable:'
+                f'<p class="muted">The memory database is unreachable:'
                 f" {esc(str(error))}</p>",
                 "memory",
             )
@@ -2235,7 +2244,7 @@ container through the same queue a unit uses. {len(servers)} server(s).</p>
                 refusals_catalog.close()
         counted = f"{len(entries)} {'entry' if len(entries) == 1 else 'entries'}"
         knowledge_sections = self._knowledge_sections(entities, themes, relations, membership)
-        body = f"""<h1>Long-term memory</h1>
+        body = f"""
 <p class="muted">{counted}, {len(current)} current, read from the graph.
 Every entry carries its source; a correction supersedes the entry it replaces and the
 old one stays readable.</p>
