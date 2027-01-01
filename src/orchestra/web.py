@@ -564,8 +564,14 @@ class Console:
         mcp_dir: Path | None = None,
         queue_dir: Path | None = None,
         mcp_index: Path | None = None,
+        attachments: Any = None,
     ) -> None:
         self.workspace = Path(workspace)
+        #: The attachments bucket (#372): the console is the only part of the stack a browser
+        #: reaches, so it is the part that receives a shared file. Built from the environment on
+        #: first use, or handed in by a test.
+        self._attachments = attachments
+        self._attachments_reason = ""
         self.catalog_path = catalog_path(self.workspace)
         # The console reads the schedule directories; it never writes them.
         self.schedule_dir = schedule_dir
@@ -627,6 +633,63 @@ class Console:
         except OSError as exc:
             return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
         return True, task_id
+
+    def _attachment_store(self) -> Any:
+        """The attachments bucket, built once from the environment (#372)."""
+        if self._attachments is not None:
+            return self._attachments
+        from .attachments import AttachmentStore
+        from .publish import PublishError
+
+        try:
+            self._attachments = AttachmentStore.from_env(dict(os.environ))
+        except PublishError as exc:
+            self._attachments_reason = str(exc)
+            self._attachments = None
+        else:
+            if self._attachments is None:
+                self._attachments_reason = (
+                    "this console has no attachments bucket: set ORCH_S3_ATTACHMENTS_ACCESS_KEY "
+                    "and ORCH_S3_ATTACHMENTS_SECRET_KEY"
+                )
+        return self._attachments
+
+    def attach(self, *, run_id: str, filename: str, content_type: str, data: bytes,
+               token: str, origin: str, host: str) -> tuple[bool, str]:
+        """Keep a file a person shared in a conversation (#372).
+
+        The same two checks as a message, because this writes something too: the form has to be
+        one this console issued, and the request has to come from this console. Then the store
+        decides - it refuses what the console does not take, with the reason - and a file that
+        lands is recorded in the conversation as a turn, so the page shows it whether or not the
+        run was still there to receive it.
+
+        Returns (accepted, the object key or the reason).
+        """
+        from .attachments import AttachmentRefused
+        from .console_link import Transcript
+        from .console_stats import conversation as find_conversation
+        from .publish import PublishError
+
+        if not token or not secrets.compare_digest(token, self.csrf_token):
+            return False, "that form was not issued by this console; reload the page and try again"
+        if origin and urllib.parse.urlsplit(origin).netloc != host:
+            return False, f"a request from {origin} is not this console"
+        if find_conversation(self.workspace, run_id) is None:
+            return False, "there is no conversation to attach this to"
+        store = self._attachment_store()
+        if store is None:
+            return False, self._attachments_reason or "this console has no attachments bucket"
+        try:
+            attachment = store.store(run_id, filename, content_type, data)
+        except AttachmentRefused as exc:
+            return False, str(exc)
+        except PublishError as exc:
+            return False, f"the store did not keep the file: {exc}"
+        Transcript(self.workspace / "runs" / run_id / "console.log").append(
+            "person", {"type": "attachment", **attachment.as_dict()}
+        )
+        return True, attachment.key
 
     def _continue_conversation(self, *, run_id: str, text: str) -> tuple[bool, str]:
         """Start the next run of a conversation whose console is closed (#379).
@@ -3112,6 +3175,12 @@ class _Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
+        if route.startswith("/chat/") and route.endswith("/attach"):
+            # A shared file (#372). Its own branch, before the message route, because the body is
+            # a file and not a form: it is read as bytes and its size limit is the store's, not
+            # the 64 KB a form gets.
+            self._post_attachment(route, length, self.headers.get("Content-Type") or "")
+            return
         if length > 64_000:
             self._send(413, "text/html", "<p>that form is too large</p>")
             return
@@ -3167,6 +3236,65 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, "text/html", page[1].replace("<main>", f"<main>{reason}", 1))
             return
         self._send(404, "text/html", "<p>no such action</p>")
+
+    def _post_attachment(self, route: str, length: int, content_type: str) -> None:
+        """Store a file a person shared, then put them back in the conversation (#372)."""
+        from .attachments import MAX_BYTES
+        from .uploads import MultipartError, one_file, parse_multipart, text_field
+
+        run_id = route[len("/chat/"):-len("/attach")]
+        if length <= 0:
+            self._send(400, "text/html", "<p>that upload carried nothing</p>")
+            return
+        if length > MAX_BYTES + 64_000:
+            # Drain what the browser is still sending before answering: closing the socket on a
+            # body this size makes the browser report a network failure, and the person never
+            # reads the sentence that says why. The bytes are discarded, not kept.
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+            self._send(
+                413, "text/html",
+                f"<p>that file is larger than the {MAX_BYTES // (1024 * 1024)} MB a conversation "
+                "takes.</p>",
+            )
+            return
+        body = self.rfile.read(length)
+        try:
+            parts = parse_multipart(body, content_type)
+        except MultipartError as exc:
+            self._send(400, "text/html", f"<p>{html.escape(str(exc))}</p>")
+            return
+        part = one_file(parts)
+        if part is None:
+            self._send(400, "text/html", "<p>that upload carried no file</p>")
+            return
+        accepted, detail = self.console.attach(
+            run_id=run_id,
+            filename=part.filename,
+            content_type=part.content_type,
+            data=part.data,
+            token=text_field(parts, "csrf"),
+            origin=self.headers.get("Origin", ""),
+            host=self.headers.get("Host", ""),
+        )
+        if accepted:
+            self.send_response(303)
+            self.send_header("Location", f"/chat/{urllib.parse.quote(run_id)}")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        page = self.console.page_chat(run_id)
+        rendered = self.console._shell(page) if page is not None else "<p>unknown run</p>"
+        reason = (
+            '<p class="pill warn">The file was not kept.</p>'
+            f'<p class="muted">{html.escape(detail)}</p>'
+        )
+        self._send(400, "text/html", rendered.replace("<main>", f"<main>{reason}", 1))
 
     def _send(self, status: int, content_type: str, body: str) -> None:
         payload = body.encode("utf-8")
