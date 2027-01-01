@@ -20,7 +20,19 @@ paths = [
 description = "the CI doubles: an ephemeral database, store, vault, registry and signing key"
 regexes = [
   # Literals in a public workflow file, used to start throwaway services in one job.
-  '''ci-(memory-password|pages-access|pages-secret|vault-token|vault-request-token|registry-token|console-access|console-secret|approval-signing-key|shared-[a-z0-9-]+)''',
+  '''ci-(memory-password|pages-access|pages-secret|vault-token|vault-request-token|registry-token|console-access|console-secret|approval-signing-key|shared-[a-z0-9-]+|attachments-[a-z0-9-]+)''',
   '''sk-live-9f2b7c41aa0d4e6f''',
   '''correct-horse-battery-staple''',
 ]
+
+[[allowlists]]
+# An empty assignment in the template is a placeholder, not a secret. The default rule reads
+# `KEY=` and then, because it allows whitespace - newlines included - before the value, takes the
+# *next* line's variable name as the value. The four names below are long enough to clear the
+# rule's entropy floor where the shorter ones do not, so the template trips it. The allowlist is
+# narrowed to those names in that one file: a real value pasted next to them is still caught,
+# because its text is not one of these names.
+description = "empty placeholders in .env.example whose names are long enough to look like a value"
+paths = ['''\.env\.example$''']
+regexes = ['''^ORCH_S3_ATTACHMENTS(_CONSOLE)?_(ACCESS|SECRET)_KEY$''']
+condition = "AND"
