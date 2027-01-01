@@ -90,6 +90,12 @@ def run_one(config: Config, queue_dir: Path) -> str | None:
     claimed, task = taken
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     print(f"console run: {task!r} as {run_id}", flush=True)
+    # The run id is recorded the moment it exists, not when the run ends (#346). A page that
+    # followed a task could otherwise only learn its run id after the run was over, which is
+    # exactly when the conversation is no longer worth opening. The outcome below overwrites this
+    # record with the exit code, so a finished task still reads as one record.
+    _record(tasks_dir(queue_dir) / "done", claimed.stem,
+            {"task": task, "run_id": run_id, "started_at": _now()})
     code = 1
     error = ""
     try:

@@ -756,14 +756,15 @@ class Console:
 <form method="post" action="/runs/new" class="filters">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
   <label class="field grow">
-    <span>task</span>
+    <span>your first message</span>
     <input type="text" name="task" maxlength="2000" required
-           placeholder="what should the team do?" />
+           placeholder="say what the team should do - this message starts the run" />
   </label>
-  <button type="submit">Start</button>
+  <button type="submit">Start the run</button>
 </form>
-<p class="muted">The page sends the task. The image and the command line belong to the
-deployment, and one run runs at a time.</p>"""
+<p class="muted">Chatting starts the run: your first message is the run's task, and the page
+hands you that run's conversation as soon as the supervisor has started it. The image and the
+command line belong to the deployment, and one run runs at a time.</p>"""
         body = f"""{cards}
 {needs}
 {start}
@@ -774,6 +775,79 @@ deployment, and one run runs at a time.</p>"""
 <table><thead><tr><th>run</th><th>status</th><th>task</th><th>units</th><th>tokens</th>
 <th>duration</th><th>models</th></tr></thead><tbody>{rows}</tbody></table>"""
         return Page("Flight deck", body, "home")
+
+    def page_start(self, task_id: str) -> Page | None:
+        """The page a person lands on between their first message and the run's conversation (#346).
+
+        Chatting starts a run, but the run is not the page's to start: the supervisor claims the
+        task file and computes the run id, and this page waits for that record. Three states, and
+        each one is a different sentence: the supervisor has not looked yet, it refused the task
+        (the record carries the reason), or a run exists (and the handler redirects to its
+        conversation). A page that guessed would be a page that says "started" about a run that
+        never was.
+        """
+        if not str(self.tasks_dir) or not task_id:
+            return None
+        if "/" in task_id or task_id.startswith("."):
+            return None
+        said = self._task_text(task_id)
+        record = self._task_record(task_id)
+        if record is not None and str(record.get("error") or ""):
+            body = f"""<h2>That run could not start</h2>
+<p class="pill warn">The supervisor refused this task.</p>
+<p class="muted">{esc(str(record.get("error")))}</p>
+<p class="muted">Your message was: <span class="mono">{esc(said)}</span></p>
+<p><a href="/">Back to the flight deck</a></p>"""
+            return Page("Run not started", body, "home")
+        if record is not None and str(record.get("run_id") or ""):
+            run_id = str(record["run_id"])
+            body = f"""<h2>Your run is going</h2>
+<p class="muted">Your message became run <span class="mono">{esc(run_id)}</span>.</p>
+<p><a href="/chat/{esc(run_id)}">Open the conversation</a></p>"""
+            return Page("Run started", body, "home")
+        body = f"""<h2>Your run is on its way</h2>
+<p class="muted">Your message: <span class="mono">{esc(said)}</span></p>
+<p class="muted">The supervisor has not started it yet. This page refreshes itself and opens
+the conversation as soon as the run exists; one run runs at a time, so a run already going has
+to finish first.</p>
+<p class="muted">Task <span class="mono">{esc(task_id)}</span> is in
+<span class="mono">{esc(str(self.tasks_dir))}</span>.</p>"""
+        page = Page("Starting your run", body, "home")
+        page.refresh_s = 2
+        return page
+
+    def _task_text(self, task_id: str) -> str:
+        """What the person asked for, read back from the task file so the page can show it."""
+        for name in (f"{task_id}.json", f"{task_id}.running"):
+            try:
+                payload = json.loads((Path(self.tasks_dir) / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            return str(payload.get("task") or "")
+        record = self._task_record(task_id)
+        return str((record or {}).get("task") or "")
+
+    def _task_record(self, task_id: str) -> dict[str, Any] | None:
+        """The supervisor's record for a task: the run id when it starts, the outcome when it ends."""
+        try:
+            payload = json.loads(
+                (Path(self.tasks_dir) / "done" / f"{task_id}.json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    def redirect_for(self, route: str) -> str:
+        """Where a request should go instead of rendering (#346).
+
+        Only a task that has become a run has somewhere better to be. Empty everywhere else, so
+        the handler keeps rendering pages.
+        """
+        if not route.startswith("/start/"):
+            return ""
+        record = self._task_record(route.split("/", 2)[2])
+        run_id = str((record or {}).get("run_id") or "")
+        return f"/chat/{urllib.parse.quote(run_id)}" if run_id else ""
 
     def page_chat(self, run_id: str | None = None) -> Page | None:
         """The conversation a run had with its person, as the console can show it (#232).
@@ -2232,6 +2306,11 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             # A route that moved keeps working for anyone whose bookmark is older than the
             # move; the handler sends the Location, and a test reads the same answer here.
             return 308, ""
+        if route.startswith("/start/"):
+            page = self.page_start(route.split("/", 2)[2])
+            if page is None:
+                return 404, self._shell(Page("Not found", "<p>no such task</p>"))
+            return 200, self._shell(page)
         if route.startswith("/runs/"):
             run_id = route.split("/", 2)[2]
             page = self.page_session(run_id)
@@ -2491,7 +2570,7 @@ class _Handler(BaseHTTPRequestHandler):
             )
             if accepted:
                 self.send_response(303)
-                self.send_header("Location", f"/runs?queued={urllib.parse.quote(detail)}")
+                self.send_header("Location", f"/start/{urllib.parse.quote(detail)}")
                 self.send_header("Content-Length", "0")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
@@ -2515,6 +2594,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_GET(self):  # noqa: N802
+        route = unquote(urlparse(self.path).path).rstrip("/") or "/"
+        # A task that has become a run has a conversation, and that is where the person asked to
+        # be: the waiting page answers with a redirect the moment the supervisor records the run
+        # id (#346). Nothing else redirects here.
+        target = self.console.redirect_for(route)
+        if target:
+            self.send_response(303)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         status, body = self.console.render(self.path)
         payload = body.encode("utf-8")
         self.send_response(status)
@@ -2522,7 +2613,6 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
-        route = unquote(urlparse(self.path).path).rstrip("/") or "/"
         if status in {301, 302, 307, 308} and route in REDIRECTS:
             query = urlparse(self.path).query
             self.send_header("Location", REDIRECTS[route] + (f"?{query}" if query else ""))
