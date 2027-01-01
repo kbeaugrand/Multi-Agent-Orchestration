@@ -285,6 +285,8 @@ a.thread:hover { border-color: #2b303c; background: #151a23; text-decoration: no
   padding: 12px 14px; overflow-x: auto; margin: 8px 0; white-space: pre; }
 .msg .said pre code { background: none; border: 0; padding: 0; font-size: 12px; line-height: 1.5; }
 .msg .said a { color: #8ab4ff; text-decoration: underline; }
+.msg .said blockquote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid #3b4a63;
+  background: #10141b; border-radius: 0 8px 8px 0; color: #cdd3df; }
 .asking { margin: 0; padding: 9px 14px; border-radius: 10px; background: #251f10;
           border: 1px solid #4d3d1f; color: #ffd479; font-size: 13px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
