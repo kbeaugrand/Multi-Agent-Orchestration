@@ -670,6 +670,22 @@ is a file nobody scans.
 
 ## Reading a failure
 
+The process says more than the report does: a run ends with an exit code, and a caller - a CI
+job, a `make` target, a scheduler - reads that, not the Markdown. The supervisor sets it
+(`src/orchestra/supervisor.py`), and when the lead itself exits with one of these codes the
+supervisor passes it through rather than translating it.
+
+| Code | Name | What it means | What a caller should do |
+| --- | --- | --- | --- |
+| `0` | `EXIT_ACCEPTED` | The run happened and every unit was accepted | Nothing; the report is the evidence |
+| `1` | `EXIT_FAILED` | The run happened and failed - a unit failed, or the lead stopped on its budget | Read the report; retrying the same task may hit the same wall |
+| `2` | `EXIT_REFUSED` | The run **never started**: a configuration problem the supervisor found first (a run directory it cannot create, a contract that does not validate) | Fix the configuration; this is not a transient failure, and retrying it unchanged wastes a run |
+| `3` | `EXIT_STOPPED` | The run was stopped from outside (a signal, a person detaching) | Nothing failed; start it again when you want it to run |
+
+Treating `2` as "try again" is the mistake this table exists to prevent: nothing ran, so there is
+nothing to retry until the configuration changes.
+
+
 - **`status: incomplete`** - at least one unit failed. Open `report.md`, look at the
   units table, then the verdict for that unit in `verdicts/`.
 - **`status: blocked`** - a dependency failed, so a later wave could not start. The
