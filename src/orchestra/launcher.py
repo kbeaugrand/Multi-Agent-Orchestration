@@ -127,7 +127,9 @@ class ContainerRequest:
     #: and the rest afterwards, which is why the launcher creates and starts in two steps
     #: for a role that needs more than one.
     extra_networks: tuple[str, ...] = ()
-    secrets: tuple[str, ...] = ()
+    #: References to entries the launcher mounts for the container. Never values: the
+    #: value goes to its own file, and this field is a name (#338).
+    mount_refs: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
     #: Environment the container reads but that never appears in argv: `docker run --env NAME`
     #: takes the value from the docker client's own environment, which the launcher sets for
@@ -404,7 +406,7 @@ def execute(
 ) -> LaunchOutcome:
     """Validate, run one container, remove it. The only place that talks to Docker."""
     validate(request, workspace=workspace, store=store)
-    if request.secrets:
+    if request.mount_refs:
         # Secrets are handed to a container by the launcher, and the launcher has no
         # vault. Refusing is better than silently dropping them and pretending.
         raise LaunchRefused("secret references are not wired into the launcher yet")
@@ -592,7 +594,11 @@ def handle(line: str, *, workspace: Path, store: Path, runner: Any = subprocess.
             stdin_linger_s=float(payload.get("stdin_linger_s", 0.0)),
             stdin_expect_lines=int(payload.get("stdin_expect_lines", 0)),
             shm_size=str(payload.get("shm_size", "")),
-            secrets=tuple(str(name) for name in payload.get("secrets", ())),
+            # `secrets` is what the field was called before #338: a queue volume outlives
+            # a rebuild, so a request written by the previous version still parses.
+            mount_refs=tuple(
+                str(ref) for ref in (payload.get("mount_refs") or payload.get("secrets") or ())
+            ),
             env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
         )
     except (KeyError, TypeError, ValueError) as exc:
@@ -639,7 +645,7 @@ def call(socket_path: Path, request: ContainerRequest, timeout: float = 900.0) -
         "argv": request.argv,
         "timeout_s": request.timeout_s,
         "network": request.network,
-        "secrets": list(request.secrets),
+        "mount_refs": list(request.mount_refs),
         "env": request.env,
     }
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:

@@ -86,7 +86,7 @@ def submit(queue_dir: Path, request: ContainerRequest) -> str:
     requests, _ = _dirs(queue_dir)
     request_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"
     payload = asdict(request)
-    payload["secrets"] = list(request.secrets)
+    payload["mount_refs"] = list(request.mount_refs)
     # A credential never goes into the request file: it would be one more copy of it on disk,
     # in a directory the trigger reads. Each value is written to its own file, readable by its
     # owner only, and the launcher deletes it once the container is gone.
@@ -166,7 +166,11 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
             shm_size=str(payload.get("shm_size", "")),
             timeout_s=int(payload.get("timeout_s", 30)),
             network=str(payload.get("network", "none")),
-            secrets=tuple(str(name) for name in payload.get("secrets", ())),
+            # `secrets` is what the field was called before #338: a queue volume outlives
+            # a rebuild, so a request written by the previous version still parses.
+            mount_refs=tuple(
+                str(ref) for ref in (payload.get("mount_refs") or payload.get("secrets") or ())
+            ),
             env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
             secret_env_files={
                 str(k): str(v) for k, v in dict(payload.get("secret_env_files", {})).items()
