@@ -127,7 +127,17 @@ class RequestStore:
     def _ensure(self) -> tuple[Path, Path]:
         done = self.root / "done"
         for directory in (self.root, done):
-            directory.mkdir(parents=True, exist_ok=True)
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                # The same failure the queue and the broker explain (#334, #342), one layer
+                # further in: the run is mid-plan, and a traceback here kills it instead of
+                # reaching the sentence the lead already knows how to say (#344).
+                raise RequestError(
+                    f"the credential request directory {directory} cannot be created: {exc}. "
+                    "It lives under ORCH_QUEUE_DIR, the directory the run and the page service "
+                    "share: it has to exist, or be creatable, by both."
+                ) from exc
             with contextlib.suppress(OSError):
                 directory.chmod(DIR_MODE)
         return self.root, done
@@ -158,7 +168,10 @@ class RequestStore:
             expires_at=_iso(moment + timedelta(seconds=ttl_s)),
         )
         path = self._path(request.id)
-        path.write_text(json.dumps(request.to_json(), indent=2), encoding="utf-8")
+        try:
+            path.write_text(json.dumps(request.to_json(), indent=2), encoding="utf-8")
+        except OSError as exc:
+            raise RequestError(f"the request {request.id} cannot be written to {path.parent}: {exc}") from exc
         path.chmod(FILE_MODE)
         return request
 

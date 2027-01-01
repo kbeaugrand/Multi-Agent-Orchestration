@@ -18,6 +18,33 @@ from orchestra.credential_request import RequestStore
 from orchestra.sandbox import open_sandbox
 
 
+class RequestDirectoryFailureTest(unittest.TestCase):
+    """A directory the run cannot write is a sentence, not a traceback (#344)."""
+
+    def test_ask_reports_the_directory_it_cannot_write(self) -> None:
+        import tempfile
+        from pathlib import Path as _Path
+
+        from orchestra.credential_flow import FlowError, ask
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = _Path(tmp) / "a-file"
+            blocker.write_text("not a directory", encoding="utf-8")
+            with self.assertRaises(FlowError) as caught:
+                ask(
+                    queue_dir=blocker / "queue",
+                    site="gmail.com",
+                    fields=("username", "password"),
+                    run_id="run-1",
+                    unit="lead",
+                    reason="to read the mailbox",
+                )
+        message = str(caught.exception)
+        self.assertIn("cannot be created", message)
+        self.assertIn("ORCH_QUEUE_DIR", message)
+
+
+
 class FlowTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
