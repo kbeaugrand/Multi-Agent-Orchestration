@@ -43,6 +43,18 @@ class ProtocolTest(unittest.TestCase):
         worker.join(timeout=5)
         self.assertEqual(answers, [{"ok": True, "access_key": "AK", "secret_key": "SK"}])
 
+    def test_a_broker_directory_that_cannot_be_created_names_itself(self) -> None:
+        # #342: a path whose parent is a regular file fails the same way for root and for a
+        # normal user, so this means the same thing in the container job as on a laptop.
+        blocker = Path(self._tmp.name) / "a-file"
+        blocker.write_text("not a directory", encoding="utf-8")
+        with self.assertRaises(BrokerError) as caught:
+            ask(blocker / "queue", Request("mint", "run-1", "a"), timeout_s=0.1)
+        message = str(caught.exception)
+        self.assertIn("cannot be created", message)
+        self.assertIn(str(blocker / "queue" / "broker" / "requests"), message)
+        self.assertIn("ORCH_QUEUE_DIR", message)
+
     def test_a_refusal_reaches_the_lead_with_its_reason(self) -> None:
         def mint(request: Request) -> dict:
             raise BrokerError("this supervisor serves run run-1, not run-2")
