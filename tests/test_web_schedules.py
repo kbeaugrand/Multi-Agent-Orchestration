@@ -63,6 +63,31 @@ class SchedulesPageTest(unittest.TestCase):
         _, html = console.render("/schedules")
         self.assertIn("allowlist", html)
 
+    def test_a_console_without_a_directory_does_not_claim_zero_schedules(self) -> None:
+        # #340: no directory is not "0 schedule(s)" - the console never looked.
+        console = Console(self.workspace)
+        page = console.page_schedules()
+        self.assertIn("ORCH_SCHEDULE_DIR", page.body)
+        self.assertNotIn("0 schedule(s)", page.body)
+        self.assertNotIn("no schedules", page.body)
+
+    def test_a_file_that_cannot_be_read_is_named_not_hidden(self) -> None:
+        self.write_schedule("nightly")
+        (self.schedule_dir / "broken.json").write_text("{not json", encoding="utf-8")
+        console = Console(self.workspace, schedule_dir=self.schedule_dir, fired_dir=self.fired_dir)
+        page = console.page_schedules()
+        self.assertIn("could not be read", page.body)
+        self.assertIn("broken.json", page.body)
+        # The count is still the number of schedules that will fire, and the broken file says so.
+        self.assertIn("1 schedule(s)", page.body)
+
+    def test_the_real_empty_directory_still_says_no_schedules(self) -> None:
+        console = Console(self.workspace, schedule_dir=self.schedule_dir, fired_dir=self.fired_dir)
+        page = console.page_schedules()
+        self.assertIn("0 schedule(s)", page.body)
+        self.assertIn("no schedules", page.body)
+        self.assertNotIn("could not be read", page.body)
+
     def test_rendering_writes_nothing(self) -> None:
         self.write_schedule()
         before = sorted(p.name for p in self.schedule_dir.iterdir())
