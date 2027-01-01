@@ -24,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .credential_request import DEFAULT_TTL_S, CredentialRequest, RequestStore
+from .credential_request import DEFAULT_TTL_S, CredentialRequest, RequestError, RequestStore
 from .webactions import Action
 
 #: Where the page is published on the host. The run only needs it to build a link a person
@@ -85,17 +85,23 @@ def ask(
     worker that retries an action does not fill the page with duplicates.
     """
     requests = store(queue_dir)
-    if reuse:
-        wanted = tuple(name.lower() for name in fields)
-        for pending_request in requests.pending():
-            if pending_request.site.lower() != site.lower():
-                continue
-            if tuple(name.lower() for name in pending_request.fields) != wanted:
-                continue
-            return pending_request
-    return requests.create(
-        site=site, fields=fields, run_id=run_id, unit=unit, reason=reason, ttl_s=ttl_s
-    )
+    # The store speaks `RequestError`; the lead speaks `FlowError` and answers with the reason
+    # (#344). A directory it cannot write is the same failure the queue and the broker explain,
+    # and it has to arrive as something the run can say rather than as a traceback.
+    try:
+        if reuse:
+            wanted = tuple(name.lower() for name in fields)
+            for pending_request in requests.pending():
+                if pending_request.site.lower() != site.lower():
+                    continue
+                if tuple(name.lower() for name in pending_request.fields) != wanted:
+                    continue
+                return pending_request
+        return requests.create(
+            site=site, fields=fields, run_id=run_id, unit=unit, reason=reason, ttl_s=ttl_s
+        )
+    except RequestError as exc:
+        raise FlowError(str(exc)) from None
 
 
 def parse_ask(raw: str) -> tuple[str, tuple[str, ...], str] | None:
