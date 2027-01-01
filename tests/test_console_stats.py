@@ -683,11 +683,13 @@ class NavigationTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_the_nav_has_four_groups_and_no_flat_list(self) -> None:
+    def test_the_nav_groups_pages_and_keeps_no_flat_list(self) -> None:
+        # Five groups now: the chat has one of its own, and the flight deck moved into the
+        # technical pages as the internal diagnostics view (#358).
         _, page = self.console.render("/")
-        for group in ("Monitor", "Runs", "Catalog", "System"):
+        for group in ("Chat", "Monitor", "Runs", "Catalog", "System"):
             self.assertIn(f'<span class="group">{group}</span>', page)
-        self.assertEqual(page.count('<div class="navgroup">'), 4)
+        self.assertEqual(page.count('<div class="navgroup">'), 5)
         # The pages that merged into the catalog are still routed, they just lost their own
         # nav entry: two links to the same table is the clutter the grouping exists to remove.
         self.assertNotIn('href="/agents"', page)
@@ -804,7 +806,7 @@ class ChatViewTest(unittest.TestCase):
         self.assertIn("what is this repo about?", page)
         self.assertIn("shall I go deeper?", page)
         status, page = console.render("/chat/run-waiting")
-        self.assertIn("Answer it with", page)
+        self.assertIn("Answer with", page)
         self.assertIn("orchestra chat", page)
         status, _ = console.render("/chat/run-nothing")
         self.assertEqual(status, 404)
