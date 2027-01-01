@@ -276,6 +276,12 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
 #: Routes that moved, and where they moved to. A bookmark from before #232 keeps working.
 REDIRECTS: dict[str, str] = {"/sessions": "/runs"}
 
+#: How long the waiting page follows a task before it stops refreshing and says what it knows
+#: (#350). The supervisor polls every two seconds, so a task still untouched after this long is
+#: not simply in flight: either a run is going and this one is next, or nothing is going to pick
+#: it up. A page that refreshes forever says "wait" and means nothing.
+START_WAIT_S = 120
+
 
 class Console:
     """Renders the catalog as HTML. Read-only by construction."""
@@ -812,9 +818,53 @@ the conversation as soon as the run exists; one run runs at a time, so a run alr
 to finish first.</p>
 <p class="muted">Task <span class="mono">{esc(task_id)}</span> is in
 <span class="mono">{esc(str(self.tasks_dir))}</span>.</p>"""
+        waited = self._task_age_s(task_id)
+        if waited is not None and waited >= START_WAIT_S:
+            # Past the bound the page stops following and says what it knows (#350). It does not
+            # claim a stall it cannot prove: a claimed task reads differently from an untouched
+            # one, and the person can reload to look again.
+            taken = (Path(self.tasks_dir) / f"{task_id}.running").is_file()
+            what = (
+                "The supervisor has taken this task and has not recorded a run for it. That is "
+                "longer than a start should take: it may be stuck, or it may have stopped."
+                if taken
+                else "Nothing has picked this task up. Either a run is going and yours is next - "
+                "one run runs at a time - or the supervisor that starts runs is not running."
+            )
+            minutes = max(1, int(waited // 60))
+            body = f"""<h2>Your run has not started</h2>
+<p class="muted">Your message: <span class="mono">{esc(said)}</span></p>
+<p class="muted">{what} It has been {minutes} minute(s). This page has stopped refreshing:
+<a href="/start/{esc(task_id)}">reload it</a> to look again.</p>
+<p class="muted">Task <span class="mono">{esc(task_id)}</span> is in
+<span class="mono">{esc(str(self.tasks_dir))}</span>.</p>"""
+            return Page("Run not started yet", body, "home")
         page = Page("Starting your run", body, "home")
         page.refresh_s = 2
         return page
+
+    def _task_age_s(self, task_id: str) -> float | None:
+        """How long the person has been waiting for this task, or `None` when it cannot be told.
+
+        The task file carries the moment the message was sent, and this page has no session: that
+        timestamp is the only way a server-rendered page can know how long it has been waiting
+        (#350). A task whose timestamp is missing or unreadable keeps refreshing rather than
+        claiming a stall nothing supports.
+        """
+        for name in (f"{task_id}.json", f"{task_id}.running"):
+            try:
+                payload = json.loads((Path(self.tasks_dir) / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            created = str(payload.get("created_at") or "")
+            try:
+                moment = datetime.fromisoformat(created)
+            except ValueError:
+                return None
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            return (datetime.now(timezone.utc) - moment).total_seconds()
+        return None
 
     def _task_text(self, task_id: str) -> str:
         """What the person asked for, read back from the task file so the page can show it."""

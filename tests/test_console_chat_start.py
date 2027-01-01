@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -89,6 +90,56 @@ class ChatStartsRunTest(unittest.TestCase):
         self.assertIn("no image configured", page.body)
         self.assertEqual(page.refresh_s, 0, "a refused task will not become a run by waiting")
         self.assertEqual(self.console.redirect_for(f"/start/{task_id}"), "")
+
+    def _old_task(self, age_s: int, *, claimed: bool = False) -> str:
+        """A task the person sent `age_s` seconds ago, as the console writes it."""
+        folder = self.queue / "tasks"
+        folder.mkdir(parents=True, exist_ok=True)
+        moment = datetime.now(timezone.utc) - timedelta(seconds=age_s)
+        payload = {"task": "audit the sample repo", "source": "orchestra",
+                   "created_at": moment.isoformat(timespec="seconds")}
+        path = folder / ("t-old.json" if not claimed else "t-old.running")
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return "t-old"
+
+    def test_a_task_nothing_picked_up_stops_refreshing_and_says_so(self) -> None:
+        task_id = self._old_task(600)
+        page = self.console.page_start(task_id)
+        assert page is not None
+        self.assertEqual(page.refresh_s, 0, "a page that spins forever says 'wait' and means nothing")
+        self.assertIn("has not started", page.body)
+        self.assertIn("Nothing has picked this task up", page.body)
+        self.assertIn("stopped refreshing", page.body)
+        self.assertIn("10 minute(s)", page.body)
+        self.assertIn(str(self.queue / "tasks"), page.body)
+        self.assertNotIn("Your run is going", page.body)
+
+    def test_a_task_the_supervisor_took_says_that_instead(self) -> None:
+        task_id = self._old_task(600, claimed=True)
+        page = self.console.page_start(task_id)
+        assert page is not None
+        self.assertEqual(page.refresh_s, 0)
+        self.assertIn("has taken this task", page.body)
+        self.assertNotIn("Nothing has picked this task up", page.body)
+
+    def test_a_task_within_the_bound_keeps_following(self) -> None:
+        task_id = self._old_task(5)
+        page = self.console.page_start(task_id)
+        assert page is not None
+        self.assertEqual(page.refresh_s, 2)
+
+    def test_a_task_whose_age_cannot_be_read_keeps_following(self) -> None:
+        folder = self.queue / "tasks"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "t-blind.json").write_text(json.dumps({"task": "audit"}), encoding="utf-8")
+        page = self.console.page_start("t-blind")
+        assert page is not None
+        self.assertEqual(page.refresh_s, 2, "no timestamp is not proof of a stall")
+
+    def test_an_old_task_that_became_a_run_still_hands_over_the_conversation(self) -> None:
+        task_id = self._old_task(600)
+        self._record(task_id, {"task": "audit the sample repo", "run_id": "run-abc123"})
+        self.assertEqual(self.console.redirect_for(f"/start/{task_id}"), "/chat/run-abc123")
 
     def test_another_route_is_never_redirected(self) -> None:
         self.assertEqual(self.console.redirect_for("/"), "")
