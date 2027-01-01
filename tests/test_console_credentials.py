@@ -50,9 +50,25 @@ class CredentialsPageTest(unittest.TestCase):
         self.assertNotIn(request.id, page.body)
         self.assertIn("nothing is waiting", page.body)
 
-    def test_a_console_without_a_queue_says_so_instead_of_failing(self) -> None:
+    def test_a_console_without_a_queue_says_so_instead_of_claiming_nothing_is_waiting(self) -> None:
+        # #336: a console with no queue directory cannot know whether something is waiting, so
+        # it must not say nothing is. It names the variable instead.
         page = self._console(with_queue=False).page_credentials()
-        self.assertIn("nothing is waiting", page.body)
+        self.assertIn("ORCH_QUEUE_DIR", page.body)
+        self.assertNotIn("nothing is waiting", page.body)
+        self.assertNotIn("request(s) waiting", page.body)
+
+    def test_a_queue_that_cannot_be_read_is_not_an_empty_list(self) -> None:
+        from unittest import mock
+
+        from orchestra.credential_request import RequestError
+
+        boom = RequestError("the request directory belongs to another user")
+        with mock.patch.object(RequestStore, "pending", side_effect=boom):
+            page = self._console().page_credentials()
+        self.assertIn("could not be read", page.body)
+        self.assertIn("belongs to another user", page.body)
+        self.assertNotIn("nothing is waiting", page.body)
 
     def test_the_page_carries_no_secret(self) -> None:
         self.store.create(
