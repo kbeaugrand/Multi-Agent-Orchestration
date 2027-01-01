@@ -86,7 +86,8 @@ CHAT_JS = """
     box.className = "bubble";
     var said = document.createElement("div");
     said.className = "said";
-    said.textContent = turn.text;
+    // The server rendered and escaped this; without it, the text is shown as text.
+    if (turn.html) { said.innerHTML = turn.html; } else { said.textContent = turn.text; }
     var meta = document.createElement("div");
     meta.className = "meta";
     var clock = document.createElement("span");
@@ -271,6 +272,19 @@ a.thread:hover { border-color: #2b303c; background: #151a23; text-decoration: no
              align-items: center; }
 .msg.me .meta { justify-content: flex-end; }
 .msg .said { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+/* A rendered message: the markdown people type, and nothing more (#368). */
+.msg .said p { margin: 0 0 8px; }
+.msg .said p:last-child { margin-bottom: 0; }
+.msg .said h2, .msg .said h3, .msg .said h4 { text-transform: none; letter-spacing: 0;
+  font-size: 15px; color: #e6e8ee; margin: 10px 0 6px; }
+.msg .said ul, .msg .said ol { margin: 6px 0 8px; padding-left: 22px; }
+.msg .said li { margin: 2px 0; }
+.msg .said code { background: #0d1015; border: 1px solid #23262f; border-radius: 5px;
+  padding: 1px 5px; }
+.msg .said pre { background: #0b0d12; border: 1px solid #23262f; border-radius: 10px;
+  padding: 12px 14px; overflow-x: auto; margin: 8px 0; white-space: pre; }
+.msg .said pre code { background: none; border: 0; padding: 0; font-size: 12px; line-height: 1.5; }
+.msg .said a { color: #8ab4ff; text-decoration: underline; }
 .asking { margin: 0; padding: 9px 14px; border-radius: 10px; background: #251f10;
           border: 1px solid #4d3d1f; color: #ffd479; font-size: 13px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -1171,6 +1185,7 @@ to finish first.</p>
         answer here - but only when the run opened a console. The page says which case it is
         rather than offering a form that could not deliver.
         """
+        from .chat_markdown import render_markdown
         from .console_stats import conversation, conversations
 
         if run_id is None:
@@ -1227,7 +1242,7 @@ going has to finish first.</p>"""
             f"""<div class="msg {"me" if turn.from_person else "them"}">
   <span class="avatar" aria-hidden="true">{esc("you" if turn.from_person else "OR")}</span>
   <div class="bubble">
-    <div class="said">{esc(turn.text)}</div>
+    <div class="said">{render_markdown(turn.text)}</div>
     <div class="meta"><span class="mono">{esc(clock(turn.at))}</span>
       {''.join(f'<span class="pill">{esc(choice)}</span>' for choice in turn.choices)}</div>
   </div>
@@ -2646,12 +2661,18 @@ the predicate is on the arrow; the sentence, the source and the state are in the
                 [item.as_dict() for item in conversations(self.workspace)], indent=2
             )
         if route.startswith("/api/chat/"):
+            from .chat_markdown import render_markdown
             from .console_stats import conversation
 
             found = conversation(self.workspace, route.split("/", 3)[3])
             if found is None:
                 return 404, json.dumps({"error": "no conversation for this run"})
-            return 200, json.dumps(found.as_dict(), indent=2)
+            payload = found.as_dict()
+            # The script that appends a new turn shows what the page shows: one renderer, and the
+            # HTML is escaped there before it is decorated (#368).
+            for turn in payload["turns"]:
+                turn["html"] = render_markdown(turn["text"])
+            return 200, json.dumps(payload, indent=2)
         if route == "/catalog":
             return 200, self._shell(self.page_catalog())
         if route == "/api/catalog":
