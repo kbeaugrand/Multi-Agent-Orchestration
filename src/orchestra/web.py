@@ -628,6 +628,127 @@ class Console:
             return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
         return True, task_id
 
+    def _continue_conversation(self, *, run_id: str, text: str) -> tuple[bool, str]:
+        """Start the next run of a conversation whose console is closed (#379).
+
+        Nothing is asked of the person and nothing is shown differently: same page, same box,
+        same route. Three things happen here.
+
+        The task names the run it continues, so the supervisor starts a run that knows where it
+        came from. The link is recorded in ``runs/<run>/next.json``, which is what makes the two
+        runs one conversation when the page is read. And the person's own message is appended to
+        the closed run's transcript by the console, because that run has no writer left: without
+        it the message would be invisible until the new run answered, which is not what a live
+        conversation does.
+        """
+        if not self.queue_dir:
+            return False, "this console has no queue, so it cannot start a run"
+        folder = Path(self.tasks_dir)
+        task_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"
+        target = folder / f"{task_id}.json"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(
+                    {"task": text, "source": "orchestra", "continues": run_id,
+                     "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
+            tmp.replace(target)  # atomic: the supervisor never reads half a task
+            (self.workspace / "runs" / run_id / "next.json").write_text(
+                json.dumps({"task_id": task_id, "task": text,
+                            "at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+                           sort_keys=True),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
+        from .console_link import Transcript
+
+        Transcript(self.workspace / "runs" / run_id / "console.log").append(
+            "person", {"type": "message", "text": text}
+        )
+        return True, text
+
+    def _next_run(self, run_id: str) -> str:
+        """The run that continues this one, once the supervisor has started it."""
+        try:
+            payload = json.loads(
+                (self.workspace / "runs" / run_id / "next.json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return ""
+        task_id = str((payload or {}).get("task_id") or "") if isinstance(payload, dict) else ""
+        if not task_id:
+            return ""
+        return str((self._task_record(task_id) or {}).get("run_id") or "")
+
+    def _continuation_pending(self, run_id: str) -> bool:
+        """Whether a message here has started a run that has not appeared yet (#379).
+
+        The page has to keep asking while that is true, or the person would see their message
+        and never the answer.
+        """
+        return bool((self.workspace / "runs" / run_id / "next.json").is_file()) and not self._next_run(run_id)
+
+    def _parent_run(self, run_id: str) -> str:
+        """The run this one continues, found by looking for the link that points here."""
+        runs = self.workspace / "runs"
+        if not runs.is_dir():
+            return ""
+        for candidate in sorted(path.name for path in runs.iterdir() if path.is_dir()):
+            if candidate != run_id and self._next_run(candidate) == run_id:
+                return candidate
+        return ""
+
+    def _chain(self, run_id: str) -> list[str]:
+        """Every run of this conversation, oldest first (#379).
+
+        Walked in both directions: forward through the links each run wrote when it ended, and
+        back from a head to the run that started the conversation, so asking for any run of a
+        chain answers with the whole of it. A repeated id ends the walk, which is what keeps a
+        half-written link from hanging the page.
+        """
+        seen = {run_id}
+        root = run_id
+        while True:
+            parent = self._parent_run(root)
+            if not parent or parent in seen:
+                break
+            seen.add(parent)
+            root = parent
+        chain = [root]
+        while True:
+            nxt = self._next_run(chain[-1])
+            if not nxt or nxt in chain:
+                return chain
+            chain.append(nxt)
+
+    def _merged(self, run_id: str) -> Any:
+        """One conversation, read across the runs that make it up.
+
+        The turns are the concatenation of each run's transcript in chain order, oldest first.
+        Nothing is copied and no finished run is rewritten: both logs stay append-only, and the
+        page reads them as one.
+        """
+        from .console_stats import Conversation, conversation
+
+        found = conversation(self.workspace, run_id)
+        if found is None:
+            return None
+        chain = self._chain(run_id)
+        if len(chain) == 1:
+            return found
+        turns: list[Any] = []
+        for one in chain:
+            part = conversation(self.workspace, one)
+            if part is not None:
+                turns.extend(part.turns)
+        return Conversation(run_id=chain[-1], turns=tuple(turns), path=found.path)
+
     def _record_mcp_approval(self, pending: Any, said: str, *, run: str = "") -> str:
         """Write a signed publish request when the person approves an MCP install (#260).
 
@@ -669,7 +790,10 @@ class Console:
             return False, "that message is longer than 4000 characters"
         path = self.workspace / "runs" / run_id / "console.sock"
         if not path.exists():
-            return False, "this run has no console: it was not started with one"
+            # The run is over (or never had a console). The person typed in a conversation, so
+            # the conversation carries on: the next run of it starts, and the page they are on
+            # does not change (#379).
+            return self._continue_conversation(run_id=run_id, text=said)
         thread = conversation(self.workspace, run_id)
         pending = thread.pending_question if thread is not None else None
         # A question is answered by naming it: the lead is waiting on an id, and a plain message
@@ -1195,6 +1319,11 @@ to finish first.</p>
         Only a task that has become a run has somewhere better to be. Empty everywhere else, so
         the handler keeps rendering pages.
         """
+        if route.startswith("/chat/") and len(route) > len("/chat/"):
+            asked = route.split("/", 2)[2]
+            head = self._chain(asked)[-1]
+            # A redirect to itself would be a loop, so only a run that is not the head moves.
+            return f"/chat/{urllib.parse.quote(head)}" if head != asked else ""
         if not route.startswith("/start/"):
             return ""
         record = self._task_record(route.split("/", 2)[2])
@@ -1219,10 +1348,15 @@ to finish first.</p>
         starts a new run, and a sentence saying why the box is not the same box (#377).
         """
         from .chat_markdown import render_markdown
-        from .console_stats import conversation, conversations
+        from .console_stats import conversations
 
         if run_id is None:
-            found = conversations(self.workspace)
+            # One entry per conversation: a run that another run continues is the same
+            # conversation, and the person sees it once (#379).
+            found = tuple(
+                item for item in conversations(self.workspace)
+                if self._chain(item.run_id)[-1] == item.run_id
+            )
             start = ""
             if self.queue_dir:
                 start = f"""<form method="post" action="/runs/new" class="composer big">
@@ -1269,9 +1403,16 @@ going has to finish first.</p>"""
 </div>"""
             return Page("Chat", body, "chat")
 
-        thread = conversation(self.workspace, run_id)
+        thread = self._merged(run_id)
         if thread is None:
             return None
+        # The head is where the conversation is now: its console is the one that can take a
+        # message, and its liveness is the conversation's.
+        head = thread.run_id
+        chain = self._chain(run_id)
+        # A conversation that outlived its run is several runs: the page says how many, so a
+        # person who opens the run list later can tell why one conversation has two ids.
+        runs_note = f" ({len(chain)} runs)" if len(chain) > 1 else ""
         pending = thread.pending_question
         waiting = (
             f'<p class="asking">The lead is waiting for you: "{esc(pending.text)}" '
@@ -1291,9 +1432,9 @@ going has to finish first.</p>"""
             for turn in thread.turns
         ) or '<p class="muted">this run has a console log with nothing in it yet</p>'
         reply = ""
-        open_console = (self.workspace / "runs" / run_id / "console.sock").exists()
+        open_console = (self.workspace / "runs" / head / "console.sock").exists()
         if open_console:
-            reply = f"""<form method="post" action="/chat/{esc(run_id)}" class="composer sticky">
+            reply = f"""<form method="post" action="/chat/{esc(head)}" class="composer sticky">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
   <label class="grow">
     <span class="sr">your message</span>
@@ -1306,39 +1447,32 @@ going has to finish first.</p>"""
 <p class="hint">This is the same conversation a terminal attaches to: one of them holds it at a
 time, and the run has to be started with its console on.</p>"""
         elif self.queue_dir:
-            # The run's console is closed - it finished, or it was started without one - so a
-            # message here has nowhere to go. Saying nothing left the page looking broken: no
-            # form, no reason, a conversation a person could only read (#377). The page says
-            # which case it is and offers the one thing it can still do: start a new run with
-            # what the person types. The turns above stay where they are.
-            finished = not self._run_is_running(run_id)
-            why = (
-                "This run has finished, so its console is closed and a message here cannot "
-                "reach it."
-                if finished else
-                "This run is still going but was started without a console, so a message here "
-                "cannot reach it."
-            )
-            reply = f"""<form method="post" action="/runs/new" class="composer sticky">
+            # The run is over, and the box stays exactly where it was: same form, same route,
+            # same field. What changes is what the console does with the message - it starts the
+            # next run of this conversation (#379). Kevin: "comme si rien n'avait changé".
+            finished = not self._run_is_running(head)
+            reply = f"""<form method="post" action="/chat/{esc(head)}" class="composer sticky">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
   <label class="grow">
     <span class="sr">your message</span>
-    <input type="text" name="task" maxlength="2000" required
-           placeholder="Write the next request - it starts a new conversation"
+    <input type="text" name="text" maxlength="4000" required placeholder="Say something"
            aria-label="your message" />
   </label>
-  <button type="submit">Start a new run</button>
+  <button type="submit">Send</button>
 </form>
-<p class="hint">{esc(why)} What you send here starts a new conversation; the turns above stay in
-this one. A run already going has to finish first.</p>"""
+<p class="composer-note" role="status" aria-live="polite"></p>
+<p class="hint">{"This run has finished: what you send here starts the next one in this "
+                "conversation." if finished else "This run is still going, but it was started "
+                "without a console: what you send here starts the next one in this "
+                "conversation."}</p>"""
         else:
             reply = ('<p class="hint">This run has finished, and this console has no queue, so it '
                      'cannot start another one.</p>')
-        running = self._run_is_running(run_id)
-        body = f"""<div class="chatpage" data-run="{esc(run_id)}" data-live="{1 if running else 0}">
+        running = self._run_is_running(head) or self._continuation_pending(head)
+        body = f"""<div class="chatpage" data-run="{esc(head)}" data-live="{1 if running else 0}">
 <p class="crumbs"><a href="/">All conversations</a> - {len(thread.turns)} turn(s), last at
 <span class="mono">{esc(clock(thread.last_at))}</span> - run
-<span class="mono">{esc(thread.run_id)}</span>.</p>
+<span class="mono">{esc(thread.run_id)}</span>{runs_note}.</p>
 {waiting}
 <div class="messages">{bubbles}</div>
 {reply}
@@ -2733,9 +2867,8 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             )
         if route.startswith("/api/chat/"):
             from .chat_markdown import render_markdown
-            from .console_stats import conversation
 
-            found = conversation(self.workspace, route.split("/", 3)[3])
+            found = self._merged(route.split("/", 3)[3])
             if found is None:
                 return 404, json.dumps({"error": "no conversation for this run"})
             payload = found.as_dict()
