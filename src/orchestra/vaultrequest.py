@@ -180,6 +180,15 @@ class Service:
             self.store.fulfil(request.id)
         except (AlreadyFulfilled, ExpiredRequest):
             return 404, REFUSAL_PAGE
+        except RequestError as exc:
+            # The answer could not be recorded: the marker is unwritable, so the vault was not
+            # asked and nothing was saved. A traceback here closes the connection on the person
+            # who just typed a password, and the run keeps waiting with nothing said (#348).
+            return 503, _message(
+                f"The answer could not be recorded ({exc}). Nothing was saved, the run is still "
+                "waiting for it, and this link still works: try again once the directory can be "
+                "written."
+            )
         try:
             self.writer.write(request, values)
         except Exception as exc:  # noqa: BLE001 - a vault that refuses is a page, not a 500

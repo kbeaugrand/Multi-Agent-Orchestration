@@ -177,6 +177,34 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIn("hunter2", page)
         self.assertFalse(self.store.fulfilled(request.id))
 
+    def test_an_answer_that_cannot_be_recorded_says_so_and_keeps_the_link(self) -> None:
+        """The marker is unwritable: the person gets a page, not a dropped connection (#348).
+
+        `done` as a regular file is the same failure for root and for a normal user, so the
+        container job proves what a laptop proves.
+        """
+        request = self._request()
+        done = self.store.root / "done"
+        done.rmdir()  # `create` made it a directory; the failure needs it to be a file
+        done.write_text("not a directory", encoding="utf-8")
+        status, page = self.service.submit(
+            request.id, {"username": ["kevin"], "password": ["hunter2"]}
+        )
+        self.assertEqual(status, 503)
+        self.assertIn("could not be recorded", page)
+        self.assertIn("Nothing was saved", page)
+        self.assertIn("this link still works", page)
+        self.assertNotIn("hunter2", page)
+        self.assertEqual(self.written, [], "nothing may reach the vault when nothing was recorded")
+
+        # The link is not dead: once the directory is usable, the same request answers.
+        done.unlink()
+        status, _ = self.service.submit(
+            request.id, {"username": ["kevin"], "password": ["hunter2"]}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.written), 1)
+
 
 class OverHttpTest(unittest.TestCase):
     """The same routes over a real socket: what the person's browser actually does."""
