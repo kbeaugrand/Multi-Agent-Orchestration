@@ -63,6 +63,34 @@ body { margin: 0; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, Segoe 
        background: #0f1116; color: #e6e8ee; }
 a { color: #8ab4ff; text-decoration: none; }
 a:hover { text-decoration: underline; }
+/* The frame: a sidebar that lists every page, and the page itself beside it (#354). Two
+   columns on a desktop, one on a phone, and the sidebar stops being sticky when it stacks. */
+body { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
+aside.rail { position: sticky; top: 0; height: 100vh; overflow-y: auto; display: flex;
+             flex-direction: column; gap: 14px; padding: 16px 12px; background: #0b0d12;
+             border-right: 1px solid #23262f; }
+aside.rail .brand { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600;
+                    letter-spacing: .2px; padding: 4px 8px; }
+aside.rail .brand .dot { width: 8px; height: 8px; border-radius: 50%; background: #8ab4ff;
+                         box-shadow: 0 0 10px rgba(138, 180, 255, .55); }
+aside.rail .new { display: block; text-align: center; padding: 8px 10px; border-radius: 8px;
+                  border: 1px solid #2b303c; background: #141922; color: #e6e8ee; font-size: 13px;
+                  font-weight: 600; }
+aside.rail .new:hover { border-color: #8ab4ff; text-decoration: none; }
+aside.rail nav { display: flex; flex-direction: column; gap: 16px; }
+aside.rail .navgroup { display: flex; flex-direction: column; gap: 2px; margin: 0; }
+aside.rail .navgroup .group { padding: 0 8px 4px; }
+aside.rail .navgroup a { display: block; padding: 7px 8px; border-radius: 7px; color: #a7adba;
+                         font-size: 13px; }
+aside.rail .navgroup a:hover { background: #141922; color: #e6e8ee; text-decoration: none; }
+aside.rail .navgroup a.active { background: #182231; color: #e6e8ee; font-weight: 600; }
+aside.rail .railfoot { margin-top: auto; font-size: 11px; word-break: break-all; padding: 0 8px; }
+.page { display: flex; flex-direction: column; min-width: 0; }
+@media (max-width: 760px) {
+  body { grid-template-columns: minmax(0, 1fr); }
+  aside.rail { position: static; height: auto; border-right: 0; border-bottom: 1px solid #23262f; }
+  aside.rail .railfoot { margin-top: 0; }
+}
 header { padding: 18px 28px; border-bottom: 1px solid #23262f; display: flex; gap: 24px; align-items: baseline;
          flex-wrap: wrap; }
 header h1 { font-size: 16px; margin: 0; letter-spacing: .2px; }
@@ -85,6 +113,11 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 tr.refused td { color: #ffb4b4; }
 .warn { color: #ffd479; border-color: #4d3d1f; background: #251f10; }
 .live { color: #7dd3fc; border-color: #1d3f52; background: #0d2230; }
+.composer { display: flex; gap: 10px; align-items: center; padding: 10px 12px; margin: 0 0 18px;
+            border: 1px solid #23262f; border-radius: 12px; background: #12151c; }
+.composer .grow { flex: 1 1 auto; min-width: 0; }
+.composer button { white-space: nowrap; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .chat { display: flex; flex-direction: column; gap: 10px; max-width: 900px; }
 .turn { border: 1px solid #23262f; border-radius: 10px; padding: 10px 14px; background: #12151c; }
 .turn.me { border-color: #24405f; background: #101a26; }
@@ -255,9 +288,9 @@ DASH = '<span class="muted">-</span>'
 #: person looking for "the vault" are asking different questions, and the nav should say so.
 NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
     ("Monitor", (
-        ("/", "Flight deck", "home"),
+        ("/", "Chat", "chat"),
+        ("/deck", "Flight deck", "home"),
         ("/live", "Live", "live"),
-        ("/chat", "Chat", "chat"),
     )),
     ("Runs", (("/runs", "Runs", "runs"), ("/analytics", "Analytics", "analytics"))),
     ("Catalog", (
@@ -274,7 +307,7 @@ NAV_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
 )
 
 #: Routes that moved, and where they moved to. A bookmark from before #232 keeps working.
-REDIRECTS: dict[str, str] = {"/sessions": "/runs"}
+REDIRECTS: dict[str, str] = {"/sessions": "/runs", "/home": "/"}
 
 #: How long the waiting page follows a task before it stops refreshing and says what it knows
 #: (#350). The supervisor polls every two seconds, so a task still untouched after this long is
@@ -503,22 +536,31 @@ class Console:
             for name, links in NAV_GROUPS
         )
         refresh = f'<meta http-equiv="refresh" content="{page.refresh_s}">' if page.refresh_s else ""
+        # A sidebar, the way the dashboards this console is measured against do it (#354): every
+        # page in one column, grouped, with the current one marked. The chat is the front door,
+        # so the first thing in the column is a way to start another one.
         return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">{refresh}
 <title>{esc(page.title)} - Orchestra</title>
 <style>{CSS}</style></head>
 <body>
+<aside class="rail">
+  <div class="brand"><span class="dot"></span>Orchestra</div>
+  <a class="new" href="/">New chat</a>
+  <nav aria-label="every page">{groups}</nav>
+  <div class="railfoot mono muted">{esc(self.workspace)}</div>
+</aside>
+<div class="page">
 <header>
-  <h1>Orchestra</h1>
-  <nav>{groups}</nav>
+  <h1>{esc(page.title)}</h1>
   <form class="search" method="get" action="/runs">
     <input type="search" name="q" placeholder="search runs" aria-label="search runs" />
   </form>
-  <span class="muted mono">{esc(self.workspace)}</span>
 </header>
 <main>{page.body}</main>
 <footer>Read-only view of the append-only catalog. Nothing on this page can modify a session.</footer>
+</div>
 <script>{OPEN_STATE_JS}</script>
 </body></html>"""
 
@@ -922,7 +964,25 @@ to finish first.</p>
 </tr>"""
                 for item in found
             ) or '<tr><td colspan="4" class="muted">no run has had a conversation yet</td></tr>'
-            body = f"""<p class="muted">A run started with its console on writes the exchange to
+            # The front door can start a run (#354): the person arriving here has something to
+            # ask, and asking it is what starts the run. Without this the default page would be
+            # a list of conversations they have no way to add to.
+            start = ""
+            if self.queue_dir:
+                start = f"""<form method="post" action="/runs/new" class="composer">
+  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  <label class="grow">
+    <span class="sr">your first message</span>
+    <input type="text" name="task" maxlength="2000" required
+           placeholder="Say what the team should do - your first message starts a run"
+           aria-label="your first message" />
+  </label>
+  <button type="submit">Start a run</button>
+</form>
+<p class="muted">Your first message is the run's task; one run runs at a time, so a run already
+going has to finish first.</p>"""
+            body = f"""{start}
+<p class="muted">A run started with its console on writes the exchange to
 <code>console.log</code>. This page reads it. Answering a question still happens in a terminal,
 with <code>orchestra chat</code>: the console cannot write into a run.</p>
 <table><thead><tr><th>run</th><th>turns</th><th>last turn</th><th></th></tr></thead>
@@ -2313,6 +2373,12 @@ the predicate is on the arrow; the sentence, the source and the state are in the
     def _render(self, path: str) -> tuple[int, str]:
         route = unquote(urlparse(path).path).rstrip("/") or "/"
         if route == "/":
+            # The chat is the front door (#354): a person arriving here wants to talk to the
+            # team, not to read a dashboard. The flight deck is one click away, at /deck.
+            page = self.page_chat()
+            assert page is not None  # the list page always renders
+            return 200, self._shell(page)
+        if route == "/deck":
             return 200, self._shell(self.page_home())
         if route == "/runs":
             return 200, self._shell(self.page_runs(urlparse(path).query))
@@ -2529,7 +2595,10 @@ the predicate is on the arrow; the sentence, the source and the state are in the
             target.write_text(self._shell(Page(page.title, page.body, page.active)), encoding="utf-8")
             written.append(target)
 
-        write("index.html", self.page_home())
+        chat_page = self.page_chat()
+        if chat_page is not None:
+            write("index.html", chat_page)
+        write("deck.html", self.page_home())
         write("catalog.html", self.page_catalog())
         write("agents.html", self.page_agents())
         write("skills.html", self.page_skills())

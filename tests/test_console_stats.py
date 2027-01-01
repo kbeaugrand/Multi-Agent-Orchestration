@@ -701,7 +701,8 @@ class NavigationTest(unittest.TestCase):
     def test_sessions_redirects_and_keeps_the_query(self) -> None:
         from orchestra.web import REDIRECTS
 
-        self.assertEqual(REDIRECTS, {"/sessions": "/runs"})
+        # The chat is the front door (#354), so the old home path joins the moved routes.
+        self.assertEqual(REDIRECTS, {"/sessions": "/runs", "/home": "/"})
         status, body = self.console.render("/sessions")
         self.assertEqual((status, body), (308, ""))
 
