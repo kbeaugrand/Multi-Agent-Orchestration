@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -113,9 +114,10 @@ class ChatLookTest(unittest.TestCase):
 
     def test_the_list_shows_what_was_said_last(self) -> None:
         _, page = self.console.render("/")
-        self.assertIn('<span class="preview">', page)
-        self.assertIn("I started with the tests", page, "the preview is the last turn")
-        self.assertNotIn("audit the sample repo</span>", page)
+        # The title is the first message, the preview is the last turn: the two are different
+        # spans, and a row that showed the first message twice would be the defect (#373).
+        self.assertIn('<span class="title">audit the sample repo</span>', page)
+        self.assertIn('<span class="preview">I started with the tests</span>', page)
 
     def test_a_conversation_is_bubbles_with_sides(self) -> None:
         _, page = self.console.render("/chat/run-one")
@@ -295,3 +297,58 @@ class ChatLiveTest(unittest.TestCase):
     def test_other_pages_do_not_carry_the_chat_script(self) -> None:
         _, page = self.console.render("/deck")
         self.assertNotIn("setInterval(poll, 1500)", page)
+
+
+class ConversationListTest(unittest.TestCase):
+    """The list reads as a list of conversations (#373)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self._tmp.name) / "workspace"
+        self.workspace.mkdir(parents=True)
+        open_catalog(self.workspace).close()
+        self.console = Console(self.workspace)
+        import json
+
+        directory = self.workspace / "runs" / "run-list"
+        directory.mkdir(parents=True)
+        (directory / "console.log").write_text(json.dumps(
+            {"at": 1767270000.0, "from": "person",
+             "message": {"type": "message", "text": "audit the repo please"}}) + "\n",
+            encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_the_title_is_the_first_message_and_the_run_id_is_a_footnote(self) -> None:
+        _, page = self.console.render("/")
+        self.assertIn('<span class="title">audit the repo please</span>', page)
+        self.assertIn('<span class="rid mono">run-list', page)
+
+    def test_a_relative_time_reads_as_one(self) -> None:
+        from orchestra.web import ago
+
+        self.assertEqual(ago("2026-01-01T12:00:00+00:00", now=datetime(2026, 1, 1, 12, 0, 20,
+                                                                     tzinfo=timezone.utc)),
+                         "just now")
+        self.assertEqual(ago("2026-01-01T12:00:00+00:00", now=datetime(2026, 1, 1, 12, 12,
+                                                                     tzinfo=timezone.utc)),
+                         "12 min ago")
+        self.assertEqual(ago("2026-01-01T12:00:00+00:00", now=datetime(2026, 1, 1, 15, 0,
+                                                                     tzinfo=timezone.utc)),
+                         "3 h ago")
+        # Under a day the hours are more useful than "yesterday"; past that, the day is.
+        self.assertEqual(ago("2026-01-01T12:00:00+00:00", now=datetime(2026, 1, 2, 9, 0,
+                                                                     tzinfo=timezone.utc)),
+                         "21 h ago")
+        self.assertEqual(ago("2026-01-01T12:00:00+00:00", now=datetime(2026, 1, 2, 14, 0,
+                                                                     tzinfo=timezone.utc)),
+                         "yesterday")
+        self.assertEqual(ago("2025-12-20T12:00:00+00:00", now=datetime(2026, 1, 1, 12, 0,
+                                                                     tzinfo=timezone.utc)),
+                         "2025-12-20")
+
+    def test_a_time_that_cannot_be_read_is_shown_as_it_is(self) -> None:
+        from orchestra.web import ago
+
+        self.assertEqual(ago("not a time"), "not a time")
