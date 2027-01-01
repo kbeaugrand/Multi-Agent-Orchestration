@@ -1,6 +1,7 @@
 """A file shared in a conversation: the request that carries it, and where it goes (#372)."""
 
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -133,13 +134,25 @@ class AttachTest(unittest.TestCase):
         self.assertIn("not this console", detail)
 
     def test_a_console_without_a_bucket_says_which_variable_is_missing(self):
-        console = Console(self.workspace, attachments=None)
-        accepted, detail = console.attach(
-            run_id="r1", filename="a.png", content_type="image/png", data=b"x",
-            token=console.csrf_token, origin="", host="127.0.0.1:8080",
-        )
+        # The environment is emptied on purpose: CI sets the attachments pair for its store jobs,
+        # and a test that inherited it would exercise a real bucket instead of the unconfigured
+        # case it is about.
+        from unittest import mock
+
+        empty = {"ORCH_S3_ATTACHMENTS_ACCESS_KEY": "", "ORCH_S3_ATTACHMENTS_SECRET_KEY": ""}
+        with mock.patch.dict(os.environ, empty):
+            console = Console(self.workspace, attachments=None)
+            accepted, detail = console.attach(
+                run_id="r1",
+                filename="a.png",
+                content_type="image/png",
+                data=b"x",
+                token=console.csrf_token,
+                origin="",
+                host="127.0.0.1:8080",
+            )
         self.assertFalse(accepted)
-        self.assertTrue("ORCH_S3_ATTACHMENTS_ACCESS_KEY" in detail or "no attachments bucket" in detail)
+        self.assertIn("ORCH_S3_ATTACHMENTS_ACCESS_KEY", detail)
 
 
 class UploadRouteTest(unittest.TestCase):
