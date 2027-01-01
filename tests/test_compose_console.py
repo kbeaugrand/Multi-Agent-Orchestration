@@ -467,6 +467,20 @@ class StartRunServiceTest(unittest.TestCase):
         self.assertNotIn("target: /queue/tasks", console)
         self.assertIn("ORCH_CONSOLE_TASKS: /tasks", console)
 
+    def test_the_one_shot_prepares_the_inbox_the_console_writes(self) -> None:
+        """A fresh volume is root:root 0755, and the console writes it as 10001 with no caps (#352).
+
+        Without this the first "start a run" on a stack that has never run answers
+        "Permission denied" on /tasks/<id>.json.tmp - and the supervisor, the same uid, could not
+        claim the task either.
+        """
+        init = block(self.text, "workspace-init")
+        self.assertIn("source: runtasks", init)
+        self.assertIn("target: /tasks", init)
+        operations = init.replace("\n", " ")
+        self.assertIn("mkdir -p /tasks ", operations)
+        self.assertIn("chmod 0777 /tasks ", operations)
+
     def test_both_sides_share_the_inbox_volume(self) -> None:
         for name in ("console", "run-supervisor"):
             with self.subTest(service=name):
