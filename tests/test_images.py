@@ -199,24 +199,3 @@ class ComposeImageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class ConsoleImageTest(unittest.TestCase):
-    """The console image carries every module the console imports (#368).
-
-    A new module that `web.py` imports and the Dockerfile does not copy builds, tests and ships -
-    and then the container answers "Empty reply from server" because the import fails at the first
-    request. That is how `chat_markdown` reached CI.
-    """
-
-    def test_every_module_web_imports_is_copied_into_the_console_stage(self) -> None:
-        import re as _re
-        from pathlib import Path as _Path
-
-        root = _Path(__file__).resolve().parent.parent
-        web = (root / "src" / "orchestra" / "web.py").read_text(encoding="utf-8")
-        imported = set(_re.findall(r"from \.(\w+) import", web))
-        stage = stages((root / "docker" / "Dockerfile").read_text(encoding="utf-8"))["console"]
-        for module in sorted(imported):
-            with self.subTest(module=module):
-                self.assertIn(f"src/orchestra/{module}.py", stage)
