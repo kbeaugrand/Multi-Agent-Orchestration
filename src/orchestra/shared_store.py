@@ -378,8 +378,23 @@ class IamAdmin:
         })
 
     def mint(self, name: str, grant: Grant, bucket: str) -> Credential:
-        """A credential for one agent: create, scope, then hand out the key."""
-        self.create_user(name)
+        """A credential for one agent: create, scope, then hand out the key.
+
+        The first step tolerates a user that already exists (#330). The supervisor retries a
+        mint that failed - a store whose container is up but whose gateway is not yet listening
+        answers one call and drops the next - and a retry starts with a user the failed attempt
+        created. Refusing that would make the retry loop unable to ever succeed, and would
+        report it as "the store did not answer", which is the opposite of what happened.
+
+        Only that one refusal is tolerated. Nothing is deleted on the way: a key handed to a
+        live unit has to keep working, and a key created by an attempt that failed before
+        returning was never handed to anyone.
+        """
+        try:
+            self.create_user(name)
+        except CredentialError as exc:
+            if not _already_exists(exc):
+                raise
         credential = self.create_access_key(name)
         self.put_user_policy(name, policy_document(grant, bucket))
         return credential
@@ -436,6 +451,12 @@ class IamAdmin:
                 return False
             raise
         return True
+
+
+def _already_exists(exc: CredentialError) -> bool:
+    """Whether the store said the user is already there, as opposed to refusing the call."""
+    text = str(exc)
+    return "EntityAlreadyExists" in text or "already exists" in text.lower()
 
 
 def _unknown_user(exc: CredentialError) -> bool:
