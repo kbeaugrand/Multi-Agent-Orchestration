@@ -197,6 +197,13 @@ services:
       - type: volume
         source: workspace
         target: /workspace
+      # The task inbox (#243). Docker creates a fresh volume root:root mode 0755, and the
+      # console writes here as uid 10001 with no capability at all, so without this the first
+      # "start a run" on a new stack answers "Permission denied" and the supervisor, the same
+      # uid, could not claim a task either (#352).
+      - type: volume
+        source: runtasks
+        target: /tasks
     entrypoint: ["sh", "-c"]
     # The mode, not the owner: the containers that write here run as another uid, and the
     # deployment drops CAP_CHOWN, so a mode is the only lever (the same reason
@@ -209,10 +216,10 @@ services:
     # one repair available without CAP_CHOWN, and it only ever touches files root owns.
     command:
       - >-
-        mkdir -p /workspace/runs /workspace/chats /workspace/skills /workspace/memory
+        mkdir -p /tasks /workspace/runs /workspace/chats /workspace/skills /workspace/memory
         /workspace/mcp /workspace/requests /workspace/outcomes /workspace/profile
         /workspace/state /workspace/console &&
-        chmod 0777 /workspace/runs /workspace/chats /workspace/skills /workspace/memory
+        chmod 0777 /tasks /workspace/runs /workspace/chats /workspace/skills /workspace/memory
         /workspace/mcp /workspace/requests /workspace/outcomes /workspace/profile
         /workspace/state /workspace/console &&
         for f in /workspace/state/catalog.sqlite /workspace/state/catalog.sqlite-wal
@@ -225,8 +232,9 @@ services:
     cap_add:
       # Root alone is not enough on every daemon: a volume directory can belong to another
       # uid (Docker Desktop's VM, a root-squashing driver), and the mode alone then refuses
-      # the write. This is the same lever the supervisor and the console hold for the same
-      # reason, and it grants nothing outside this one-shot's own volume.
+      # the write. This one-shot holds it because the containers it prepares cannot: the
+      # console and the supervisor run as uid 10001 with every capability dropped, which is
+      # why the mode has to be right before either of them starts (#352).
       - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
