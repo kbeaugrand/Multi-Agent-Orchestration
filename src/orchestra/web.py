@@ -1215,7 +1215,8 @@ to finish first.</p>
 
         The console talks to a live run through the same socket a terminal uses, so a person can
         answer here - but only when the run opened a console. The page says which case it is
-        rather than offering a form that could not deliver.
+        rather than offering a form that could not deliver: a closed console gets a form that
+        starts a new run, and a sentence saying why the box is not the same box (#377).
         """
         from .chat_markdown import render_markdown
         from .console_stats import conversation, conversations
@@ -1290,7 +1291,8 @@ going has to finish first.</p>"""
             for turn in thread.turns
         ) or '<p class="muted">this run has a console log with nothing in it yet</p>'
         reply = ""
-        if (self.workspace / "runs" / run_id / "console.sock").exists():
+        open_console = (self.workspace / "runs" / run_id / "console.sock").exists()
+        if open_console:
             reply = f"""<form method="post" action="/chat/{esc(run_id)}" class="composer sticky">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
   <label class="grow">
@@ -1303,6 +1305,35 @@ going has to finish first.</p>"""
 <p class="composer-note" role="status" aria-live="polite"></p>
 <p class="hint">This is the same conversation a terminal attaches to: one of them holds it at a
 time, and the run has to be started with its console on.</p>"""
+        elif self.queue_dir:
+            # The run's console is closed - it finished, or it was started without one - so a
+            # message here has nowhere to go. Saying nothing left the page looking broken: no
+            # form, no reason, a conversation a person could only read (#377). The page says
+            # which case it is and offers the one thing it can still do: start a new run with
+            # what the person types. The turns above stay where they are.
+            finished = not self._run_is_running(run_id)
+            why = (
+                "This run has finished, so its console is closed and a message here cannot "
+                "reach it."
+                if finished else
+                "This run is still going but was started without a console, so a message here "
+                "cannot reach it."
+            )
+            reply = f"""<form method="post" action="/runs/new" class="composer sticky">
+  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  <label class="grow">
+    <span class="sr">your message</span>
+    <input type="text" name="task" maxlength="2000" required
+           placeholder="Write the next request - it starts a new conversation"
+           aria-label="your message" />
+  </label>
+  <button type="submit">Start a new run</button>
+</form>
+<p class="hint">{esc(why)} What you send here starts a new conversation; the turns above stay in
+this one. A run already going has to finish first.</p>"""
+        else:
+            reply = ('<p class="hint">This run has finished, and this console has no queue, so it '
+                     'cannot start another one.</p>')
         running = self._run_is_running(run_id)
         body = f"""<div class="chatpage" data-run="{esc(run_id)}" data-live="{1 if running else 0}">
 <p class="crumbs"><a href="/">All conversations</a> - {len(thread.turns)} turn(s), last at
