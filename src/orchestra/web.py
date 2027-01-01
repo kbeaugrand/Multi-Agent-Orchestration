@@ -1019,6 +1019,10 @@ to finish first.</p>
         if not route.startswith("/start/"):
             return ""
         record = self._task_record(route.split("/", 2)[2])
+        if record is not None and str(record.get("error") or ""):
+            # A run that failed to start has a run id but no conversation: handing the person to
+            # /chat/<id> would answer 404 on the page that was supposed to explain (#362).
+            return ""
         run_id = str((record or {}).get("run_id") or "")
         return f"/chat/{urllib.parse.quote(run_id)}" if run_id else ""
 
