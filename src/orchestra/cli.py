@@ -1528,47 +1528,25 @@ def _cmd_publish(args: argparse.Namespace) -> int:
 
 
 def _cmd_store_identities(args: argparse.Namespace) -> int:
-    """Write the store's ``-s3.config`` file: the page credentials and optional vector identity.
+    """Write the store's ``-s3.config`` file: the page credentials, the attachments pair, memory.
 
     The store authorises from that file or from a single pair in the environment, never
-    both, so this file is the only way to give the console a credential that cannot write.
-    It is produced here, by the module that also mints a unit's credential, so the document
-    cannot drift from the code that reasons about it.
+    both, so this file is the only way to give the console a credential that cannot write a
+    page and one that can write an attachment. It is produced here, by the module that also
+    mints a unit's credential, so the document cannot drift from the code that reasons about
+    it - and the container entrypoint calls the same builder, so the two cannot disagree.
 
     Secrets go into the file and nowhere else: this prints a count, never a key.
     """
-    from .shared_store import Identity, bucket_grants, identities_document, memory_grant
+    from .shared_store import identities_document, identities_from_env
 
     bucket = str(os.environ.get("ORCH_S3_BUCKET", "")).strip() or "pages"
-    wanted = [
-        ("orchestra", "ORCH_S3_ACCESS_KEY", "ORCH_S3_SECRET_KEY", bucket_grants()[0]),
-        ("console", "ORCH_S3_CONSOLE_ACCESS_KEY", "ORCH_S3_CONSOLE_SECRET_KEY", bucket_grants()[1]),
-    ]
-    identities: list[Identity] = []
-    missing: list[str] = []
-    for name, access_var, secret_var, grant in wanted:
-        access = str(os.environ.get(access_var, "")).strip()
-        secret = str(os.environ.get(secret_var, "")).strip()
-        if not access or not secret:
-            missing.append(access_var if not access else secret_var)
-            continue
-        identities.append(Identity(name, access, secret, grant))
-    # Memory's credential is optional: without a pair the store simply has no identity for the
-    # vector API, and semantic memory stays off. Half a pair is a mistake worth refusing.
-    memory_access = str(os.environ.get("ORCH_S3_MEMORY_ACCESS_KEY", "")).strip()
-    memory_secret = str(os.environ.get("ORCH_S3_MEMORY_SECRET_KEY", "")).strip()
-    if bool(memory_access) != bool(memory_secret):
-        missing.append("ORCH_S3_MEMORY_SECRET_KEY" if memory_access else "ORCH_S3_MEMORY_ACCESS_KEY")
+    identities, missing, refusal = identities_from_env(dict(os.environ))
     if missing:
         print("store-identities: missing " + ", ".join(missing), file=sys.stderr)
         return 2
-    if memory_access:
-        identities.append(Identity("memory", memory_access, memory_secret, memory_grant()))
-    if len({identity.access_key for identity in identities}) != len(identities):
-        # One credential in two slots would make the read-only console a claim with
-        # nothing behind it, and the store would authorise writes with it.
-        print("store-identities: two identities share an access key (the console would be able to "
-              "write, or memory could administer the store). Give each its own pair.", file=sys.stderr)
+    if refusal:
+        print(f"store-identities: {refusal}", file=sys.stderr)
         return 2
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

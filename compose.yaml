@@ -301,6 +301,11 @@ services:
       ORCH_S3_ACCESS_KEY: "${ORCH_S3_ACCESS_KEY:?set ORCH_S3_ACCESS_KEY in .env}"
       ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
       ORCH_S3_BUCKET: pages
+      # The attachments bucket (#372), read-only for the lead: a file a person shared in the
+      # chat is fetched into the run's inputs and cannot be changed on the way.
+      ORCH_S3_ATTACHMENTS_BUCKET: "${ORCH_S3_ATTACHMENTS_BUCKET:-attachments}"
+      ORCH_S3_ATTACHMENTS_ACCESS_KEY: "${ORCH_S3_ATTACHMENTS_ACCESS_KEY:?set ORCH_S3_ATTACHMENTS_ACCESS_KEY in .env}"
+      ORCH_S3_ATTACHMENTS_SECRET_KEY: "${ORCH_S3_ATTACHMENTS_SECRET_KEY:?set ORCH_S3_ATTACHMENTS_SECRET_KEY in .env}"
       # The queue the trigger drains: this is what makes a run start one container per unit.
       ORCH_QUEUE_DIR: /queue
       # The networks the lead container may join, in the order it joins them. The lead is
@@ -984,6 +989,14 @@ services:
       ORCH_S3_SECRET_KEY: "${ORCH_S3_SECRET_KEY:?set ORCH_S3_SECRET_KEY in .env}"
       ORCH_S3_CONSOLE_ACCESS_KEY: "${ORCH_S3_CONSOLE_ACCESS_KEY:?set ORCH_S3_CONSOLE_ACCESS_KEY in .env}"
       ORCH_S3_CONSOLE_SECRET_KEY: "${ORCH_S3_CONSOLE_SECRET_KEY:?set ORCH_S3_CONSOLE_SECRET_KEY in .env}"
+      # The attachments pair (#372): the console writes and reads its bucket, the orchestrator
+      # only reads it. Both required, because a chat that cannot keep the file a person shared
+      # is a chat that loses it, and a missing value should say so at start-up.
+      ORCH_S3_ATTACHMENTS_BUCKET: "${ORCH_S3_ATTACHMENTS_BUCKET:-attachments}"
+      ORCH_S3_ATTACHMENTS_ACCESS_KEY: "${ORCH_S3_ATTACHMENTS_ACCESS_KEY:?set ORCH_S3_ATTACHMENTS_ACCESS_KEY in .env}"
+      ORCH_S3_ATTACHMENTS_SECRET_KEY: "${ORCH_S3_ATTACHMENTS_SECRET_KEY:?set ORCH_S3_ATTACHMENTS_SECRET_KEY in .env}"
+      ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY: "${ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY:?set ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY in .env}"
+      ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY: "${ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY:?set ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY in .env}"
       # Memory's pair is optional: without it the store has no credential for the vector API
       # and semantic memory stays off. Both or neither; one alone is refused.
       ORCH_S3_MEMORY_ACCESS_KEY: "${ORCH_S3_MEMORY_ACCESS_KEY:-}"
@@ -1184,6 +1197,12 @@ services:
       ORCH_S3_ACCESS_KEY: "${ORCH_S3_CONSOLE_ACCESS_KEY:?set ORCH_S3_CONSOLE_ACCESS_KEY in .env}"
       ORCH_S3_SECRET_KEY: "${ORCH_S3_CONSOLE_SECRET_KEY:?set ORCH_S3_CONSOLE_SECRET_KEY in .env}"
       ORCH_S3_BUCKET: pages
+      # The attachments bucket (#372): the console's own credential on it, write and read, and
+      # nothing on the pages bucket. A file a person shares in a chat lands here; the page
+      # credentials above still cannot write a page, and this one cannot touch one.
+      ORCH_S3_ATTACHMENTS_BUCKET: "${ORCH_S3_ATTACHMENTS_BUCKET:-attachments}"
+      ORCH_S3_ATTACHMENTS_ACCESS_KEY: "${ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY:?set ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY in .env}"
+      ORCH_S3_ATTACHMENTS_SECRET_KEY: "${ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY:?set ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY in .env}"
       # Where the requests are, and where the page that answers them is published: the
       # console only builds the link a person clicks.
       ORCH_QUEUE_DIR: /queue

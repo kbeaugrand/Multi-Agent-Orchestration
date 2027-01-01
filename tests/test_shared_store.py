@@ -18,6 +18,7 @@ from orchestra.shared_store import (
     SharedArea,
     SharedStoreUnavailable,
     area_from_env,
+    attachments_grants,
     bucket_grants,
     console_grant,
     identities_document,
@@ -122,11 +123,13 @@ class GrantTests(unittest.TestCase):
 
 
 class StackCredentialTests(unittest.TestCase):
-    """The two credentials the stack itself holds: the orchestrator writes, the console reads.
+    """The credentials the stack itself holds: pages (orchestrator writes, console reads) and
+    attachments (console writes and reads, orchestrator reads).
 
-    The point of the pair is that the process serving pages to a browser cannot replace one,
-    so the console grant is asserted to carry no write and no admin, and the file the store
-    starts from is asserted to say so.
+    The point of the page pair is that the process serving pages to a browser cannot replace
+    one; the point of the attachments pair is that the credential which may write a file a
+    person shared cannot write a page. Both are asserted on the grants and on the file the
+    store starts from.
     """
 
     ENV = {
@@ -135,6 +138,11 @@ class StackCredentialTests(unittest.TestCase):
         "ORCH_S3_SECRET_KEY": "orchestra-secret",
         "ORCH_S3_CONSOLE_ACCESS_KEY": "console-key",
         "ORCH_S3_CONSOLE_SECRET_KEY": "console-secret",
+        "ORCH_S3_ATTACHMENTS_BUCKET": "attachments",
+        "ORCH_S3_ATTACHMENTS_ACCESS_KEY": "attachments-key",
+        "ORCH_S3_ATTACHMENTS_SECRET_KEY": "attachments-secret",  # noqa: S105 - a fixture
+        "ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY": "attachments-console-key",
+        "ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY": "attachments-console-secret",  # noqa: S105 - a fixture
     }
 
     def test_the_orchestrator_administers_and_the_console_only_reads(self):
@@ -162,14 +170,17 @@ class StackCredentialTests(unittest.TestCase):
             code = cli.main(argv)
         return code, out.getvalue(), err.getvalue()
 
-    def test_the_command_writes_two_identities_and_prints_no_key(self):
+    def test_the_command_writes_the_stack_identities_and_prints_no_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "keys" / "s3-identities.json"
             with mock.patch.dict(os.environ, self.ENV, clear=False):
                 code, printed, _ = self._run(["store-identities", "--out", str(target)])
             self.assertEqual(code, 0, printed)
             document = json.loads(target.read_text(encoding="utf-8"))
-            self.assertEqual([item["name"] for item in document["identities"]], ["orchestra", "console"])
+            self.assertEqual(
+                [item["name"] for item in document["identities"]],
+                ["orchestra", "console", "orchestra-attachments", "console-attachments"],
+            )
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             # The file holds the secrets; the terminal never does.
             self.assertNotIn("orchestra-secret", printed)
@@ -178,6 +189,66 @@ class StackCredentialTests(unittest.TestCase):
             self.assertEqual(
                 [action for action in console_actions if action.startswith(("Write", "Admin"))], []
             )
+
+    def test_the_attachments_pair_can_write_an_attachment_and_not_a_page(self):
+        orchestrator, console = attachments_grants()
+        self.assertFalse(orchestrator.admin)
+        self.assertFalse(console.admin)
+        read = orchestrator.actions("attachments")
+        self.assertIn("Read:attachments/*", read)
+        self.assertEqual(
+            [action for action in read if action.startswith(("Write", "Admin"))], [],
+            "the orchestrator's attachments credential can write an attachment",
+        )
+        write = console.actions("attachments")
+        self.assertIn("Write:attachments/*", write)
+        self.assertIn("Read:attachments/*", write)
+        self.assertEqual(
+            [action for action in write if "pages" in action], [],
+            "the console's attachments credential names the pages bucket",
+        )
+
+    def test_the_command_puts_each_identity_on_its_own_bucket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "s3-identities.json"
+            with mock.patch.dict(os.environ, self.ENV, clear=False):
+                code, printed, _ = self._run(["store-identities", "--out", str(target)])
+            self.assertEqual(code, 0, printed)
+            document = json.loads(target.read_text(encoding="utf-8"))
+            identities = {item["name"]: item["actions"] for item in document["identities"]}
+            console_attachments = identities["console-attachments"]
+            self.assertIn("Write:attachments/*", console_attachments)
+            self.assertEqual([action for action in console_attachments if "pages" in action], [])
+            # The page pair is what it was: the console still cannot write a page, and its page
+            # credential reaches no attachment.
+            self.assertEqual(
+                [action for action in identities["console"] if action.startswith(("Write", "Admin"))], []
+            )
+            self.assertEqual([action for action in identities["console"] if "attachments" in action], [])
+            self.assertIn("Read:attachments/*", identities["orchestra-attachments"])
+            self.assertEqual(
+                [action for action in identities["orchestra-attachments"] if action.startswith(("Write", "Admin"))],
+                [],
+            )
+
+    def test_one_bucket_for_pages_and_attachments_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "s3-identities.json"
+            env = dict(self.ENV, ORCH_S3_ATTACHMENTS_BUCKET="pages")
+            with mock.patch.dict(os.environ, env, clear=False):
+                code, _, err = self._run(["store-identities", "--out", str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn("the attachments bucket is the pages bucket", err)
+            self.assertFalse(target.exists(), "a refused document was written anyway")
+
+    def test_a_missing_attachments_key_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "s3-identities.json"
+            env = dict(self.ENV, ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY="")
+            with mock.patch.dict(os.environ, env, clear=False):
+                code, _, err = self._run(["store-identities", "--out", str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn("ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY", err)
 
     def test_one_key_in_both_slots_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,7 +287,10 @@ class StackCredentialTests(unittest.TestCase):
                 code, printed, _ = self._run(["store-identities", "--out", str(target)])
             self.assertEqual(code, 0, printed)
             identities = {item["name"]: item for item in json.loads(target.read_text(encoding="utf-8"))["identities"]}
-            self.assertEqual(list(identities), ["orchestra", "console", "memory"])
+            self.assertEqual(
+                list(identities),
+                ["orchestra", "console", "orchestra-attachments", "console-attachments", "memory"],
+            )
             self.assertEqual(identities["memory"]["actions"], ["s3vectors:*"])
             self.assertNotIn("memory-secret", printed)
 
@@ -241,7 +315,7 @@ class StackCredentialTests(unittest.TestCase):
             with mock.patch.dict(os.environ, self.ENV, clear=False):
                 self.assertEqual(self._run(["store-identities", "--out", str(target)])[0], 0)
             names = [item["name"] for item in json.loads(target.read_text(encoding="utf-8"))["identities"]]
-            self.assertEqual(names, ["orchestra", "console"])
+            self.assertEqual(names, ["orchestra", "console", "orchestra-attachments", "console-attachments"])
 
 
 class PolicyDocumentTests(unittest.TestCase):

@@ -30,7 +30,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +40,10 @@ from .publish import PublishError, S3Client, S3Config
 from .sandbox import QuotaExceeded, _clean
 
 SHARED = "shared"
+# The bucket the conversation's attachments live in: a file a person shares in a chat is put
+# here by the console, and the run's lead reads it back. Separate from the pages bucket because
+# the credential that may write one must not write the other.
+ATTACHMENTS = "attachments"
 
 
 class SharedStoreUnavailable(PublishError):
@@ -113,12 +117,15 @@ class Identity:
     access_key: str
     secret_key: str = field(repr=False)
     grant: Grant = Grant()
+    # The bucket this identity's actions name. Empty means the document's own bucket, which is
+    # the pages bucket for every credential minted before attachments existed.
+    bucket: str = ""
 
     def as_json(self, bucket: str) -> dict[str, object]:
         return {
             "name": self.name,
             "credentials": [{"accessKey": self.access_key, "secretKey": self.secret_key}],
-            "actions": self.grant.actions(bucket),
+            "actions": self.grant.actions(self.bucket or bucket),
         }
 
 
@@ -177,6 +184,94 @@ def memory_grant() -> Grant:
     and the real store refuses an object write with this credential.
     """
     return Grant(extra=("s3vectors:*",))
+
+
+def attachments_grants() -> tuple[Grant, Grant]:
+    """The pair for the attachments bucket: the console writes and reads, the orchestrator reads.
+
+    A third and fourth credential rather than two more prefixes on the page pair, because the
+    page pair's promise is that the process serving pages cannot overwrite one. Folding the
+    attachments into the console's page credential would hand that process a write again, and
+    folding them into the orchestrator's would give the process that publishes pages a reason
+    to hold a bucket a person fills. So the console's attachments credential can write the
+    attachments and not one page, and the orchestrator's can read an attachment and not change
+    it: a file a person shared reaches the run as it was shared.
+    """
+    orchestrator = Grant(read=("",))
+    console = Grant(write=("",), read=("",))
+    return orchestrator, console
+
+
+def identities_from_env(environ: Mapping[str, str]) -> tuple[list[Identity], list[str], str]:
+    """The identities file the store starts from, built from the environment.
+
+    Returns the identities, the variables that are missing, and a refusal - at most one of the
+    last two is ever non-empty. Both writers of this document (the container entrypoint and
+    `orchestra store-identities`) call this, because two copies of a credential policy drift:
+    the entrypoint once knew two identities while the command knew three, and a stack built
+    from it had no vector credential at all.
+
+    The pairs are required rather than optional: an attachment a person shared in a chat is
+    part of the conversation, so a stack that cannot store one should say which value it is
+    missing at start-up instead of refusing an upload later.
+    """
+
+    def value(name: str) -> str:
+        return str(environ.get(name, "")).strip()
+
+    bucket = value("ORCH_S3_BUCKET") or "pages"
+    attachments = value("ORCH_S3_ATTACHMENTS_BUCKET") or ATTACHMENTS
+    pages_orchestrator, pages_console = bucket_grants()
+    attachments_orchestrator, attachments_console = attachments_grants()
+    wanted = [
+        ("orchestra", "ORCH_S3_ACCESS_KEY", "ORCH_S3_SECRET_KEY", bucket, pages_orchestrator),
+        ("console", "ORCH_S3_CONSOLE_ACCESS_KEY", "ORCH_S3_CONSOLE_SECRET_KEY", bucket, pages_console),
+        (
+            "orchestra-attachments",
+            "ORCH_S3_ATTACHMENTS_ACCESS_KEY",
+            "ORCH_S3_ATTACHMENTS_SECRET_KEY",
+            attachments,
+            attachments_orchestrator,
+        ),
+        (
+            "console-attachments",
+            "ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY",
+            "ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY",
+            attachments,
+            attachments_console,
+        ),
+    ]
+    identities: list[Identity] = []
+    missing: list[str] = []
+    for name, access_var, secret_var, identity_bucket, grant in wanted:
+        access = value(access_var)
+        secret = value(secret_var)
+        if not access or not secret:
+            missing.append(access_var if not access else secret_var)
+            continue
+        identities.append(Identity(name, access, secret, grant, identity_bucket))
+    # Memory's credential stays optional: without a pair the store simply has no identity for
+    # the vector API, and semantic memory is off. Half a pair is a mistake worth refusing.
+    memory_access = value("ORCH_S3_MEMORY_ACCESS_KEY")
+    memory_secret = value("ORCH_S3_MEMORY_SECRET_KEY")
+    if bool(memory_access) != bool(memory_secret):
+        missing.append("ORCH_S3_MEMORY_SECRET_KEY" if memory_access else "ORCH_S3_MEMORY_ACCESS_KEY")
+    if memory_access:
+        identities.append(Identity("memory", memory_access, memory_secret, memory_grant()))
+    if missing:
+        return identities, missing, ""
+    if attachments == bucket:
+        return [], [], (
+            "the attachments bucket is the pages bucket: the console's attachments credential "
+            "would write the pages. Give the attachments their own bucket."
+        )
+    keys = [identity.access_key for identity in identities]
+    if len(set(keys)) != len(keys):
+        return [], [], (
+            "two identities share an access key (the console would be able to write, or memory "
+            "could administer the store). Give each its own pair."
+        )
+    return identities, [], ""
 
 
 def identities_document(identities: list[Identity], bucket: str) -> dict[str, object]:
