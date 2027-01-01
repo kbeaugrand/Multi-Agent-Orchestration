@@ -147,7 +147,7 @@ class WorkerImageTest(unittest.TestCase):
         self.agent = self.dockerfile.split("FROM base AS agent", 1)[1]
 
     def test_node_comes_from_the_pinned_image(self) -> None:
-        self.assertIn("FROM node:22-slim@sha256:", self.dockerfile)
+        self.assertIn("FROM node:26-slim@sha256:", self.dockerfile)
         self.assertIn("COPY --from=nodejs /usr/local/bin/node", self.agent)
 
     def test_npm_points_at_the_internal_registry(self) -> None:
