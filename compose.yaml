@@ -216,12 +216,14 @@ services:
     # one repair available without CAP_CHOWN, and it only ever touches files root owns.
     command:
       - >-
-        mkdir -p /tasks /workspace/runs /workspace/chats /workspace/skills /workspace/memory
+        mkdir -p /workspace/runs /workspace/chats /workspace/skills /workspace/memory
         /workspace/mcp /workspace/requests /workspace/outcomes /workspace/profile
         /workspace/state /workspace/console &&
-        chmod 0777 /tasks /workspace/runs /workspace/chats /workspace/skills /workspace/memory
+        chmod 0777 /workspace/runs /workspace/chats /workspace/skills /workspace/memory
         /workspace/mcp /workspace/requests /workspace/outcomes /workspace/profile
         /workspace/state /workspace/console &&
+        mkdir -p /tasks &&
+        chmod 0777 /tasks &&
         for f in /workspace/state/catalog.sqlite /workspace/state/catalog.sqlite-wal
         /workspace/state/catalog.sqlite-shm; do
         [ -e "$f" ] || continue;
