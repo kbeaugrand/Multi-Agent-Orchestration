@@ -5,7 +5,7 @@
 | Command | What it does |
 | --- | --- |
 | `make demo` | Run the demo locally, no Docker, no network, no key |
-| `make test` | 46 unit and end-to-end tests |
+| `make test` | The full suite, end-to-end runs included |
 | `make lint` / `make typecheck` | ruff and mypy |
 | `make isolation` | Sandbox assertions on the host |
 | `make docker-build` | Build the hardened image |
@@ -26,6 +26,70 @@
 | `python -m orchestra skills` | List generated skills and rejected candidates |
 | `python -m orchestra reindex-memory [--force] [--dry-run]` | Embed into the vector index the graph nodes it lacks (semantic memory) |
 | `python -m orchestra recall "<task>"` | Show what semantic recall would give a task, with its sources |
+
+### Every command, and which ones are yours
+
+`orchestra --help` lists 33 commands and the table above is the handful a person actually types. The
+rest are not a second interface: a container never runs `orchestra <command>`. Each image stage
+runs `python -m orchestra.entrypoints.<name>`, a module that does exactly one thing, and the agent
+image's own command is `orchestra run`. The commands below exist so that a person can do, by hand,
+what a container does on its own - which is what you want at 2 a.m. when one of them misbehaves.
+
+**Run and talk**
+
+| Command | What it does |
+| --- | --- |
+| `orchestra run` | Plan and execute the demo task (the agent image's default command) |
+| `orchestra demo` | The canned demo task, one command, nothing to configure |
+| `orchestra chat` | Attach to the session that is running |
+| `orchestra session` | Start a run and talk to it, in this process |
+| `orchestra assistant` | Talk to a running orchestrator without starting one |
+| `orchestra serve` | The console, in the foreground (`--local` for a directory on this machine) |
+| `orchestra stack status` / `rebuild` | Is the stack up; rebuild every image and start it |
+
+**Look at what happened**
+
+| Command | What it does |
+| --- | --- |
+| `orchestra report` | A finished run's report |
+| `orchestra skills` | Generated skills and the candidates that were rejected |
+| `orchestra catalog` | Sessions, agents, skills and the chain head |
+| `orchestra export` | The console as static HTML |
+| `orchestra memory` | List, add, trace or verify long-term memory |
+| `orchestra recall` | What semantic memory finds for a task |
+| `orchestra reindex-memory` | Embed what the vector index lacks, discard what it should not hold |
+| `orchestra schedule` | Manage scheduled requests |
+| `orchestra mcp` | Search, install and call MCP servers |
+| `orchestra vault` | List secret names, or check for leaks |
+
+**Check the guarantees**
+
+| Command | What it does |
+| --- | --- |
+| `orchestra netcheck` | What the container can reach, and what it cannot |
+| `orchestra isolation-check` | Assert the sandbox and container guarantees |
+| `orchestra roles` | What each container role mounts and may join |
+| `orchestra exec` | Run a script the way an agent would, with the same limits |
+| `orchestra web` | Open a page through the browser sidecar, the way a unit does |
+| `orchestra publish` | Render a run's page and put it in the store |
+| `orchestra store-identities` | Write the store's identities file from `.env` |
+
+**What a container runs, which you can run too**
+
+Each of these reproduces one step of the stack by hand. "Started by" is what does the same thing on
+its own, so that a failure has somewhere to be compared against.
+
+| Command | What it does | Started by |
+| --- | --- | --- |
+| `orchestra lead` | Run the lead of one existing run, in its own container | the `trigger` service, as a container from the `orchestra` image |
+| `orchestra skill` | Propose a skill for one run | the trigger, after a run ends |
+| `orchestra agent` | Propose an agent for one run | the trigger, after a run ends |
+| `orchestra curation` | Review one run's memory links | the trigger, when memory review is on |
+| `orchestra trigger` | The trigger loop: queue in, containers out | the `trigger` service |
+| `orchestra scheduler` | The scheduler loop: a clock, a queue | the `scheduler` service |
+| `orchestra launcher` | Serve the socket a container uses to start another container | the `run-supervisor` service, which opens it in process |
+| `orchestra webproxy` | The allowlist proxy every browser request goes through | the `webproxy` service |
+| `orchestra model-relay` | Relay the internal model network to `ORCH_BASE_URL` | the `modelrelay` service, in the `llm` profile |
 
 ## Configuration
 
