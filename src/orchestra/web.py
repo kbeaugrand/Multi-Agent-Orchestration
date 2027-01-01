@@ -1635,11 +1635,23 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
         from .credential_request import RequestError, RequestStore
 
         requests = []
-        if self.queue_dir:
+        unreadable = ""
+        if not self.queue_dir:
+            # Three situations used to render as one "nothing is waiting" (#336): nothing is
+            # waiting, the console was given no directory to look in, and the directory could
+            # not be read. Only the first is a fact about the world.
+            unreadable = (
+                "this console was not given a queue directory, so it cannot see the requests: "
+                "set ORCH_QUEUE_DIR, the directory the runs write them into"
+            )
+        else:
             try:
                 requests = RequestStore(Path(self.queue_dir) / "vault-requests").pending()
-            except (RequestError, OSError):
-                requests = []
+            except (RequestError, OSError) as exc:
+                unreadable = (
+                    f"the requests could not be read from {Path(self.queue_dir) / 'vault-requests'}: "
+                    f"{exc}"
+                )
         base = os.environ.get("ORCH_VAULT_REQUEST_URL", "").strip() or "http://127.0.0.1:8099"
         rows = ""
         for request in requests:
@@ -1649,13 +1661,20 @@ read-only, so a write there fails with EROFS. {len(schedules)} schedule(s).</p>
                 f'<td><a href="{esc(request.link(base))}">fill it in</a></td>'
                 f"<td>{esc(request.expires_at)}</td></tr>"
             )
+        if unreadable:
+            state = f'<p class="pill warn">{esc(unreadable)}</p>'
+            empty = '<tr><td colspan="6" class="muted">unknown - the list could not be read</td></tr>'
+        else:
+            state = ""
+            empty = '<tr><td colspan="6" class="muted">nothing is waiting</td></tr>'
         body = f"""<h1>Credentials</h1>
 <p class="muted">A run that needs a password it cannot get any other way asks here. The form
 writes straight into the vault: what you type is never shown to the assistant and never stored
-in the run. {len(requests)} request(s) waiting.</p>
+in the run. {"" if unreadable else f"{len(requests)} request(s) waiting."}</p>
+{state}
 <table><thead><tr><th>site</th><th>run</th><th>unit</th><th>why</th><th>link</th>
 <th>expires</th></tr></thead>
-<tbody>{rows or '<tr><td colspan="6" class="muted">nothing is waiting</td></tr>'}</tbody></table>"""
+<tbody>{rows or empty}</tbody></table>"""
         return Page("Credentials", body, "credentials")
 
     def _mcp_calls(self, limit: int = 50) -> list[dict[str, Any]]:
