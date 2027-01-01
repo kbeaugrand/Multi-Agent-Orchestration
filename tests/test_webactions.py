@@ -16,6 +16,7 @@ from orchestra.webactions import (
     ActionRefused,
     NeedsCredentials,
     Outcome,
+    answer_wall,
     perform,
 )
 
@@ -151,6 +152,117 @@ class LoginWallTest(unittest.TestCase):
                     fetch=fetch_returning(StubPage(401, "denied")),
                     browser=browser_returning({"status": 200,
                                                "url": "https://shop.example.com/signin?next=/orders"}))
+
+
+class LayerTest(unittest.TestCase):
+    """A refusal names the layer that refused it, the site, and the fix (#237)."""
+
+    def setUp(self) -> None:
+        self.action = Action(method="GET", url="https://shop.example.com/orders", expect="json")
+
+    def test_a_call_both_routes_refused_is_the_answer_layer(self) -> None:
+        with self.assertRaises(ActionRefused) as caught:
+            perform(self.action,
+                    fetch=fetch_returning(StubPage(403, "denied")),
+                    browser=browser_returning({"status": 500, "url": "https://shop.example.com"}))
+        refused = caught.exception
+        self.assertEqual(refused.layer, "answer")
+        self.assertEqual(refused.target, "shop.example.com")
+        self.assertIn("shop.example.com", refused.fix)
+        # The one line a trace keeps answers "why did nothing work" by itself.
+        line = refused.line()
+        self.assertIn("layer=answer", line)
+        self.assertIn("target=shop.example.com", line)
+        self.assertIn("fix:", line)
+
+    def test_the_fallback_being_off_names_the_setting_that_turns_it_on(self) -> None:
+        with self.assertRaises(ActionRefused) as caught:
+            perform(self.action,
+                    fetch=fetch_returning(StubPage(403, "denied")),
+                    browser=browser_returning({"status": 200}),
+                    allow_browser=False)
+        self.assertEqual(caught.exception.layer, "answer")
+        self.assertIn("ORCH_WEB_FALLBACK", caught.exception.fix)
+
+    def test_a_missing_sidecar_names_the_setting_that_starts_it(self) -> None:
+        with self.assertRaises(ActionRefused) as caught:
+            perform(self.action, fetch=fetch_returning(StubPage(405, "no")))
+        self.assertIn("ORCH_WEB_ENDPOINT", caught.exception.fix)
+
+    def test_a_write_without_a_form_route_names_what_to_give_it(self) -> None:
+        action = Action(method="POST", url="https://shop.example.com/orders", expect="json")
+        with self.assertRaises(ActionRefused) as caught:
+            perform(action,
+                    fetch=fetch_returning(StubPage(403, "denied")),
+                    browser=browser_returning({"status": 200}))
+        self.assertIn("form route", caught.exception.fix)
+
+    def test_a_rate_limit_is_not_a_route_problem(self) -> None:
+        with self.assertRaises(ActionRefused) as caught:
+            perform(self.action,
+                    fetch=fetch_returning(StubPage(429, "slow down")),
+                    browser=browser_returning({"status": 200}))
+        self.assertEqual(caught.exception.layer, "answer")
+        self.assertIn("rate limit", caught.exception.fix)
+
+    def test_an_action_the_caller_built_wrong_is_the_tool_layer(self) -> None:
+        with self.assertRaises(ActionRefused) as caught:
+            Action(method="GET", url="https://example.com", expect="xml")
+        self.assertEqual(caught.exception.layer, "tool")
+        self.assertIn("expect", caught.exception.fix)
+
+    def test_the_refusal_carries_its_layer_as_a_dict(self) -> None:
+        with self.assertRaises(ActionRefused) as caught:
+            perform(self.action, fetch=fetch_returning(StubPage(405, "no")))
+        payload = caught.exception.as_dict()
+        self.assertEqual(payload["layer"], "answer")
+        self.assertEqual(payload["tool"], "webaction")
+        self.assertTrue(payload["fix"])
+
+
+class AnswerWallTest(unittest.TestCase):
+    """The MCP route has no second route, so its answer is judged rather than handed back."""
+
+    def test_an_answer_that_is_an_answer_says_nothing(self) -> None:
+        self.assertEqual(answer_wall(text='{"ok": true}'), ("", ""))
+        self.assertEqual(answer_wall(text="<html>a page</html>", expect="text"), ("", ""))
+
+    def test_a_tool_error_is_the_answer_layer(self) -> None:
+        layer, fix = answer_wall(is_error=True)
+        self.assertEqual(layer, "answer")
+        self.assertIn("error", fix)
+
+    def test_a_code_a_signed_in_browser_would_pass_names_the_credential_page(self) -> None:
+        layer, fix = answer_wall(status=403, url="https://shop.example.com/orders")
+        self.assertEqual(layer, "answer")
+        self.assertIn("credential page", fix)
+
+    def test_a_refusal_carries_the_content_type_with_the_status(self) -> None:
+        """`202` alone leaves the reader guessing; `202 (text/html)` says what answered (#237)."""
+        from orchestra.webactions import Action, _api_reason
+
+        action = Action(method="GET", url="https://shop.example.com/orders", expect="json")
+        page = {"status": 202, "text": "<html>queued</html>", "content_type": "text/html"}
+        reason = _api_reason(page, action)
+        self.assertIn("202", reason)
+        self.assertIn("text/html", reason)
+        # Without a content type the reason is what it was: no empty parentheses.
+        self.assertNotIn("()", _api_reason({"status": 202, "text": ""}, action))
+
+    def test_a_202_is_queued_not_done(self) -> None:
+        layer, fix = answer_wall(status=202, url="https://shop.example.com/orders")
+        self.assertEqual(layer, "answer")
+        self.assertIn("202", fix)
+
+    def test_a_login_page_is_the_answer_layer(self) -> None:
+        layer, fix = answer_wall(url="https://shop.example.com/signin?next=/orders")
+        self.assertEqual(layer, "answer")
+        self.assertIn("sign-in", fix)
+
+    def test_html_where_a_document_was_expected_is_the_answer_layer(self) -> None:
+        layer, fix = answer_wall(text="<html>not json</html>")
+        self.assertEqual(layer, "answer")
+        self.assertIn("not JSON", fix)
 
 
 class ShapeTest(unittest.TestCase):

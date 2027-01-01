@@ -149,6 +149,20 @@ def _web_section(web: Mapping[str, Any]) -> list[str]:
                 ms=step.get("duration_ms", 0),
             )
         )
+    refused = [step for step in steps if step.get("layer")]
+    if refused:
+        # Which layer refused, and what to change: a report that says "refused" sends the
+        # person through four modules to find out (#237).
+        lines += ["", "Refused, and the layer that refused:", ""]
+        lines += [
+            "- `{tool}` on {target}: layer `{layer}` - {fix}".format(
+                tool=step.get("tool", ""),
+                target=str(step.get("target", "") or "-")[:80],
+                layer=step.get("layer", ""),
+                fix=str(step.get("fix", "")) or "no fix recorded",
+            )
+            for step in refused
+        ]
     images = web.get("images") or []
     if images:
         lines += ["", "Screenshots, kept with the run:", ""]

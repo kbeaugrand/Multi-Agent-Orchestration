@@ -151,6 +151,29 @@ def _from_entry(entry: Mapping[str, Any]) -> Manifest:
     )
 
 
+def entries(index_path: Path) -> list[Manifest]:
+    """Every manifest an index lists, in its order (#294).
+
+    The public half of `_from_entry`: the deployment installs the whole index at startup, and it
+    should not have to search for "" to get its own servers.
+    """
+    if not index_path.is_file():
+        raise McpError(f"no index at {index_path}")
+    try:
+        listed = json.loads(index_path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise McpError(f"the index at {index_path} is not JSON: {exc}") from exc
+    if not isinstance(listed, list):
+        raise McpError(f"the index at {index_path} is not a list of servers")
+    found: list[Manifest] = []
+    for entry in listed:
+        try:
+            found.append(_from_entry(entry))
+        except (KeyError, TypeError) as exc:
+            raise McpError(f"an entry of {index_path} is not a server: {exc}") from exc
+    return found
+
+
 def search(index_path: Path, query: str) -> list[Manifest]:
     """Search the local index. No network: the index is a file in this repository."""
     if not index_path.is_file():
@@ -551,6 +574,13 @@ def publish_into_registry(
 
 REQUESTS_ENV = "ORCH_MCP_REQUESTS"
 OUTCOMES_ENV = "ORCH_MCP_OUTCOMES"
+INSTALL_DIR_ENV = "ORCH_MCP_DIR"
+
+
+def install_dir(environment: Mapping[str, str] | None = None) -> Path:
+    """Where installs are recorded: the workspace's `mcp` directory inside the stack."""
+    env = os.environ if environment is None else environment
+    return Path(str(env.get(INSTALL_DIR_ENV, "")).strip() or "/workspace/mcp")
 
 
 def requests_dir(environment: Mapping[str, str] | None = None) -> Path:

@@ -101,6 +101,9 @@ class WebPageTest(unittest.TestCase):
         registry.record_web_step(host="example.com", port=443, method="GET", allowed=True, reason="matches example.com")
         registry.record_web_step(host="evil.test", port=443, method="CONNECT", allowed=False,
                                  reason="evil.test:443 is not in ORCH_WEB_ALLOWED_HOSTS")
+        registry.record_web_step(host="shop.example.com", port=443, method="webactions", allowed=False,
+                                 reason="the API answered 403 and the browser answered 500",
+                                 layer="answer", fix="open shop.example.com in a browser")
         registry.close()
         (run / "web").mkdir()
         (run / "web" / "page.png").write_bytes(PNG)
@@ -122,6 +125,14 @@ class WebPageTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("page.png", html)
         self.assertIn(f"{len(PNG)} B", html)
+
+    def test_the_page_names_the_layer_that_refused_and_the_fix(self) -> None:
+        status, html = Console(self.workspace).render("/web")
+        self.assertEqual(status, 200)
+        self.assertIn("<th>layer</th>", html)
+        self.assertIn("answer", html)
+        self.assertIn("fix: open shop.example.com in a browser", html)
+        self.assertIn("Refused by layer:", html)
 
     def test_an_empty_page_says_so(self) -> None:
         empty = Path(self.tmp.name) / "empty"

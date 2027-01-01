@@ -1,0 +1,43 @@
+# Code scanning, for the patterns bandit and a reviewer do not see (#263).
+#
+# It runs on the free plan because this repository is public: on a private one, code scanning
+# needs GitHub Advanced Security, and the job fails with that message rather than passing
+# silently - a check that quietly stops checking is worse than no check.
+name: codeql
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # A weekly run catches a query pack that got better, not only a change we made.
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  analyze:
+    name: code scanning (codeql)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # One language today. A second one is a line here, not a second workflow.
+        language: [python]
+    steps:
+      - uses: actions/checkout@v7
+      - name: initialize
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          # The broader pack: security queries plus maintainability ones. A finding is a
+          # finding whether it is exploitable today or a trap for the next caller.
+          queries: security-and-quality
+      - name: analyze
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"

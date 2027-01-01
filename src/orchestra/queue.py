@@ -54,7 +54,18 @@ def _dirs(queue_dir: Path) -> tuple[Path, Path]:
     requests = queue_dir / "requests"
     results = queue_dir / "results"
     for directory in (requests, results):
-        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            # The queue is the one thing the two containers share, so the failure a person
+            # meets most often is a path neither uid can write (#334). A traceback names an
+            # errno and a frame; this names the directory they configured.
+            raise QueueError(
+                f"the queue directory {directory} cannot be created: {exc}. The queue is the "
+                "directory the orchestrator and the trigger share (ORCH_QUEUE_DIR): it has to "
+                "exist, or be creatable, by both, and a path whose parent is a file is not a "
+                "directory."
+            ) from exc
         with contextlib.suppress(OSError):
             directory.chmod(0o777)
     return requests, results
@@ -86,7 +97,7 @@ def submit(queue_dir: Path, request: ContainerRequest) -> str:
     requests, _ = _dirs(queue_dir)
     request_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"
     payload = asdict(request)
-    payload["secrets"] = list(request.secrets)
+    payload["mount_refs"] = list(request.mount_refs)
     # A credential never goes into the request file: it would be one more copy of it on disk,
     # in a directory the trigger reads. Each value is written to its own file, readable by its
     # owner only, and the launcher deletes it once the container is gone.
@@ -110,8 +121,11 @@ def submit(queue_dir: Path, request: ContainerRequest) -> str:
         payload["secret_env_files"] = files
     target = requests / f"{request_id}.json"
     tmp = target.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-    tmp.replace(target)  # atomic: the trigger never reads half a request
+    try:
+        tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        tmp.replace(target)  # atomic: the trigger never reads half a request
+    except OSError as exc:
+        raise QueueError(f"request {request_id} cannot be written to {requests}: {exc}") from exc
     return request_id
 
 
@@ -166,7 +180,11 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
             shm_size=str(payload.get("shm_size", "")),
             timeout_s=int(payload.get("timeout_s", 30)),
             network=str(payload.get("network", "none")),
-            secrets=tuple(str(name) for name in payload.get("secrets", ())),
+            # `secrets` is what the field was called before #338: a queue volume outlives
+            # a rebuild, so a request written by the previous version still parses.
+            mount_refs=tuple(
+                str(ref) for ref in (payload.get("mount_refs") or payload.get("secrets") or ())
+            ),
             env={str(k): str(v) for k, v in dict(payload.get("env", {})).items()},
             secret_env_files={
                 str(k): str(v) for k, v in dict(payload.get("secret_env_files", {})).items()

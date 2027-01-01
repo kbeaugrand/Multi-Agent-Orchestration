@@ -29,6 +29,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .webfetch import FetchRefused
+from .webrefusal import LayerRefused
 
 #: What counts as an answer for an action. `json` means "a document that parses as JSON",
 #: `text` means "a body that is not an error page", `any` means "any 2xx".
@@ -46,8 +47,26 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOGIN_HINTS = ("login", "signin", "sign-in", "auth", "sso", "session/new")
 
 
-class ActionRefused(RuntimeError):
-    """The action did not happen, and the message says what each route answered."""
+class ActionRefused(LayerRefused):
+    """The action did not happen, and the message says what each route answered.
+
+    An action is refused after both routes have had their say, so the layer that stopped it is
+    the last one: the call went through and what came back is not the answer (a 202, a login
+    page, HTML where JSON was promised) - or the route that would have answered was not there
+    to take it (#237). Either way the layer, the site and the fix travel with the message, so a
+    trace of nine refusals says which one to change.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        layer: str = "answer",
+        fix: str = "",
+        target: str = "",
+        tool: str = "webaction",
+    ) -> None:
+        super().__init__(message, layer=layer, fix=fix, target=target, tool=tool)
 
 
 class NeedsCredentials(RuntimeError):
@@ -80,11 +99,21 @@ class Action:
 
     def __post_init__(self) -> None:
         if self.expect not in EXPECTATIONS:
-            raise ActionRefused(f"expect must be one of {EXPECTATIONS}, got {self.expect!r}")
+            raise ActionRefused(
+                f"expect must be one of {EXPECTATIONS}, got {self.expect!r}",
+                layer="tool", target=self.url,
+                fix=f"pass expect as one of {', '.join(EXPECTATIONS)}",
+            )
         if not self.url.startswith(("http://", "https://")):
-            raise ActionRefused("only http and https are accepted")
+            raise ActionRefused(
+                "only http and https are accepted", layer="tool", target=self.url,
+                fix="pass the action an absolute http or https URL",
+            )
         if not self.method:
-            raise ActionRefused("an action needs a method")
+            raise ActionRefused(
+                "an action needs a method", layer="tool", target=self.url,
+                fix="pass the action its HTTP method, such as GET or POST",
+            )
 
     @property
     def site(self) -> str:
@@ -150,14 +179,21 @@ def _answers(page: Any, action: Action) -> bool:
 
 
 def _api_reason(page: Any, action: Action) -> str:
+    """What the API answered, in the terms a person needs to act on it (#237).
+
+    The content type travels with the status: "202" alone leaves the reader guessing whether the
+    site queued the work or a proxy answered something else, and "202 text/html" says it plainly.
+    """
     status = int(_field(page, "status") or 0)
+    kind = str(_field(page, "content_type") or "").strip()
+    as_said = f" ({kind})" if kind else ""
     if status in BROWSER_CODES:
-        return f"the API answered {status}"
+        return f"the API answered {status}{as_said}"
     if 300 <= status < 400:
-        return f"the API redirected ({status})"
+        return f"the API redirected ({status}){as_said}"
     if not 200 <= status < 300:
-        return f"the API answered {status}"
-    return f"the API answered {status} with something that is not {action.expect}"
+        return f"the API answered {status}{as_said}"
+    return f"the API answered {status} with something that is not {action.expect}{as_said}"
 
 
 def _looks_like_a_login(result: Mapping[str, Any]) -> bool:
@@ -166,6 +202,51 @@ def _looks_like_a_login(result: Mapping[str, Any]) -> bool:
         return True
     url = str(result.get("url", "")).lower()
     return any(hint in url for hint in LOGIN_HINTS)
+
+
+def answer_wall(
+    *,
+    text: str = "",
+    status: int = 0,
+    url: str = "",
+    is_error: bool = False,
+    expect: str = "json",
+) -> tuple[str, str]:
+    """Whether what came back is a wall in front of the answer, and the fix (#237).
+
+    The MCP route has no second route to fall back to: the tool a unit was granted is the only
+    one it has, so the answer it got is judged here rather than handed back as if it were the
+    answer. Returns ``("", "")`` when the answer is an answer.
+    """
+    site = urlsplit(url).hostname or url
+    where = f" {site}" if site else ""
+    if is_error:
+        return "answer", (
+            "the tool answered with an error; read its message and give the unit the argument "
+            "or the contract it is missing"
+        )
+    if status in BROWSER_CODES or 300 <= status < 400:
+        return "answer", (
+            f"the site{where} answered {status}, which a signed-in browser would get past: save "
+            "the credential through the console's credential page, then repeat the action"
+        )
+    if status == 202:
+        return "answer", (
+            f"the site{where} accepted the call and answered 202: the work is queued, not done, "
+            "so poll the site's own status instead of reporting it as finished"
+        )
+    if url and any(hint in url.lower() for hint in LOGIN_HINTS):
+        return "answer", (
+            f"the browser landed on a sign-in page{where}: save the credential through the "
+            "console's credential page, then repeat the action"
+        )
+    body = text.lstrip()
+    if expect == "json" and body and not body.startswith(("{", "[")):
+        return "answer", (
+            "what came back is not JSON - a page where the action asked for a document: read "
+            "the site's own API, or do it through the browser with a form route"
+        )
+    return "", ""
 
 
 def perform(
@@ -196,7 +277,10 @@ def perform(
             # the outcome is unknown.
             raise ActionRefused(
                 f"the {action.method} may or may not have happened ({exc}); it is not retried, "
-                "so check the site before repeating it"
+                "so check the site before repeating it",
+                target=action.site,
+                fix=f"open {action.site} and check whether the {action.method} landed before "
+                    "running it again",
             ) from None
         api_error = f"the API route failed: {exc}"
         page = None
@@ -207,18 +291,33 @@ def perform(
 
     if int(_field(page, "status") or 0) in RATE_LIMIT_CODES:
         raise ActionRefused(
-            f"{reason}; a rate limit is not retried through the browser, that makes it worse"
+            f"{reason}; a rate limit is not retried through the browser, that makes it worse",
+            target=action.site,
+            fix="wait for the site to lift the rate limit, or lower the rate of the run's web "
+                "calls; no route answers a 429",
         )
     if not allow_browser:
-        raise ActionRefused(f"{reason}; the browser fallback is off for this deployment")
+        raise ActionRefused(
+            f"{reason}; the browser fallback is off for this deployment",
+            target=action.site,
+            fix="set ORCH_WEB_FALLBACK=browser (it is off in this deployment), so a refused API "
+                "has a second route",
+        )
     if browser is None:
-        raise ActionRefused(f"{reason}; no browser is available to fall back to")
+        raise ActionRefused(
+            f"{reason}; no browser is available to fall back to", target=action.site,
+            fix="start the browser sidecar and set ORCH_WEB_ENDPOINT to its host:port, so a "
+                "refused API has a second route",
+        )
     if action.is_write and not action.has_form_route:
         # A navigation is not the action. Answering with the page's text would let a run
         # report a write that never happened, so a write without a form route stops here.
         raise ActionRefused(
             f"{reason}; a {action.method} is not repeated through a browser without its form "
-            "route (selectors and the credential request), so nothing was sent again"
+            "route (selectors and the credential request), so nothing was sent again",
+            target=action.site,
+            fix="give the action its form route - which selector each field goes into, what "
+                "submits it, and the credential request that fills it",
         )
 
     answer = browser(action)
@@ -227,7 +326,9 @@ def perform(
             # The credential was used and the site is still asking. Asking the person again with
             # the same value would be a loop, so this is a refusal that names the reason.
             raise ActionRefused(
-                f"{action.site} refused the credential the person saved; it was not tried twice"
+                f"{action.site} refused the credential the person saved; it was not tried twice",
+                target=action.site,
+                fix=f"save the credential for {action.site} again: the one on file was refused",
             )
         raise NeedsCredentials(
             action.site,
@@ -237,6 +338,10 @@ def perform(
     status = int(answer.get("status", 0) or 0)
     text = str(answer.get("text", "") or "")
     if not 200 <= status < 300 and status != 0:
-        raise ActionRefused(f"{reason}; the browser answered {status}")
+        raise ActionRefused(
+        f"{reason}; the browser answered {status}", target=action.site,
+        fix=f"open {action.site} in a browser and read what it says about this action: both "
+            "routes were refused",
+    )
     return Outcome("browser", status, text, str(answer.get("url", action.url)),
                    api_reason=reason, browser_reason="the browser answered")

@@ -329,9 +329,14 @@ class IamPolicyTests(unittest.TestCase):
 class FakeIam:
     """The store's IAM API, as far as the orchestrator uses it."""
 
-    def __init__(self, fail: int = 0):
+    def __init__(self, fail: int = 0, existing: bool = False, fail_action: str = ""):
         self.calls: list[tuple[str, str, dict]] = []
         self.fail = fail
+        #: Answer CreateUser the way a store answers a name it already holds (#330).
+        self.existing = existing
+        #: Fail this action once, then behave: a store whose gateway dropped one request.
+        self.fail_action = fail_action
+        self.failed_once = False
 
     def __call__(self, request, timeout=None):
         import io
@@ -343,6 +348,17 @@ class FakeIam:
             raise urllib.error.HTTPError(request.full_url, self.fail, "no", {}, io.BytesIO(b""))
 
         action = body.split("Action=")[1].split("&")[0]
+        if self.existing and action == "CreateUser":
+            raise urllib.error.HTTPError(
+                request.full_url, 409, "conflict", {},
+                io.BytesIO(b"<Error><Code>EntityAlreadyExists</Code>"
+                           b"<Message>The user already exists</Message></Error>"),
+            )
+        if self.fail_action == action and not self.failed_once:
+            self.failed_once = True
+            raise urllib.error.HTTPError(
+                request.full_url, 500, "oops", {}, io.BytesIO(b"<Error><Code>InternalError</Code></Error>"),
+            )
         payload = ""
         if action == "CreateAccessKey":
             payload = ("<CreateAccessKeyResponse><CreateAccessKeyResult><AccessKey>"
@@ -382,6 +398,36 @@ class IamAdminTests(unittest.TestCase):
         self.assertEqual(credential.access_key, "MINTEDKEY")
         self.assertEqual(credential.secret_key, "MINTEDSECRET")
         self.assertIn("PolicyDocument", store.calls[2][1])
+
+    def test_a_user_that_already_exists_is_not_a_refusal(self):
+        # The state a retry wants (#330): the failed attempt created the user, so the second
+        # one meets a name that exists. Refusing it makes every retry fail forever.
+        from orchestra.shared_store import CredentialError  # noqa: F401 - the type is not raised
+
+        store = FakeIam(existing=True)
+        credential = self.admin(store).mint("unit-a", unit_grant("run-1", "a", []), BUCKET)
+        actions = [body.split("Action=")[1].split("&")[0] for _, body, _ in store.calls]
+        self.assertEqual(actions, ["CreateUser", "CreateAccessKey", "PutUserPolicy"])
+        self.assertEqual(credential.access_key, "MINTEDKEY")
+
+    def test_another_refusal_from_create_user_still_raises(self):
+        from orchestra.shared_store import CredentialError
+
+        with self.assertRaises(CredentialError):
+            self.admin(FakeIam(fail=403)).mint("unit-a", unit_grant("run-1", "a", []), BUCKET)
+
+    def test_a_mint_that_failed_at_the_policy_succeeds_on_the_retry(self):
+        # The whole loop, with the real admin: the first attempt creates the user and the key
+        # and then loses the policy call; the second meets EntityAlreadyExists and finishes.
+        from orchestra.shared_store import CredentialError
+        from orchestra.supervisor import _mint_with_patience
+
+        store = FakeIam(existing=True, fail_action="PutUserPolicy")
+        admin = self.admin(store)
+        credential = _mint_with_patience(admin, "unit-a", unit_grant("run-1", "a", []), BUCKET, attempts=2)
+        self.assertEqual(credential.access_key, "MINTEDKEY")
+        self.assertIsInstance(store.failed_once, bool)
+        self.assertNotIsInstance(credential, CredentialError)
 
     def test_the_call_is_signed_for_the_iam_service_not_for_s3(self):
         store = FakeIam()

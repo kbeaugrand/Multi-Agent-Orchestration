@@ -85,12 +85,13 @@ run confirms v2 and reuses it.
 ## The console
 
 ```sh
-make docker-up        # http://127.0.0.1:8080, live, read-only
+make docker-up        # http://127.0.0.1:8080, live
 docker compose --profile demo run --rm orchestra-cli export --out /workspace/console
 ```
 
 Pages: sessions, one session (units, verdicts, every exchange with its hash), agents,
 skills, and the chain with its head hash. The console opens the catalog read-only and
-never appends; `orchestra export` writes the same pages as files, which is how you
+never appends - it can start a run and answer a conversation, which write a task file and a
+turn, never a catalogue row; `orchestra export` writes the same pages as files, which is how you
 look at a run without publishing a port; `make docker-up` serves the same pages from
 the stack, on the loopback interface only.

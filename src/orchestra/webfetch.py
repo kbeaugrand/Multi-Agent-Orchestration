@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from .webproxy import DEFAULT_PORTS, decide, parse_allowlist
+from .protocols import Protocols
+from .webproxy import DEFAULT_PORTS
+from .webrefusal import LayerRefused
 
 #: A page larger than this is truncated, and the answer says so. Enough for an article, small
 #: enough that one fetch cannot fill the model's context by itself.
@@ -39,11 +41,14 @@ SCHEMES = ("http", "https")
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 #: A body is bounded, and so is what it may claim to be: a fetch is not a file upload.
 MAX_BODY_BYTES = 64_000
+#: The two statuses a proxy uses to refuse a request it will not forward.
+PROXY_REFUSAL_CODES = frozenset({403, 407})
+
 CONTENT_TYPES = ("application/json", "text/plain", "application/x-www-form-urlencoded")
 
 
-class FetchRefused(RuntimeError):
-    """The fetch did not happen, and the message says why a unit can act on."""
+class FetchRefused(LayerRefused):
+    """The fetch did not happen, and the layer that refused it says why (#237)."""
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,9 @@ class Page:
     host: str
     rule: str
     method: str = "GET"
+    #: What the server said it was sending. A refusal that says "202" without saying
+    #: "text/html" leaves a person guessing which of the two answered (#237).
+    content_type: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -69,7 +77,22 @@ class Page:
             "truncated": self.truncated,
             "rule": self.rule,
             "method": self.method,
+            "content_type": self.content_type,
         }
+
+
+def _served(answer: Any) -> str:
+    """The content type the server said it was sending, without its parameters.
+
+    It is what makes a refusal readable: "202" alone leaves a person guessing whether the site
+    queued the work or something else answered (#237).
+    """
+    headers = getattr(answer, "headers", None)
+    try:
+        raw = str(headers.get("Content-Type", "") or "") if headers is not None else ""
+    except (AttributeError, TypeError):  # a double without headers, or a list of pairs
+        raw = ""
+    return raw.split(";")[0].strip().lower()
 
 
 def _target(url: str) -> tuple[str, str, int, str]:
@@ -77,12 +100,20 @@ def _target(url: str) -> tuple[str, str, int, str]:
     parts = urlsplit(url.strip())
     scheme = parts.scheme.lower()
     if scheme not in SCHEMES:
-        raise FetchRefused(f"{url!r}: only http and https are fetched, got {scheme or 'no scheme'!r}")
+        raise FetchRefused(
+            f"{url!r}: only http and https are fetched, got {scheme or 'no scheme'!r}",
+            layer="tool", target=url, fix="fetch an http or https URL",
+        )
     if parts.username or parts.password:
-        raise FetchRefused(f"{parts.hostname}: a URL that carries credentials is refused")
+        raise FetchRefused(
+            f"{parts.hostname}: a URL that carries credentials is refused",
+            layer="tool", target=str(parts.hostname or ""),
+            fix="keep the credential in the vault and send it as a header, never in the URL",
+        )
     host = (parts.hostname or "").strip().lower().rstrip(".")
     if not host:
-        raise FetchRefused(f"{url!r}: no host")
+        raise FetchRefused(f"{url!r}: no host", layer="tool", target=url,
+                           fix="fetch a URL that names a host")
     port = parts.port or DEFAULT_PORTS[scheme]
     path = parts.path or "/"
     if parts.query:
@@ -117,28 +148,51 @@ def fetch(
     scheme, host, port, path = _target(url)
     verb = method.strip().upper() or "GET"
     if verb not in METHODS:
-        raise FetchRefused(f"{method!r} is not a method this tool sends; one of {', '.join(METHODS)}")
+        raise FetchRefused(
+            f"{method!r} is not a method this tool sends; one of {', '.join(METHODS)}",
+            layer="tool", target=host, fix=f"use one of {', '.join(METHODS)}",
+        )
     payload = body.encode("utf-8") if body else b""
     if payload and len(payload) > MAX_BODY_BYTES:
-        raise FetchRefused(f"the body is {len(payload)} bytes; the limit is {MAX_BODY_BYTES}")
+        raise FetchRefused(
+            f"the body is {len(payload)} bytes; the limit is {MAX_BODY_BYTES}",
+            layer="tool", target=host, fix=f"send at most {MAX_BODY_BYTES} bytes",
+        )
     if payload and verb in {"GET", "HEAD"}:
-        raise FetchRefused(f"a {verb} does not take a body")
+        raise FetchRefused(f"a {verb} does not take a body", layer="tool", target=host,
+                           fix="use POST, PUT or PATCH to send a body")
     mime = content_type.split(";")[0].strip().lower()
     if payload and mime not in CONTENT_TYPES:
-        raise FetchRefused(f"content type {mime!r} is not sent; one of {', '.join(CONTENT_TYPES)}")
+        raise FetchRefused(
+            f"content type {mime!r} is not sent; one of {', '.join(CONTENT_TYPES)}",
+            layer="tool", target=host, fix=f"send one of {', '.join(CONTENT_TYPES)}",
+        )
     if not proxy.strip():
         raise FetchRefused(
             "no proxy is configured (ORCH_WEB_PROXY): a unit reaches the web through the proxy "
-            "and never directly, so there is no route to use"
+            "and never directly, so there is no route to use",
+            layer="proxy", target=host,
+            fix="set ORCH_WEB_PROXY to the proxy's host:port, and start the proxy service",
         )
-    rules = parse_allowlist(allowlist)
-    allowed, reason = decide(rules, host, port)
-    if not allowed:
-        raise FetchRefused(reason)
+    # One decision function for every protocol (#236): the same call the proxy makes and the
+    # clients make, so the allowlist cannot mean two different things in two places.
+    protocols = Protocols.from_env()
+    decision = protocols.decide(scheme, host, port, allowlist=allowlist)
+    if not decision.allowed:
+        raise FetchRefused(
+            decision.reason, layer="allowlist", target=f"{host}:{port}",
+            fix=f"{decision.fix} (it is the deployment's list, and a contract can only "
+                f"narrow it)",
+        )
     if hosts.strip():
-        narrow, why = decide(parse_allowlist(hosts), host, port)
-        if not narrow:
-            raise FetchRefused(f"the contract does not grant this host: {why}")
+        narrowed = protocols.decide(scheme, host, port, allowlist=hosts)
+        if not narrowed.allowed:
+            raise FetchRefused(
+                f"the contract does not grant this host: {narrowed.reason}", layer="contract",
+                target=f"{host}:{port}",
+                fix=f"the unit's contract must grant {host} in web.hosts; the deployment's "
+                    f"allowlist alone is not enough",
+            )
     # S310 asks about file: and custom schemes; _target refused anything but http and https.
     headers = {"User-Agent": "orchestra-webfetch/1", "Accept": "text/html,text/plain,*/*"}
     if payload:
@@ -155,13 +209,29 @@ def fetch(
             raw = answer.read(max_bytes + 1)
             status = int(getattr(answer, "status", 0) or 0)
             final = answer.geturl()
+            served = _served(answer)
     except urllib.error.HTTPError as exc:
-        # A 404 is an answer, not a failure of the fetch: the unit should see it.
+        # A 404 is an answer, not a failure of the fetch: the unit should see it. A refusal with
+        # no body at all is not - through a proxy, that is the proxy saying no (#237), and
+        # calling it "a page with status 403" is how a run reported "nothing was found" after
+        # nine refusals it never described.
         raw = exc.read(max_bytes + 1) if hasattr(exc, "read") else b""
+        if exc.code in PROXY_REFUSAL_CODES and not raw.strip():
+            raise FetchRefused(
+                f"{host}:{port}: refused with {exc.code} and no body - through a proxy that is "
+                "the proxy refusing the request",
+                layer="proxy", target=f"{host}:{port}",
+                fix="check that the proxy may reach this host: a host it refuses answers this "
+                    "way, and the proxy's own log says why",
+            ) from exc
         status = int(exc.code)
         final = url
+        served = _served(exc)
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise FetchRefused(f"{host}: the proxy could not fetch it: {exc}") from exc
+        raise FetchRefused(
+            f"{host}: the proxy could not fetch it: {exc}", layer="proxy", target=f"{host}:{port}",
+            fix="check the proxy is running and that it may reach this host",
+        ) from exc
     truncated = len(raw) > max_bytes
     text = raw[:max_bytes].decode("utf-8", errors="replace")
     return Page(
@@ -171,6 +241,7 @@ def fetch(
         bytes=len(raw),
         truncated=truncated,
         host=host,
-        rule=reason,
+        rule=decision.reason,
         method=verb,
+        content_type=served,
     ).as_dict()

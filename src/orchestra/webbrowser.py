@@ -24,12 +24,13 @@ from urllib.parse import urlsplit
 
 from .vault import Vault, VaultError
 from .webproxy import Rule, decide, parse_allowlist
+from .webrefusal import LayerRefused
 
 URL = re.compile(r"^https?://[^/\s]+", re.IGNORECASE)
 
 
-class WebRefused(RuntimeError):
-    """Raised when the web cannot be used as asked: refused host, no proxy, no sidecar."""
+class WebRefused(LayerRefused):
+    """The browser could not do what was asked, and the layer that refused it says why (#237)."""
 
 
 class WebBrowser:
@@ -179,26 +180,41 @@ class WebBrowser:
     # -- the guarantees this client adds on top of the proxy ---------------
     def _decide(self, url: str, method: str) -> tuple[str, int]:
         if not URL.match(url):
-            raise WebRefused(f"only http and https are allowed: {url!r}")
+            raise WebRefused(
+                f"only http and https are allowed: {url!r}", layer="tool", target=url,
+                fix="give the browser an http or https URL",
+            )
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
         port = parts.port or (443 if parts.scheme == "https" else 80)
         allowed, reason = decide(self.rules, host, port)
         self.record({"host": host, "port": port, "method": method, "allowed": allowed, "reason": reason})
         if not allowed:
-            raise WebRefused(f"{host}:{port} refused: {reason}")
+            raise WebRefused(
+                f"{host}:{port} refused: {reason}", layer="allowlist", target=f"{host}:{port}",
+                fix=f"add {host} to ORCH_WEB_ALLOWED_HOSTS, and grant it in the unit's contract",
+            )
         return host, port
 
     def _require_proxy(self, answer: dict[str, Any]) -> None:
         reported = str(answer.get("proxy", "")).strip()
         if not reported:
-            raise WebRefused("the sidecar is not behind the proxy: refusing to use it")
+            raise WebRefused(
+                "the sidecar is not behind the proxy: refusing to use it", layer="proxy",
+                fix="point the browser service at the proxy (ORCH_WEB_PROXY on both)",
+            )
         if self.proxy and reported != self.proxy:
-            raise WebRefused(f"the sidecar reports proxy {reported!r}, expected {self.proxy!r}")
+            raise WebRefused(
+                f"the sidecar reports proxy {reported!r}, expected {self.proxy!r}", layer="proxy",
+                fix="give the browser service and the orchestrator the same ORCH_WEB_PROXY",
+            )
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self.endpoint:
-            raise WebRefused("no browser endpoint configured (ORCH_WEB_ENDPOINT)")
+            raise WebRefused(
+                "no browser endpoint configured (ORCH_WEB_ENDPOINT)", layer="tool",
+                fix="set ORCH_WEB_ENDPOINT to the sidecar's address, and start the browser service",
+            )
         body = json.dumps(payload).encode("utf-8")
         # The URL is built from the configured endpoint and a fixed path, never from
         # caller input: this is the orchestrator talking to its own sidecar.
@@ -210,6 +226,13 @@ class WebBrowser:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:400]
-            raise WebRefused(f"the sidecar refused {path}: {exc.code} {detail}") from exc
+            raise WebRefused(
+                f"the sidecar refused {path}: {exc.code} {detail}", layer="tool", target=path,
+                fix="read the sidecar's own reason above; it is the component that said no",
+            ) from exc
         except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise WebRefused(f"the sidecar is unreachable at {self.endpoint}: {exc}") from exc
+            raise WebRefused(
+                f"the sidecar is unreachable at {self.endpoint}: {exc}", layer="tool",
+                target=self.endpoint,
+                fix="start the browser service, and check ORCH_WEB_ENDPOINT names it",
+            ) from exc

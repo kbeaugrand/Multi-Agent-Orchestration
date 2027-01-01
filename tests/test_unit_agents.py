@@ -75,6 +75,10 @@ class _Recorder:
         self.replies = list(replies)
 
     def complete(self, *, tag, system, user, model=None, metadata=None):
+        # The status line (#259) is written by the same provider but is not one of the
+        # turns this fixture scripts, so it answers without consuming a reply.
+        if tag == "status":
+            return SimpleNamespace(text="en cours", model=model or "mock", tokens_in=1, tokens_out=1)
         return SimpleNamespace(text=self.replies.pop(0), model=model or "mock", tokens_in=1, tokens_out=1)
 
 
@@ -406,7 +410,14 @@ class RunAsAnAgentTest(unittest.TestCase):
             "kind": "generic",
             "agent": {"name": "epidemiologist"},
         }
-        result, run_dir = self._run("run-agent-0002", json.dumps({"units": [unit]}))
+        result, run_dir = self._run(
+            "run-agent-0002",
+            json.dumps({"units": [unit]}),
+            # The lead writes the reply to the person after the units are done (#238), so a
+            # provider that answers the plan also has to answer that call.
+            "The comparison is in the deliverable, with the denominator stated for each "
+            "population and the source of each count named beside it.",
+        )
         self.assertEqual(result["status"], "accepted")
 
         plan = (run_dir / "plan.md").read_text(encoding="utf-8")

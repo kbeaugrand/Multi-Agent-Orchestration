@@ -17,13 +17,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .base import Completion, Provider, ProviderError
+from .base import Completion, Provider, ProviderError, streamed
 from .mock import MockProvider
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..config import Config
 
-__all__ = ["Completion", "Provider", "ProviderError", "MockProvider", "build_provider"]
+__all__ = ["Completion", "Provider", "ProviderError", "MockProvider", "build_provider", "streamed"]
 
 
 def build_provider(config: Config) -> Provider:

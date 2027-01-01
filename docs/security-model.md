@@ -140,9 +140,28 @@ assumed.
 `http://127.0.0.1:8080`. It is the only container in this repository that publishes a
 port, and this page used to claim there were none - so here is exactly what changed.
 
-Kept: no Docker socket, no `queue`, `schedule` or `fired` volume, no agent network, a
-read-only root, `cap_drop: ALL`, and a server that opens the catalog read-only and
-never appends. It cannot change a run through its API; it can only show one.
+Kept: no Docker socket, no agent network, a read-only root, `cap_drop: ALL`, and a
+server that opens the catalog read-only and never appends to it.
+
+**What it can write, since #243.** Two routes, and each answers a question a person asked
+from the page: `POST /runs/new` writes a task file, and `POST /chat/<id>` writes a turn.
+Both carry a CSRF token issued at server start and embedded in the form, and both check the
+`Origin` header against the `Host` the request arrived on, so a page on another origin
+cannot post to the loopback port even if it guesses the token. A refusal writes nothing.
+
+**What it still cannot do.** It cannot name a container: the form carries the task and
+nothing else, and the written file holds `task`, `source` and `created_at` - no image, no
+argv, no role, no environment. It cannot start one either: the task file is the queue's
+inbox, and the trigger is the only thing that turns a task into a container. It cannot
+write the catalog. It holds no vault credential: it shows the link a run asked for, and
+the one page that writes the vault is the vault's own.
+
+**Why the mount is read-write.** The catalog is a WAL database and needs a shared-memory
+file next to it; and the two routes above write a task and a turn. The narrowness is in the
+process, not in the mount: `orchestra.web` imports neither `subprocess`, nor `docker`, nor
+`orchestra.queue`, nor `orchestra.vault`, and `tests/test_console_limits.py` asserts that,
+the three-field task file, the two write routes, and that a page and a POST leave the
+catalog byte-identical.
 
 Not kept: the workspace mount is read-write. The catalog is a WAL database, so SQLite
 needs a shared-memory file next to it, and a read-only mount answers "unable to open
@@ -181,6 +200,35 @@ What the default now exposes, stated plainly:
 
 The egress claim does not change: the only container with a route to the internet is the
 proxy, and the only thing that decides what it may reach is the allowlist.
+
+## Protocols besides the web
+
+The proxy tunnels the web, as before, and nothing else unless `ORCH_NET_PROTOCOLS` names a
+declared protocol (`imap`, `smtp`) **and** the allowlist holds a `scheme://host:port` entry for
+it. The clients in `netclients.py` reach their server only through that tunnel, require TLS, and
+can only perform the operations their declaration lists. No unit can call them yet (#236).
+
+`webfetch` asks `Protocols.decide` too, so a unit's HTTP door and the proxy's tunnel take their
+decision from the same function and the same allowlist: an entry written for a mailbox does not
+open the web, and an entry written for the web does not open a mailbox.
+
+A unit reaches a mailbox only through a grant in its contract: the protocol, the host, the port,
+the operations and - for a sender - the recipients. The tool name decides the operation, so a
+unit cannot ask for `store` by passing a different argument, and it cannot choose a host the
+grant did not name. Every attempt is written to the run's trace with the six columns the web
+steps use, so a mailbox connection sits next to a page fetch without a second table.
+
+A client's login comes from the vault, by the credential request id the person answered on the
+page that writes it (#229). The declaration says which fields a protocol needs, the client reads
+them at the moment of the login and keeps them for that login only: never on the object, never in
+a record, a reason, a log or a prompt. A missing field is a refusal that names it and costs no
+connection, because the credential is read before anything is dialled. A vault that cannot be read
+gives the error's type, not its text - the text is the vault's, and it may quote what it holds.
+
+The proxy sees a host and a port, not the bytes: once a tunnel is open it does not know which
+protocol runs inside it. The closed list of operations is enforced by the client. Note also that
+a bare `host` entry with no port has always let the proxy tunnel to any port of that host; write
+`host:443` to keep a web entry to the web.
 
 ## Opening exactly one route
 
@@ -351,7 +399,7 @@ and its own entry point under `src/orchestra/entrypoints/`.
 | `orchestra-demo:local` | the agent runtime: the lead, the workers, the verifier, the memory review, the MCP client, the vault and store clients | nothing about the console or the proxy; it holds no socket |
 | `orchestra-trigger:local` | the trigger, plus the Docker client | plan, remember or read a run: it has no agent code, no vault client and no memory |
 | `orchestra-scheduler:local` | the schedule loop | plan a task, or start a container: no agent code, no socket |
-| `orchestra-console:local` | the read-only console | import `orchestra.agents`: the package is not in the image |
+| `orchestra-console:local` | the console: it shows runs, and starts or answers one | import `orchestra.agents`: the package is not in the image |
 | `orchestra-relay:local` | the model relay | anything but forward one target: one module, standard library only |
 | `orchestra-proxy:local` | the allowlist proxy | anything but apply its rules: one module, no store, no vault |
 | `orchestra-identities:local` | writing the store's identities file | run anything else: it writes one document and exits |

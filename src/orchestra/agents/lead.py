@@ -19,10 +19,11 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import failures
+from .. import answer, credential_flow, failures, recurrence
 from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
@@ -63,7 +64,7 @@ from ..memory import Entry, Neo4jLongTerm
 from ..neo4j_store import Neo4jError
 from ..observability import EventLog, render_report
 from ..profile import Profile, ProfileError
-from ..providers import ProviderError, build_provider
+from ..providers import ProviderError, build_provider, streamed
 from ..reconcile import LOCK_NAME, RunLock, reconcile_runs
 from ..registry import ACCEPTED, BLOCKED, FAILED, PENDING, Registry, summarise
 from ..sandbox import SandboxError, open_sandbox
@@ -71,6 +72,10 @@ from ..semantic import SemanticIndex, open_semantic
 from ..session_history import SessionHistory
 from ..skills.index import SkillIndex
 from ..skills.store import SkillStore
+from ..status import DEFAULT_EVERY_S, StatusLine
+from ..status import SYSTEM as STATUS_SYSTEM
+from ..status import user_prompt as status_user_prompt
+from ..webrefusal import LAYERS
 from . import definitions, skill_writer
 from . import store as agents_store
 
@@ -87,6 +92,9 @@ REVIEW_LIMIT = RECALL_RELATIONS * LINKS_LIMIT
 SKILL_REVIEW_LIMIT = 40
 #: How many agent versions one review may see, and propose on. Same shape as the skills'.
 AGENT_REVIEW_LIMIT = 40
+#: How many recent catalogue rows a recurrence count reads, and how far back it reaches (#235).
+RECURRENCE_WINDOW = 400
+RECURRENCE_DAYS = recurrence.DEFAULT_WINDOW_DAYS
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -113,6 +121,17 @@ def plan_system_prompt(installed_mcp: list[str]) -> str:
         + "\n\n`allowed_tools` may only contain these names, exactly: "
         + tool_catalogue(installed_mcp)
         + ". Any other name rejects the whole plan.\n"
+        + "A unit may reach a service on its own protocol, but only when its contract says so. "
+        "`protocols` is a list of grants and is absent from almost every plan: "
+        '`{"protocol":"imap","host":"imap.example.com","port":993,'
+        '"operations":["list","search","fetch"],"credential":"<request id>"}`. The protocol must be '
+        "one this deployment declares (imap, smtp), the port one that protocol uses, and a grant "
+        "that sends must name its recipients. The web is not a grant: use `web.fetch` and "
+        "`web_hosts`. A mailbox needs a credential and you cannot invent one: when the request "
+        "needs it, answer `{\"credential\":{\"site\":\"gmail.com\","
+        "\"fields\":[\"username\",\"password\"],\"reason\":\"...\"}}` instead of a plan. "
+        "The person gets a link, the run asks you again with the request id, and you put that id "
+        "in the grant's `credential`.\n"
         + "In `remember`, an `about` entity's `kind` is one of: "
         + ", ".join(sorted(KINDS))
         + "; a relation's `predicate` is one of: "
@@ -298,6 +317,9 @@ class Lead:
         self.skill_job: dict[str, Any] | None = None
         #: What the skill index was asked and what it offered (#194); the report says it.
         self.skill_search: dict[str, Any] | None = None
+        #: Set when the reply already comes from a procedure this deployment owns - the credential
+        #: link of #234 - so the answer is not handed back to a model that would improvise over it.
+        self._answer_is_procedural = False
         self._skill_index_obj: SkillIndex | None = None
         #: Which stored agent each unit runs as, and what a unit that named one did not get
         #: (#198). The report names the agent behind every deliverable.
@@ -452,13 +474,28 @@ class Lead:
                 model=self.config.model_lead,
                 prompt=system + "\n\n---\n\n" + prompt,
             ):
-                completion = self.provider.complete(
+                completion = streamed(
+                    self.provider,
+                    on_delta=lambda piece: self._token(piece, "plan"),
                     tag="plan",
                     system=system,
                     user=prompt,
                     model=self.config.model_lead,
                     metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
                 )
+                stopped = getattr(completion, "stream_error", "")
+                if isinstance(stopped, str) and stopped:
+                    # A stream that stopped leaves half a plan, which parses as nothing. Ask
+                    # once more without a stream rather than fail the run for a dropped socket.
+                    self.registry.log("plan_stream_error", None, {"error": stopped})
+                    self.log.emit("warn", f"the plan stream stopped: {stopped}")
+                    completion = self.provider.complete(
+                        tag="plan",
+                        system=system,
+                        user=prompt,
+                        model=self.config.model_lead,
+                        metadata={"modules": modules, "run_prefix": self.run_dir, "task": self.task},
+                    )
             self._note_truncation(completion, "plan")
             self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
             self.catalog.append(
@@ -472,6 +509,27 @@ class Lead:
                 tokens_out=completion.tokens_out,
             )
             raw = completion.text
+            # A plan that needs a mailbox asks for the credential first (#312, option B): the
+            # link goes to the person, the run waits for them to fill it, and the second pass
+            # of this loop re-plans with the request id in hand. The model never names a host
+            # for that credential - the grant it writes must carry the id it was given.
+            try:
+                asked_credential = credential_flow.parse_ask(raw)
+            except credential_flow.FlowError:
+                # A malformed ask is a malformed plan: it goes through the same repair round,
+                # which is where a person's answer to it belongs (#234).
+                asked_credential = None
+            if asked_credential is not None:
+                if attempt == 1:
+                    # A second ask is not made: the link is the answer, as it was before #312.
+                    break
+                request = self._ask_for_a_credential_request(*asked_credential)
+                if request is None or not self._wait_for_credential(request):
+                    break
+                prompt = prompt + "\n\n" + json.dumps(
+                    credential_flow.note_for_the_model(request), sort_keys=True
+                )
+                continue
             question = extract_question(raw)
             if question is None:
                 break
@@ -491,6 +549,15 @@ class Lead:
 
         def decision(text: str) -> list[TaskContract] | str:
             run_id = self.config.run_id
+            # A person who asks to store a credential gets a link, not advice (#234). Checked
+            # before the plan parse because it is its own answer, and a bad site gets the same
+            # repair round as a bad plan rather than a link that would not work.
+            try:
+                asked = credential_flow.parse_ask(text)
+            except credential_flow.FlowError as exc:
+                raise ContractError(str(exc)) from None
+            if asked is not None:
+                return self._ask_for_a_credential(*asked)
             result = parse_plan_or_reply(text, installed_mcp=installed, run_id=run_id)
             # Checked with the plan, so a malformed entry gets the same repair round
             # instead of being dropped behind a reply that says it was kept.
@@ -549,6 +616,22 @@ class Lead:
     def _child(self, module: str, *args: str) -> list[str]:
         return [sys.executable, "-m", module, *args]
 
+    def _wait_for(self, process: subprocess.Popen[str], timeout: float) -> int | None:
+        """Wait for a child, asking for a status now and then: a long unit is not silence.
+
+        None means the timeout ran out. The status call is a no-op until the cadence says
+        otherwise, so this costs one comparison per five seconds of waiting.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                return process.wait(timeout=min(5.0, remaining))
+            except subprocess.TimeoutExpired:
+                self._status("units are still running")
+
     def _spawn(self, jobs: list[tuple[str, list[str], str]], *, phase: str = "unit") -> dict[str, dict[str, Any]]:
         """Run independent jobs in parallel OS processes."""
         started = time.monotonic()
@@ -571,9 +654,8 @@ class Lead:
         results: dict[str, dict[str, Any]] = {}
         for name, (process, log_path, result_path) in processes.items():
             timeout = max(1.0, self.config.unit_timeout_s - (time.monotonic() - started))
-            try:
-                code = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
+            code = self._wait_for(process, timeout)
+            if code is None:
                 process.kill()
                 code = 124
             payload: dict[str, Any] = {}
@@ -2233,6 +2315,57 @@ class Lead:
         if getattr(self, "responder", None) is not None:
             self.responder.deliver(message)
 
+    def _status(self, step: str, *, critical: bool = False, **context: Any) -> str:
+        """One short sentence about where the run is, when the moment deserves it (#259)."""
+        line = getattr(self, "_status_line", None)
+        if line is None:
+            every = getattr(self.config, "status_every_s", DEFAULT_EVERY_S)
+            every = float(every) if isinstance(every, (int, float)) else DEFAULT_EVERY_S
+            line = self._status_line = StatusLine(
+                generate=self._write_status,
+                emit=self._status_emit,
+                every_s=every,
+            )
+        return line.maybe(step, critical=critical, **context)
+
+    def _status_emit(self, event: dict[str, Any]) -> None:
+        with contextlib.suppress(Exception):
+            self.registry.log(str(event.get("type") or "status"), None, dict(event))
+        console = getattr(self, "console", None)
+        if console is not None and event.get("type") == "status":
+            console.notify(
+                {"type": "status", "text": event.get("text", ""), "step": event.get("step", "")}
+            )
+
+    def _write_status(self, step: str, context: dict[str, Any]) -> str:
+        """The sentence itself: the cheap model, one call, no reasoning effort."""
+        config = self.config
+        model = str(getattr(config, "model_status", "") or getattr(config, "model_worker", ""))
+        user = status_user_prompt(
+            getattr(self, "task", ""), step, [str(item) for item in context.get("events") or []]
+        )
+        completion = self.provider.complete(
+            tag="status", system=STATUS_SYSTEM, user=user, model=model or None,
+            metadata={"step": step},
+        )
+        budget = getattr(self, "budget", None)
+        if budget is not None:
+            budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+        return completion.text
+
+    def _token(self, text: str, phase: str = "lead") -> None:
+        """One piece of an answer as it is written: recorded as it arrives, and shown (#259).
+
+        Recorded per piece because that is what a page can follow while the run is going; the
+        console is told too, so a terminal shows the sentence being written rather than nothing
+        until it is done.
+        """
+        with contextlib.suppress(Exception):
+            self.registry.log("token", None, {"phase": phase, "text": text})
+        console = getattr(self, "console", None)
+        if console is not None:
+            console.notify({"type": "token", "text": text, "phase": phase})
+
     def _progress(self, unit: str, state: str, **extra: Any) -> None:
         console = getattr(self, "console", None)
         if console is not None:
@@ -2562,7 +2695,9 @@ class Lead:
         notices = self._remember()
         notices += self._write_profile()
         if isinstance(plan, str):
-            reply = "\n\n".join([plan, *notices])
+            reply = "\n\n".join([self._answer_with_skills(plan), *notices])
+            self._record_reply(reply)
+            self._propose_recurring()
             try:
                 result = self._close("accepted", [], "", reply=reply)
                 if self.console is not None:
@@ -2571,6 +2706,7 @@ class Lead:
             finally:
                 self._console_close()
         self._progress("lead", "planned", units=len(plan))
+        self._status("the plan is ready", critical=True, units=len(plan))
         plan = self._attach_skill(plan)
         self._acquire_mcp()
         plan = self._attach_mcp(plan)
@@ -2650,6 +2786,7 @@ class Lead:
                     )
                 )
 
+            self._status("units are working", critical=bool(jobs) and wave_index == 0, units=len(jobs))
             worker_results = self._spawn(jobs, phase="worker") if jobs else {}
 
             verdict_jobs: list[tuple[str, list[str], str]] = []
@@ -2707,9 +2844,12 @@ class Lead:
                 else:
                     self.registry.finish(task.id, FAILED, verdict="REVISE", error="attempts exhausted")
                     self.log.emit("error", f"{task.id}: failed after {task.attempts} attempts")
+                    self._status("a unit failed", critical=True, unit=task.id)
                     self._progress(task.id, "failed", attempt=task.attempts)
 
             self.waves.append(Wave(wave_index, [t.id for t in ready], round(time.monotonic() - wave_started, 3)))
+            self._status("a wave of units is done", critical=True, wave=wave_index + 1,
+                         accepted=sum(1 for task in ready if task.status == ACCEPTED))
 
         if terminal:
             status = "failed"
@@ -2720,6 +2860,7 @@ class Lead:
         self.failure = self._failure_summary(status, self.registry.all_tasks())
         report = self._close(status, plan, plan_markdown)
         self._progress("lead", "done", status=status)
+        self._status("the report is written", critical=True, status=status)
         answer = "\n\n".join([self._answer(status, plan), *notices])
         if getattr(self, "console", None) is not None:
             self.console.notify({"type": "say", "text": answer, "final": True})
@@ -2739,11 +2880,17 @@ class Lead:
                 self.registry.finish(task.id, FAILED, error=reason)
 
     def _answer(self, status: str, plan: list[TaskContract], limit: int = 6_000) -> str:
-        """What the person reads at the end: the accepted result, then what is missing."""
+        """What the person reads at the end: the lead's reply, judged before it is shown (#238).
+
+        The material is the accepted results and what is missing; the reply is the lead's, in the
+        person's language. If the model cannot write it, the material is the answer, because a run
+        that ends with nothing is worse than one that ends with the units' own words.
+        """
         tasks = {task.id: task for task in self.registry.all_tasks()}
         needed = {dep for contract in plan for dep in contract.depends_on}
         finals = [contract for contract in plan if contract.id not in needed]
         parts: list[str] = []
+        deliverables: dict[str, str] = {}
         for contract in finals:
             task = tasks.get(contract.id)
             if task is None or task.status != ACCEPTED:
@@ -2757,13 +2904,418 @@ class Lead:
             if len(text) > share:
                 text = text[:share] + f"\n\n[... truncated, full text in {contract.deliverable}]"
             parts.append(f"## {contract.id}\n\n{text}" if len(finals) > 1 else text)
+            deliverables[contract.id] = text
         if getattr(self, "failure", None) is None:
             self.failure = self._failure_summary(status, tasks.values())
+        limits = ""
         if self.failure is not None:
-            parts.append(self.failure.render())
+            limits = self.failure.render()
+            parts.append(limits)
         else:
             parts.append(f"Report: {self.run_dir}/report.md")
-        return "\n\n".join(parts)
+        web = self._web_refusal_note()
+        if web:
+            limits = f"{limits}\n\n{web}" if limits else web
+            parts.append(web)
+        known = {str(contract.deliverable) for contract in plan} | {
+            f"{self.run_dir}/report.md",
+            *[str(path) for path in getattr(self, "web", {}).get("images", [])],
+        }
+        return self._for_the_person(
+            "\n\n".join(parts),
+            question=getattr(self, "task", ""),
+            limits=limits,
+            deliverables=deliverables,
+            known_paths=known,
+        )
+
+    def _for_the_person(
+        self,
+        composed: str,
+        *,
+        question: str,
+        limits: str,
+        deliverables: dict[str, str],
+        known_paths: set[str],
+    ) -> str:
+        """The lead writes the reply, and it is judged before anyone sees it (#238).
+
+        One retry, with the reason, and no second model to grade the first: the check is a
+        function over the text. A refused answer is recorded with its reason, so the console can
+        show how often it happens, and the person is never handed a status line as an answer.
+        """
+        provider = getattr(self, "provider", None)
+        if provider is None:
+            return composed
+        language_code = answer.language(question)
+        system = answer.system_prompt(language_code)
+        sources = answer.sources_for(deliverables)
+        refusal = ""
+        written = ""
+        for attempt in range(2):
+            tag = "answer" if attempt == 0 else "answer_after_refusal"
+            user = answer.user_prompt(
+                question, material=composed, limits=limits,
+                language_code=language_code, refusal=refusal,
+            )
+            try:
+                with self.catalog.call(
+                    session_id=self.config.run_id,
+                    actor="lead",
+                    kind=tag,
+                    model=self.config.model_lead,
+                    prompt=system + "\n\n---\n\n" + user,
+                ):
+                    completion = provider.complete(
+                        tag=tag, system=system, user=user, model=self.config.model_lead
+                    )
+            except (ProviderError, BudgetExceeded) as exc:
+                # A model that cannot answer leaves the material as the answer, and the run says
+                # so: the person gets the units' work rather than an empty screen.
+                self.log.emit("warn", f"the answer was not written for the person: {exc}")
+                self.registry.log("answer_written", None, {"attempt": attempt, "fallback": str(exc)})
+                return written or composed
+            self._note_truncation(completion, tag)
+            self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+            self.catalog.append(
+                session_id=self.config.run_id, actor="lead", kind=tag, model=completion.model,
+                prompt=system + "\n\n---\n\n" + user, response=completion.text,
+                tokens_in=completion.tokens_in, tokens_out=completion.tokens_out,
+            )
+            written = completion.text.strip()
+            verdict = answer.judge(
+                written, question=question, sources=sources, known_paths=known_paths
+            )
+            self.registry.log(
+                "answer_judged", None,
+                {"attempt": attempt, "model": completion.model, **verdict.as_dict()},
+            )
+            if verdict.ok:
+                return written
+            refusal = verdict.line()
+            self.log.emit("warn", refusal)
+            self._progress("lead", "answer_refused", reason=refusal, attempt=attempt)
+        # Two answers, both refused: the second was written with the reason in hand, so it is the
+        # better of the two, and the run's record says the answer did not pass.
+        return written or composed
+
+    def _ask_for_a_credential_request(
+        self, site: str, fields: tuple[str, ...], reason: str
+    ) -> Any:
+        """Create the credential request a plan needs, and show the person the link (#312).
+
+        Nothing is waited for here: the caller decides whether this run can wait. A deployment
+        with no page returns None, and the run answers with what it cannot do rather than
+        planning a mailbox it could never reach.
+        """
+        try:
+            request = credential_flow.ask(
+                queue_dir=getattr(self.config, "queue_dir", ""),
+                site=site,
+                fields=fields,
+                run_id=self.config.run_id,
+                unit="lead",
+                reason=reason,
+            )
+        except credential_flow.FlowError as exc:
+            self.registry.log("credential_asked", None, {"site": site, "refused": str(exc)})
+            self.log.emit("warn", f"no credential link: {exc}")
+            return None
+        note = credential_flow.note_for_the_model(request)
+        self.registry.log(
+            "credential_asked",
+            None,
+            {"site": site, "fields": list(fields), "request": request.id, "phase": "plan"},
+        )
+        console = getattr(self, "console", None)
+        if console is not None:
+            console.notify(
+                {
+                    "type": "say",
+                    "text": (
+                        f"To reach {site} I need a credential. Open this link and fill it: "
+                        f"{note['link']} - then I carry on."
+                    ),
+                }
+            )
+        self.log.emit("session", f"asked the person for a credential for {site}")
+        return request
+
+    def _wait_for_credential(self, request: Any) -> bool:
+        """Whether the person filled it, within the time this deployment allows.
+
+        ``ORCH_CREDENTIAL_WAIT_S`` is how long a plan may wait: 0 means do not wait at all, and
+        the link becomes the answer. A wait that runs out is not an error - the run answers with
+        the link and the person can start again.
+        """
+        wait_s = float(getattr(self.config, "credential_wait_s", 0.0) or 0.0)
+        deadline = time.monotonic() + max(0.0, wait_s)
+        while True:
+            if credential_flow.answered(getattr(self.config, "queue_dir", ""), request.id):
+                self.registry.log("credential_answered", None, {"request": request.id})
+                self.log.emit("session", "the person saved the credential")
+                return True
+            if time.monotonic() >= deadline:
+                self.registry.log("credential_unanswered", None, {"request": request.id})
+                return False
+            time.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
+
+    def _ask_for_a_credential(self, site: str, fields: tuple[str, ...], reason: str) -> str:
+        """Hand the person a link to store a credential, and never ask for the value (#234).
+
+        The link is the answer: the person types into the page the vault service serves, the value
+        goes from that page to the vault, and this run - and the model - only ever hold the site,
+        the field names and the request id. A deployment with no page says so instead of handing
+        out a link that would not work.
+        """
+        try:
+            request = credential_flow.ask(
+                queue_dir=getattr(self.config, "queue_dir", ""),
+                site=site,
+                fields=fields,
+                run_id=self.config.run_id,
+                unit="lead",
+                reason=reason,
+            )
+        except credential_flow.FlowError as exc:
+            self.registry.log("credential_asked", None, {"site": site, "refused": str(exc)})
+            self.log.emit("warn", f"no credential link: {exc}")
+            return (
+                f"I cannot ask for a credential in this deployment: {exc}. Nothing was stored, "
+                "and I did not create a link that would not work."
+            )
+        note = credential_flow.note_for_the_model(request)
+        self._answer_is_procedural = True
+        self.registry.log(
+            "credential_asked",
+            None,
+            {
+                "site": site,
+                "fields": list(fields),
+                "request": request.id,
+                "expires_at": request.expires_at,
+            },
+        )
+        self._progress("lead", "credential", site=site, request=request.id)
+        return self._credential_reply(note)
+
+    def _credential_reply(self, note: dict[str, Any]) -> str:
+        """The reply that carries the link, in the language the person asked in (#234, #238)."""
+        fields = ", ".join(str(name) for name in note.get("fields", ()))
+        if answer.language(getattr(self, "task", "")) == "fr":
+            return (
+                f"Voici le lien pour enregistrer l'identifiant {note['site']} : {note['link']}\n\n"
+                f"Le formulaire demande : {fields}. Ce que vous tapez va directement dans le "
+                "coffre et ne passe ni par moi ni par le modèle. Le lien vaut une seule fois et "
+                f"expire à {note['expires_at']}. Ensuite, un run qui a besoin de cet identifiant "
+                "le lit par son nom, sans que vous ayez à le retaper."
+            )
+        return (
+            f"Here is the link to store the {note['site']} credential: {note['link']}\n\n"
+            f"The form asks for: {fields}. What you type goes straight into the vault and never "
+            "through me or the model. The link works once and expires at "
+            f"{note['expires_at']}. After that, a run that needs this credential reads it by "
+            "name."
+        )
+
+    def _record_reply(self, reply: str) -> None:
+        """One row per direct answer, with the question's signature, so repeats can be counted.
+
+        The catalogue is append-only and already holds every exchange; this adds the two fields a
+        count needs - the question the person asked and the answer they got - without which
+        "the same question came back three times" is not answerable (#235).
+        """
+        with contextlib.suppress(Exception):
+            self.catalog.append(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="reply",
+                data={
+                    "question": getattr(self, "task", ""),
+                    "answer": reply,
+                    "signature": recurrence.signature(getattr(self, "task", "")),
+                },
+            )
+
+    def _propose_recurring(self) -> None:
+        """A repeated question, or an instruction given once, becomes a proposal (#235).
+
+        Nothing here publishes anything: the proposal goes through the same gate a run's does, and
+        a signature already proposed is not proposed again. A deployment with no container runtime
+        says so and the answer stands - this is a proposal, not part of the answer.
+        """
+        from .. import skill_job
+
+        try:
+            rows = self.catalog.exchanges(limit=RECURRENCE_WINDOW)
+        except Exception as exc:  # noqa: BLE001 - a catalogue that cannot be read is not a failure
+            self.log.emit("warn", f"recurrence not counted: {exc}")
+            return
+        recent = recurrence.within_window(
+            rows, days=RECURRENCE_DAYS,
+            now=datetime.now(timezone.utc).isoformat(),
+        )
+        done = recurrence.proposed_signatures(rows)
+        candidates: list[dict[str, Any]] = []
+        message = getattr(self, "task", "")
+        if recurrence.is_instruction(message):
+            evidence = recurrence.instruction_evidence(message)
+            if evidence["signature"] not in done:
+                candidates.append(evidence)
+        for repeat in recurrence.repeats(recent):
+            if repeat.signature in done:
+                continue
+            candidates.append(repeat.evidence())
+        # A run has one job file, so it asks for one proposal. The rest are not recorded, and a
+        # later run finds them again.
+        for evidence in candidates[:1]:
+            signature = str(evidence.get("signature", ""))
+            try:
+                request_id = skill_job.enqueue(self.config, evidence)
+            except skill_job.SkillJobError as exc:
+                self.catalog.append(
+                    session_id=self.config.run_id, actor="lead", kind="skill_proposal",
+                    data={"signature": signature, "source": evidence.get("source", ""),
+                          "status": "not queued", "reason": str(exc)},
+                )
+                self.log.emit("warn", f"no skill proposal: {exc}")
+                continue
+            self.catalog.append(
+                session_id=self.config.run_id, actor="lead", kind="skill_proposal",
+                data={"signature": signature, "source": evidence.get("source", ""),
+                      "status": "queued", "request": request_id,
+                      "occurrences": evidence.get("occurrences", 1)},
+            )
+            self.skill_job = {
+                "status": "queued", "request": request_id, "reason": "",
+                "at": str(evidence.get("source", "")),
+            }
+            self.log.emit("info", f"skill proposal queued ({evidence.get('source', '')})")
+
+    def _answer_with_skills(self, reply: str) -> str:
+        """The index is consulted before a direct answer, not only before a plan (#235).
+
+        A person's question can match a procedure this deployment already holds - "give me a link
+        to store my Gmail password" is the case that produced this - and a lead that answers from
+        its own memory improvises over a procedure that exists. The person's own words are the
+        query; a match above the threshold becomes the answer's basis and the answer names it.
+        No match, or an index that is not there, leaves the answer exactly as it is.
+        """
+        match, why = self._skill_index().best(getattr(self, "task", ""))
+        row: dict[str, Any] | None = None
+        if match is not None:
+            for candidate in self.catalog.skills():
+                if (
+                    candidate.get("name") == match.name
+                    and int(candidate.get("version", 0)) == match.version
+                    and candidate.get("gate") == "passed"
+                ):
+                    row = candidate
+                    break
+            if row is None:
+                why = f"{match.name} v{match.version} is not a version the catalogue still holds"
+        self.skill_search = {
+            "queried": self._skill_index().available,
+            "phase": "answer",
+            "matched": (row or {}).get("name", ""),
+            "score": float(match.score) if row is not None and match is not None else 0.0,
+            "reason": why,
+        }
+        if row is None:
+            self.registry.log("skill_search", None, dict(self.skill_search))
+            return reply
+        if getattr(self, "_answer_is_procedural", False):
+            # The reply is already the procedure (#234): handing it to a model that has the
+            # procedure in front of it would replace a working answer with a paraphrase.
+            self.skill_search = {**self.skill_search, "reason": "the reply already follows it"}
+            self.registry.log("skill_search", None, dict(self.skill_search))
+            return reply
+        self.registry.log("skill_search", None, dict(self.skill_search))
+        written = self._answer_from_procedure(row)
+        return written or reply
+
+    def _answer_from_procedure(self, row: dict[str, Any]) -> str:
+        """One model call that answers from the procedure, and names it (#235).
+
+        An empty string means the answer stays what it was: a procedure that cannot be read, or a
+        model that cannot be called, is not a reason to replace a reply that already exists.
+        """
+        procedure = self._skill_procedure(str(row.get("path", "")))
+        if not procedure.strip():
+            return ""
+        name = str(row.get("name", ""))
+        version = int(row.get("version", 0))
+        system = answer.system_prompt(answer.language(getattr(self, "task", ""))) + (
+            f"\n\nThis deployment holds a procedure for exactly this question: {name} v{version}. "
+            "Follow it instead of improvising, and say what it does in the person's own terms."
+        )
+        user = answer.user_prompt(
+            getattr(self, "task", ""), material=f"Procedure {name} v{version}:\n\n{procedure}"
+        )
+        try:
+            with self.catalog.call(
+                session_id=self.config.run_id,
+                actor="lead",
+                kind="answer_skill",
+                model=self.config.model_lead,
+                prompt=system + "\n\n---\n\n" + user,
+            ):
+                completion = streamed(
+                    self.provider,
+                    on_delta=lambda piece: self._token(piece, "answer"),
+                    tag="answer_skill",
+                    system=system,
+                    user=user,
+                    model=self.config.model_lead,
+                )
+        except (ProviderError, BudgetExceeded) as exc:
+            self.log.emit("warn", f"the procedure could not answer: {exc}")
+            self.registry.log("skill_answer", None, {"skill": name, "version": version,
+                                                     "fallback": str(exc)})
+            return ""
+        self._note_truncation(completion, "answer_skill")
+        self.budget.charge_tokens(completion.tokens_in, completion.tokens_out)
+        self.catalog.append(
+            session_id=self.config.run_id, actor="lead", kind="answer_skill",
+            model=completion.model, prompt=system + "\n\n---\n\n" + user,
+            response=completion.text, tokens_in=completion.tokens_in,
+            tokens_out=completion.tokens_out,
+        )
+        text = completion.text.strip()
+        if not text:
+            return ""
+        self.registry.log("skill_answer", None, {"skill": name, "version": version})
+        return f"{text}\n\n_(procedure: {name} v{version})_"
+
+    def _web_refusal_note(self) -> str:
+        """The layers that refused a web call, and the fix, for the person's answer (#237).
+
+        A run whose units could not reach the web says so in the units' own words, which is a
+        shrug: the answer names the layer that refused and the setting that would change it, so
+        the person knows what to do without opening a trace.
+        """
+        layers: dict[str, list[dict[str, Any]]] = {}
+        for step in getattr(self, "web", {}).get("steps", []):
+            layer = str(step.get("layer", ""))
+            if layer:
+                layers.setdefault(layer, []).append(step)
+        if not layers:
+            return ""
+        lines = ["## Web calls that were refused"]
+        for layer in LAYERS:
+            steps = layers.get(layer)
+            if not steps:
+                continue
+            fix = next((str(step.get("fix", "")) for step in steps if step.get("fix")), "")
+            targets = sorted({str(step.get("target", "")) for step in steps if step.get("target")})
+            line = f"- **{layer}** ({len(steps)} call(s)"
+            if targets:
+                line += ": " + ", ".join(targets[:4])
+            line += ")"
+            if fix:
+                line += f" - {fix}"
+            lines.append(line)
+        return "\n".join(lines)
 
     def _failure_summary(self, status: str, tasks: Any) -> failures.Summary | None:
         """What a run that could not finish says: what happened, and the setting to change."""
@@ -2837,14 +3389,19 @@ class Lead:
             step = {**step, "images": images}
             found["steps"].append(step)
             found["images"].extend(images)
+            layer = str(step.get("layer", ""))
+            fix = str(step.get("fix", ""))
             # The console shows the run as it happens, so a browser action is announced there
-            # too, with the picture when there is one (#200).
+            # too, with the picture when there is one (#200), and with the layer that refused it
+            # when one did (#237).
             self._progress(
                 str(step.get("unit", "")),
                 "browser",
                 tool=step.get("tool", ""),
                 target=step.get("target", ""),
                 images=images,
+                layer=layer,
+                fix=fix,
             )
             self.registry.log(
                 "browser_step",
@@ -2856,8 +3413,23 @@ class Lead:
                     "exit_code": step.get("exit_code", 0),
                     "duration_ms": step.get("duration_ms", 0),
                     "images": images,
+                    "layer": layer,
+                    "fix": fix,
                 },
             )
+            if layer:
+                # The console's Web page reads `web_step` rows, and a refusal in this process
+                # never reaches the proxy: without this row the page would show a run that was
+                # refused at the allowlist as having browsed nothing (#237).
+                self.registry.record_web_step(
+                    host=str(step.get("target", "")),
+                    port=0,
+                    method=str(step.get("tool", "")),
+                    allowed=False,
+                    reason=str(step.get("reason", "")) or layer,
+                    layer=layer,
+                    fix=fix,
+                )
         return found
 
     def _record_execs(self) -> None:

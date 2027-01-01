@@ -107,7 +107,8 @@ ENTRYPOINT ["python", "-m", "orchestra.entrypoints.relay"]
 # The allowlist proxy: the only way off the browser network.
 FROM base AS proxy
 
-COPY --chown=root:root src/orchestra/__init__.py src/orchestra/webproxy.py src/orchestra/
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/webproxy.py src/orchestra/protocols.py \
+     src/orchestra/
 COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/proxy.py \
      src/orchestra/entrypoints/
 ENTRYPOINT ["python", "-m", "orchestra.entrypoints.proxy"]

@@ -41,6 +41,35 @@ class QueueTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+
+    def test_a_queue_directory_that_cannot_be_created_names_itself(self):
+        # #334: a path whose parent is a regular file fails the same way for root and for a
+        # normal user, so this means the same thing in the container job as on a laptop.
+        blocker = Path(self._tmp.name) / "a-file"
+        blocker.write_text("not a directory", encoding="utf-8")
+        with self.assertRaises(QueueError) as caught:
+            submit(blocker / "queue", self.request())
+        message = str(caught.exception)
+        self.assertIn("cannot be created", message)
+        self.assertIn(str(blocker / "queue" / "requests"), message)
+        self.assertIn("ORCH_QUEUE_DIR", message)
+
+    def test_reading_a_result_from_an_unusable_queue_names_the_directory(self):
+        blocker = Path(self._tmp.name) / "another-file"
+        blocker.write_text("not a directory", encoding="utf-8")
+        with self.assertRaises(QueueError) as caught:
+            await_result(blocker / "queue", "request-1", timeout=0.1)
+        self.assertIn("cannot be created", str(caught.exception))
+
+    def test_a_request_that_cannot_be_written_names_the_request(self):
+        from unittest import mock
+
+        full = OSError("No space left on device")
+        with mock.patch("pathlib.Path.write_text", side_effect=full), self.assertRaises(QueueError) as caught:
+            submit(self.queue, self.request())
+        message = str(caught.exception)
+        self.assertIn("cannot be written", message)
+        self.assertIn("No space left on device", message)
     def request(self, **overrides: object) -> ContainerRequest:
         base = {
             "unit_id": "u1",

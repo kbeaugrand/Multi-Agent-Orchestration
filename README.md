@@ -105,7 +105,7 @@ src/orchestra/
   contracts.py        the four-field contract and its validation
   registry.py         SQLite task registry, the only shared state
   catalog.py          append-only session/agent/skill log with a hash chain
-  web.py              the read-only console (serve or static export)
+  web.py              the console: it shows a run, and can start or answer one
   sandbox.py          path jail, write quota, atomic writes
   budget.py           tokens / wallclock / units
   artifacts.py        content-addressed references
@@ -119,12 +119,29 @@ src/orchestra/
   skills/             skill store and acceptance gate
 data/sample_repo/     the audited corpus (read-only at run time)
 data/evals/cases/     held-out cases for the skill gate
-tests/                46 tests, including an end-to-end run in subprocesses
-docs/                 architecture, contracts, registry, security model, skills, agents, operations
+tests/                116 test modules, over 1,600 tests, including end-to-end runs
+docs/                 the ten documents, listed below
 docker/               Dockerfile, isolation check
 compose.yaml          the hardened runtime (offline service + optional llm profile)
 .env.example          model connection and run limits, no secret
 ```
+
+## The docs, by the question they answer
+
+The README is the argument; these are the detail, and none of them repeats another.
+
+| Document | The question it answers |
+| --- | --- |
+| [architecture.md](docs/architecture.md) | which part does what, and in which direction the work flows |
+| [task-contracts.md](docs/task-contracts.md) | what a unit is told, what the four mandatory fields are, and what validation rejects |
+| [execution.md](docs/execution.md) | how an agent runs code here, what limits it, and what that does not protect against |
+| [skills.md](docs/skills.md) | what a generated skill is, and the gate it has to pass to be kept |
+| [agents.md](docs/agents.md) | how a specialist agent is proposed, versioned and summoned again |
+| [registry.md](docs/registry.md) | the append-only catalog, sessions, and what the console reads from it |
+| [scheduler.md](docs/scheduler.md) | how a request gets a clock, and the mount that keeps the orchestrator the only writer |
+| [vault.md](docs/vault.md) | where a secret lives, how it is used, and what the vault never does |
+| [security-model.md](docs/security-model.md) | what is being defended against, and which job checks each claim |
+| [operations.md](docs/operations.md) | every configuration variable, what GitHub checks, and what a maintainer does when one fires |
 
 ## The person's files: profile, soul, identity
 
@@ -165,7 +182,7 @@ Every run writes to one append-only catalog, `workspace/state/catalog.sqlite`:
 
 ```sh
 docker compose --profile demo run --rm orchestra-cli catalog    # sessions, agents, skills, chain status and head hash
-docker compose --profile demo up -d console      # Orchestra, the read-only interface, on http://127.0.0.1:8080
+docker compose --profile demo up -d console      # Orchestra on http://127.0.0.1:8080: read, start and answer a run
 make docker-up  # the whole stack, console included, on http://127.0.0.1:8080 (no run)
 docker compose --profile demo run --rm orchestra-cli export --out /workspace/console     # the same pages as static HTML, for a machine with no port
 ```
@@ -173,10 +190,13 @@ docker compose --profile demo run --rm orchestra-cli export --out /workspace/con
 `make docker-up` starts the scheduler, the trigger and a `console`
 service that serves the `workspace` volume. That service is the only container in this repo
 that publishes a port, and the port is bound to `127.0.0.1`: nothing off the machine
-can reach it. It holds no Docker socket, joins no agent network, opens the catalog
-read-only and cannot change a run - it only shows one. Its workspace mount is
-read-write because SQLite's WAL needs a shared-memory file next to the database; the
-process itself never appends. A published port
+can reach it. It holds no Docker socket, joins no agent network, and opens the catalog
+read-only: it never appends to it. Its workspace mount is read-write because SQLite's WAL
+needs a shared-memory file next to the database, and because it writes exactly two things -
+a task file in `queue/tasks/` when a person starts a run, and a turn when they answer one.
+Every write route carries a CSRF token and an origin check, and the page never names an
+image or a command line: the console asks for work, it does not describe a container.
+A published port
 needs an ordinary bridge network, so the container does have a route in principle;
 nothing in it needs one, and `docs/security-model.md` states the trade-off instead
 of claiming "no container publishes a port".
@@ -799,8 +819,21 @@ the chain, that projections rebuild from the log, and that a second session reus
 the registered skill; the console tests cover every page, HTML escaping, the JSON API
 and the static export.
 
-CI runs lint, types and tests on Python 3.11 and 3.12, then builds the images and
-runs the isolation check inside the container.
+CI is not one job. `tests (python 3.11)` and `tests (python 3.12)` run ruff, mypy, the
+full suite and the coverage number, and check that no fixture secret reached the workspace.
+Then one job per service, each against the real thing rather than a stub: `llm profile` (the
+orchestrator reaches a model through the relay and nothing else), `web profile` (a page on an
+allowlisted host loads and is captured, a host outside it is refused and recorded, the browser
+has no route out but the proxy), `memory (neo4j)`, `vault (openbao)`, `registry (verdaccio)`,
+`pages (seaweedfs)`, `shared (seaweedfs)`, and `container isolation`, which checks the isolation
+claims from inside the container. `windows transport` runs the console link where there is no
+Unix socket and no peer credentials.
+
+`security.yml` answers the other question - is the repository itself clean: `dependencies
+(pip-audit)`, `static analysis (bandit)`, `secret scan (gitleaks)`, and the coverage number on
+every pull request. `codeql.yml` runs the `security-and-quality` pack on every push to `main`, on
+every pull request, and weekly. [docs/operations.md](docs/operations.md) says what a maintainer
+does when one of them fires.
 
 ## What this demo does not claim
 

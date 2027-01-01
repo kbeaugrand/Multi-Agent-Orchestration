@@ -155,6 +155,38 @@ class GuardedProvider:
                 raise SecretInPrompt(f"refusing to send a prompt containing secret://{leaked} to the model")
         return self._provider.complete(tag=tag, system=system, user=user, model=model, metadata=metadata)
 
+    def stream(
+        self,
+        *,
+        tag: str,
+        system: str,
+        user: str,
+        model: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> Any:
+        """The same refusal, before the first byte goes out, then the provider's own stream.
+
+        A wrapper that hid the stream would silently turn every streamed call into a plain
+        one, which is the kind of thing nobody notices until a console looks frozen (#259).
+        """
+        for text in (system, user):
+            leaked = self._vault.first_leak(text)
+            if leaked:
+                raise SecretInPrompt(f"refusing to send a prompt containing secret://{leaked} to the model")
+        inner = getattr(self._provider, "stream", None)
+        if inner is None:
+            completion = self._provider.complete(
+                tag=tag, system=system, user=user, model=model, metadata=metadata
+            )
+            yield completion.text
+            return {
+                "model": completion.model,
+                "tokens_in": completion.tokens_in,
+                "tokens_out": completion.tokens_out,
+                "truncation_warning": completion.truncation_warning,
+            }
+        return (yield from inner(tag=tag, system=system, user=user, model=model, metadata=metadata))
+
 
 def from_env() -> Vault:
     """Build the vault from ``ORCH_VAULT_FILE``; absent means an empty vault."""
