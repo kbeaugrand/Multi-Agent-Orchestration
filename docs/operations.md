@@ -4,24 +4,23 @@
 
 | Command | What it does |
 | --- | --- |
-| `make demo` | Run the demo locally, no Docker, no network, no key |
+| `make demo` | Run the demo in the container, offline: it is the only way a run happens (`demo` is an alias of `docker-demo`) |
 | `make test` | The full suite, end-to-end runs included |
 | `make lint` / `make typecheck` | ruff and mypy |
-| `make isolation` | Sandbox assertions on the host |
+| `python3 -m orchestra isolation-check` | Sandbox assertions on the host, no Docker |
 | `make docker-build` | Build the hardened image |
 | `make docker-demo` | Run the demo in the container (`--profile demo`; `docker compose up` runs no task) |
 | `make docker-check` | Prove the container isolation from inside |
 | `make docker-llm` | Run against the model configured in `.env` (LM Studio profile) |
 | `docker compose --profile llm run --rm orchestra-llm-cli netcheck` | Show what the container can actually reach |
-| `make netcheck` | Same probe, without Docker |
+| `python3 -m orchestra netcheck` | The same probe as above, on the host and without Docker |
 | `docker compose --profile demo run --rm orchestra-cli catalog` | Sessions, agents, skills and the chain head |
 | `make docker-up` | The stack, with the console on http://127.0.0.1:8080 |
 | `orchestra serve` | Start the stack the way `chat --start` does, print the console URL, and return with the services still up |
 | `orchestra serve --local [--workspace PATH]` | The console over a directory on this machine, in the foreground (`ORCH_WORKSPACE`, `/workspace` by default) |
 | `orchestra stack status` | Which stack services are running, and what to run when one is not |
 | `orchestra stack rebuild [--no-cache]` | Rebuild every image, including the ones behind a profile, then start the stack |
-| `docker compose --profile demo run --rm orchestra-cli export --out /workspace/console` | The console as static HTML |
-| `make docker-export` | Same, from inside the isolated container |
+| `docker compose --profile demo run --rm orchestra-cli export --out /workspace/console` | The console as static HTML, written by the isolated container |
 | `python -m orchestra report --run-id <id>` | Print a finished run's report |
 | `python -m orchestra skills` | List generated skills and rejected candidates |
 | `python -m orchestra reindex-memory [--force] [--dry-run]` | Embed into the vector index the graph nodes it lacks (semantic memory) |
