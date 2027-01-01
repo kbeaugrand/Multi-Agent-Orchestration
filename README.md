@@ -119,12 +119,29 @@ src/orchestra/
   skills/             skill store and acceptance gate
 data/sample_repo/     the audited corpus (read-only at run time)
 data/evals/cases/     held-out cases for the skill gate
-tests/                46 tests, including an end-to-end run in subprocesses
-docs/                 architecture, contracts, registry, security model, skills, agents, operations
+tests/                116 test modules, over 1,600 tests, including end-to-end runs
+docs/                 the ten documents, listed below
 docker/               Dockerfile, isolation check
 compose.yaml          the hardened runtime (offline service + optional llm profile)
 .env.example          model connection and run limits, no secret
 ```
+
+## The docs, by the question they answer
+
+The README is the argument; these are the detail, and none of them repeats another.
+
+| Document | The question it answers |
+| --- | --- |
+| [architecture.md](docs/architecture.md) | which part does what, and in which direction the work flows |
+| [task-contracts.md](docs/task-contracts.md) | what a unit is told, what the four mandatory fields are, and what validation rejects |
+| [execution.md](docs/execution.md) | how an agent runs code here, what limits it, and what that does not protect against |
+| [skills.md](docs/skills.md) | what a generated skill is, and the gate it has to pass to be kept |
+| [agents.md](docs/agents.md) | how a specialist agent is proposed, versioned and summoned again |
+| [registry.md](docs/registry.md) | the append-only catalog, sessions, and what the console reads from it |
+| [scheduler.md](docs/scheduler.md) | how a request gets a clock, and the mount that keeps the orchestrator the only writer |
+| [vault.md](docs/vault.md) | where a secret lives, how it is used, and what the vault never does |
+| [security-model.md](docs/security-model.md) | what is being defended against, and which job checks each claim |
+| [operations.md](docs/operations.md) | every configuration variable, what GitHub checks, and what a maintainer does when one fires |
 
 ## The person's files: profile, soul, identity
 
