@@ -217,6 +217,9 @@ moves it, not how a run is tuned.
 | `ORCH_S3_ACCESS_KEY` / `ORCH_S3_SECRET_KEY` | none | The orchestrator's own identity; Compose refuses to start without them |
 | `ORCH_S3_CONSOLE_ACCESS_KEY` / `ORCH_S3_CONSOLE_SECRET_KEY` | none | The console's identity: read-only, and a different pair on purpose |
 | `ORCH_S3_BUCKET` | `pages` | Bucket published run pages are written to |
+| `ORCH_S3_ATTACHMENTS_BUCKET` | `attachments` | Bucket a file shared in a chat is stored in. Pointing it at `pages` is refused at start-up |
+| `ORCH_S3_ATTACHMENTS_ACCESS_KEY` / `ORCH_S3_ATTACHMENTS_SECRET_KEY` | none | The orchestrator's identity on the attachments bucket: read-only, so a run cannot change a file on its way in |
+| `ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY` / `ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY` | none | The console's identity on that bucket: write and read, and no action on `pages` |
 | `ORCH_S3_REGION` | `us-east-1` | Region the client signs with; SeaweedFS does not care, the signature does |
 | `ORCH_S3_TIMEOUT` | `10` | Seconds one store call may take |
 | `ORCH_S3_DEBUG` | unset | Set to anything to log the store client's requests |

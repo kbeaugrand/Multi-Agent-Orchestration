@@ -469,6 +469,12 @@ a file path. The page lives in a store of its own, SeaweedFS with its S3 gateway
   an identities file, `store-identities` writes it from those values before the store starts,
   and the same key in both slots is refused: the console serves pages to a browser, so the one
   thing it must not be able to do is replace one;
+- a file a person shares in a chat goes to a **separate** bucket, `attachments`
+  (`ORCH_S3_ATTACHMENTS_BUCKET`), with its own two pairs: the console's writes and reads it and
+  carries no action on `pages`, the orchestrator's reads it and cannot write. Folding either
+  into the page pair would undo the sentence above: the console would hold a write again, or
+  the process that publishes pages would hold a bucket a person fills. One bucket for both is
+  refused at start-up, and so is one key in two slots;
 - the page is self-contained by construction: inline CSS, no `<script>`, no external `href`
   or `src`. It opens offline and has nowhere to call out to, which is also what makes it
   safe to hand to someone;

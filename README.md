@@ -563,6 +563,10 @@ cp .env.example .env
 # ORCH_S3_SECRET_KEY:   the store's secret key
 # ORCH_S3_CONSOLE_ACCESS_KEY:  the console's own store key, read-only, and a different value
 # ORCH_S3_CONSOLE_SECRET_KEY:  the console's own store secret
+# ORCH_S3_ATTACHMENTS_ACCESS_KEY / ORCH_S3_ATTACHMENTS_SECRET_KEY:
+#                             the orchestrator's key on the attachments bucket, read-only
+# ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY / ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY:
+#                             the console's key on that bucket: write and read
 # ORCH_VAULT_REQUEST_TOKEN:    a second random value, for the page that writes the vault. It
 #                              can create `ORCH_CREDENTIAL_*` and read nothing at all; leave
 #                              it empty and that page is simply not started (#229)
@@ -584,6 +588,12 @@ The two pairs are not decoration: the store starts from an identities file that
 `store-identities` writes from these values before the store itself starts, so the
 orchestrator can publish and the console can only read. With one pair for both, a page served
 to a browser would be served by the process that could also replace it.
+
+The attachments bucket works the same way, in the other direction: a file you share in a chat
+is written there by the console, with a credential that reaches that bucket and no page, and
+the run's lead reads it back with a credential that can only read. `ORCH_S3_ATTACHMENTS_BUCKET`
+names the bucket and defaults to `attachments`; pointing it at `pages` is refused at start-up,
+because one bucket for both would give the console a way to overwrite a page.
 
 Nothing else changes on Windows: every value is read from `.env`, not exported by a shell.
 

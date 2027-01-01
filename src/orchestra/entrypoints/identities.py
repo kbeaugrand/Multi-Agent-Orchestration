@@ -1,4 +1,11 @@
-"""The store's identities file: the two credentials the stack itself holds, and nothing else."""
+"""The store's identities file: the credentials the stack itself holds, and nothing else.
+
+This is the entrypoint of the `identities` image, which writes the file the store authorises
+from before the store starts. The document is built by :func:`orchestra.shared_store.
+identities_from_env`, the same builder `orchestra store-identities` uses: one credential
+policy, two callers. Two copies of it drift - this file once knew two identities while the
+command knew three, and a stack built from the image had no vector credential at all.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from ..shared_store import Identity, bucket_grants, identities_document
+from ..shared_store import identities_document, identities_from_env
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -16,30 +23,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     bucket = str(os.environ.get("ORCH_S3_BUCKET", "")).strip() or "pages"
-    wanted = [
-        ("orchestra", "ORCH_S3_ACCESS_KEY", "ORCH_S3_SECRET_KEY", bucket_grants()[0]),
-        ("console", "ORCH_S3_CONSOLE_ACCESS_KEY", "ORCH_S3_CONSOLE_SECRET_KEY", bucket_grants()[1]),
-    ]
-    identities: list[Identity] = []
-    missing: list[str] = []
-    for name, access_var, secret_var, grant in wanted:
-        access = str(os.environ.get(access_var, "")).strip()
-        secret = str(os.environ.get(secret_var, "")).strip()
-        if not access or not secret:
-            missing.append(access_var if not access else secret_var)
-            continue
-        identities.append(Identity(name, access, secret, grant))
+    identities, missing, refusal = identities_from_env(dict(os.environ))
     if missing:
         print("store-identities: missing " + ", ".join(missing), file=sys.stderr)
         return 2
-    if identities[0].access_key == identities[1].access_key:
-        # One credential in both slots would make the read-only console a claim with nothing
-        # behind it, and the store would authorise writes with it.
-        print(
-            "store-identities: the console key is the orchestrator's key: the console would "
-            "be able to write. Give it its own pair.",
-            file=sys.stderr,
-        )
+    if refusal:
+        print(f"store-identities: {refusal}", file=sys.stderr)
         return 2
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

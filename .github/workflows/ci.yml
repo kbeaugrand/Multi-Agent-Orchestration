@@ -23,6 +23,13 @@ env:
   # with one pair in both slots.
   ORCH_S3_CONSOLE_ACCESS_KEY: ci-console-access
   ORCH_S3_CONSOLE_SECRET_KEY: ci-console-secret
+  # The attachments pair (#372): the console writes and reads this bucket, the orchestrator
+  # only reads it. Distinct values, because a shared key is refused at start-up.
+  ORCH_S3_ATTACHMENTS_BUCKET: attachments
+  ORCH_S3_ATTACHMENTS_ACCESS_KEY: ci-attachments-access
+  ORCH_S3_ATTACHMENTS_SECRET_KEY: ci-attachments-secret
+  ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY: ci-attachments-console-access
+  ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY: ci-attachments-console-secret
 
 jobs:
   test:
@@ -850,6 +857,10 @@ jobs:
           ORCH_S3_SECRET_KEY: ci-shared-admin-secret
           ORCH_S3_CONSOLE_ACCESS_KEY: ci-console-access
           ORCH_S3_CONSOLE_SECRET_KEY: ci-console-secret
+          ORCH_S3_ATTACHMENTS_ACCESS_KEY: ci-attachments-access
+          ORCH_S3_ATTACHMENTS_SECRET_KEY: ci-attachments-secret
+          ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY: ci-attachments-console-access
+          ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY: ci-attachments-console-secret
         run: |
           set -o pipefail
           python -m unittest tests.test_shared_store_real -v 2>&1 | tee /tmp/shared.log
