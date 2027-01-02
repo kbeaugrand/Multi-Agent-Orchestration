@@ -36,6 +36,14 @@ class ProfileTest(unittest.TestCase):
         self.profile.write("identity", "x" * budget)
         self.assertEqual(len(self.profile.read("identity")), budget)
 
+    def test_a_profile_file_is_readable_by_its_owner_only(self) -> None:
+        """What the agent knows about the person is not the box's business (#411)."""
+        import stat
+
+        self.profile.write("user", "Kevin, Paris, works on a multi-agent demo.")
+        mode = stat.S_IMODE(self.profile.path("user").stat().st_mode)
+        self.assertEqual(mode, 0o600)
+
     def test_a_file_cannot_be_emptied(self) -> None:
         self.profile.write("soul", "Dry, direct, no enthusiasm.")
         with self.assertRaises(ProfileError):
