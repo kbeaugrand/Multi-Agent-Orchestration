@@ -37,6 +37,13 @@ jobs:
           # The broader pack: security queries plus maintainability ones. A finding is a
           # finding whether it is exploitable today or a trap for the next caller.
           queries: security-and-quality
+          # `data/sample_repo/` is the corpus the audit demo is asked to find defects in: its
+          # modules carry a mutable default argument, a bare `except` and a swallowed error on
+          # purpose, and `docs/` says so. Scanning it produced four permanent alerts that no
+          # change to this project can ever close, sitting on top of the real ones - which is
+          # how an alert list stops being read. The corpus stays in the repository and the
+          # demo keeps auditing it; only the analyser is told it is data, not this product.
+          config-file: ./.github/codeql-config.yml
       - name: analyze
         uses: github/codeql-action/analyze@v4
         with:
