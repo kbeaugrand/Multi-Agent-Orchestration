@@ -54,7 +54,7 @@ def _record(done: Path, stem: str, payload: dict[str, Any]) -> None:
     tmp.replace(target)
 
 
-def take(queue_dir: Path) -> tuple[Path, str] | None:
+def take(queue_dir: Path) -> tuple[Path, str, list[dict]] | None:
     """Claim the oldest task, or `None`. The rename is the claim: two loops cannot take one."""
     folder = tasks_dir(queue_dir)
     if not folder.is_dir():
@@ -78,7 +78,10 @@ def take(queue_dir: Path) -> tuple[Path, str] | None:
                     {"task": "", "error": "this task names nothing to do", "finished_at": _now()})
             claimed.unlink(missing_ok=True)
             continue
-        return claimed, task
+        files = payload.get("attachments")
+        return claimed, task, [item for item in files if isinstance(item, dict)] if isinstance(
+            files, list
+        ) else []
     return None
 
 
@@ -87,7 +90,7 @@ def run_one(config: Config, queue_dir: Path) -> str | None:
     taken = take(queue_dir)
     if taken is None:
         return None
-    claimed, task = taken
+    claimed, task, attachments = taken
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     print(f"console run: {task!r} as {run_id}", flush=True)
     # The run id is recorded the moment it exists, not when the run ends (#346). A page that
@@ -99,7 +102,7 @@ def run_one(config: Config, queue_dir: Path) -> str | None:
     code = 1
     error = ""
     try:
-        code = supervise(replace(config, run_id=run_id), task)
+        code = supervise(replace(config, run_id=run_id), task, attachments=attachments)
     except Exception as exc:  # noqa: BLE001 - one broken task must not stop the loop
         error = f"{type(exc).__name__}: {exc}"
         print(f"console run {run_id} failed: {error}", flush=True)

@@ -754,7 +754,8 @@ class Console:
         )
 
     # -- asking for work ----------------------------------------------------
-    def submit_task(self, *, task: str, token: str, origin: str, host: str) -> tuple[bool, str]:
+    def submit_task(self, *, task: str, token: str, origin: str, host: str,
+                    attachments: Any = None) -> tuple[bool, str]:
         """Ask for a run. Returns (accepted, the task id or the reason).
 
         Three checks, and each answers a different question: is this form ours (the token), did it
@@ -764,10 +765,13 @@ class Console:
         """
         if not self.queue_dir:
             return False, "this console has no queue, so it cannot ask for a run"
-        if not token or not secrets.compare_digest(token, self.csrf_token):
-            return False, "that form was not issued by this console; reload the page and try again"
-        if origin and urllib.parse.urlsplit(origin).netloc != host:
-            return False, f"a request from {origin} is not this console"
+        reason = self._form_reason(token, origin, host)
+        if reason:
+            return False, reason
+        # A file attached to the first message goes with the request (#415). The keys are the
+        # console's own, and the supervisor's run id is minted later, so the request carries
+        # references and the lead fetches the bytes when the run exists.
+        files = _start_attachments(attachments)
         text = " ".join((task or "").split())
         if not text:
             return False, "a run needs a task"
@@ -779,14 +783,15 @@ class Console:
             task_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"
             target = folder / f"{task_id}.json"
             tmp = target.with_suffix(".json.tmp")
-            tmp.write_text(
-                json.dumps(
-                    {"task": text, "source": "orchestra",
-                     "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
-                    sort_keys=True,
-                ),
-                encoding="utf-8",
-            )
+            request: dict[str, Any] = {
+                "task": text,
+                "source": "orchestra",
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            if files:
+                # Named only when there are files, so a task that carries none says only the task.
+                request["attachments"] = files
+            tmp.write_text(json.dumps(request, sort_keys=True), encoding="utf-8")
             tmp.replace(target)  # atomic: the supervisor never reads half a task
         except OSError as exc:
             return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
@@ -811,6 +816,41 @@ class Console:
                     "and ORCH_S3_ATTACHMENTS_SECRET_KEY"
                 )
         return self._attachments
+
+    def _form_reason(self, token: str, origin: str, host: str) -> str:
+        """Why this write did not come from this console, or "" when it did."""
+        if not token or not secrets.compare_digest(token, self.csrf_token):
+            return "that form was not issued by this console; reload the page and try again"
+        if origin and urllib.parse.urlsplit(origin).netloc != host:
+            return f"a request from {origin} is not this console"
+        return ""
+
+    def stash_attachment(self, *, filename: str, content_type: str, data: bytes,
+                         token: str, origin: str, host: str) -> tuple[bool, Any]:
+        """Keep a file attached to a request that has not started yet (#415).
+
+        Same two checks as every other write, then the store's. The file waits under the
+        ``pending/`` prefix because the run id does not exist yet: the supervisor mints it, and
+        the lead takes the file into `runs/<run>/inputs/` when the run starts.
+
+        Returns (accepted, the attachment as a dict or the reason).
+        """
+        from .attachments import PENDING, AttachmentRefused
+        from .publish import PublishError
+
+        reason = self._form_reason(token, origin, host)
+        if reason:
+            return False, reason
+        store = self._attachment_store()
+        if store is None:
+            return False, self._attachments_reason or "this console has no attachments bucket"
+        try:
+            attachment = store.store(PENDING, filename, content_type, data)
+        except AttachmentRefused as exc:
+            return False, str(exc)
+        except PublishError as exc:
+            return False, f"the store did not keep the file: {exc}"
+        return True, attachment.as_dict()
 
     def attach(self, *, run_id: str, filename: str, content_type: str, data: bytes,
                token: str, origin: str, host: str) -> tuple[bool, str]:
@@ -1779,8 +1819,16 @@ to finish first.</p>
                 )
             start = ""
             if self.queue_dir:
-                start = f"""<form method="post" action="/runs/new" class="composer big">
+                picker = ""
+                if self._attachment_store() is not None:
+                    picker = (
+                        '<label class="plus" title="attach a file" aria-label="attach a file">+'
+                        '<input type="file" name="file" id="start-file" hidden /></label>'
+                    )
+                start = f"""<form method="post" action="/runs/new" class="composer big" id="start-form">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  <input type="hidden" name="attachments" id="start-attachments" value="" />
+  {picker}
   <label class="grow">
     <span class="sr">your first message</span>
     <input type="text" name="task" maxlength="2000" required
@@ -1789,8 +1837,10 @@ to finish first.</p>
   </label>
   <button type="submit">Send</button>
 </form>
-<p class="hint">Your first message is the run's task; one run runs at a time, so a run already
-going has to finish first.</p>"""
+<p class="hint" id="start-note">Your first message is the run's task; one run runs at a time, so a
+run already going has to finish first. A file you attach goes into the run's inputs before the
+first message.</p>
+<script>{START_JS}</script>"""
 
             def title_of(item: Any) -> str:
                 for turn in item.turns:
@@ -3562,6 +3612,84 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         return written
 
 
+#: How many files one request may carry (#415). A first message is not a delivery.
+MAX_START_ATTACHMENTS = 5
+
+
+def _start_attachments(items: Any) -> list[dict[str, Any]]:
+    """The files a person attached to a request, cleaned before they reach the queue (#415).
+
+    A key is only kept when it is under the ``pending/`` prefix this console itself writes: a
+    form that named a run's key would make the lead fetch a file that belongs to another run,
+    which is exactly what the per-run prefixes exist to prevent.
+    """
+    from .attachments import PENDING
+
+    kept: list[dict[str, Any]] = []
+    for item in list(items or [])[:MAX_START_ATTACHMENTS]:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "")
+        if not key.startswith(f"{PENDING}/"):
+            continue
+        try:
+            size = int(item.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        kept.append(
+            {
+                "key": key,
+                "name": str(item.get("name") or "file")[:200],
+                "size": size,
+                "content_type": str(item.get("content_type") or "")[:100],
+            }
+        )
+    return kept
+
+
+#: The start form's one script: attach the file first, then send the words (#415). Without
+#: JavaScript the form still starts a run; it just cannot carry a file.
+START_JS = """
+(function () {
+  var form = document.getElementById("start-form");
+  var picker = document.getElementById("start-file");
+  var held = document.getElementById("start-attachments");
+  var note = document.getElementById("start-note");
+  if (!form || !picker || !held) { return; }
+  function say(why) { if (note) { note.textContent = why; } }
+  picker.addEventListener("change", function () {
+    if (!picker.files.length) { held.value = ""; return; }
+    var chosen = picker.files[0];
+    var data = new FormData();
+    data.append("file", chosen);
+    var token = form.querySelector("input[name=csrf]");
+    if (token) { data.append("csrf", token.value); }
+    say("Attaching " + chosen.name + "...");
+    fetch("/runs/new/attach", {method: "POST", body: data, headers: {"Accept": "application/json"}})
+      .then(function (response) {
+        return response.json().then(function (body) { return {ok: response.ok, body: body}; });
+      })
+      .then(function (result) {
+        if (!result.ok || !result.body || !result.body.key) {
+          held.value = "";
+          say("The file was not attached. " + ((result.body && result.body.reason)
+              ? result.body.reason : "The console did not say why."));
+          return;
+        }
+        held.value = JSON.stringify([{key: result.body.key, name: result.body.name,
+                                      size: result.body.size,
+                                      content_type: result.body.content_type}]);
+        say("Attached " + result.body.name + ". It goes into the run's inputs before your first message.");
+      })
+      .catch(function () {
+        held.value = "";
+        say("The file was not attached: the console did not answer.");
+      });
+  });
+})();
+"""
+
+
 class _Handler(BaseHTTPRequestHandler):
     console: Console
 
@@ -3582,6 +3710,11 @@ class _Handler(BaseHTTPRequestHandler):
             # a file and not a form: it is read as bytes and its size limit is the store's, not
             # the 64 KB a form gets.
             self._post_attachment(route, length, self.headers.get("Content-Type") or "")
+            return
+        if route == "/runs/new/attach":
+            # A file attached to a request that has not started yet (#415). Its own branch, for
+            # the same reason a conversation's upload has one: the body is a file, not a form.
+            self._post_start_attachment(length, self.headers.get("Content-Type") or "")
             return
         if length > 64_000:
             self._send(413, "text/html", "<p>that form is too large</p>")
@@ -3623,8 +3756,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, "text/html", rendered.replace("<main>", f"<main>{reason}", 1))
             return
         if route == "/runs/new":
+            try:
+                held = json.loads(one("attachments") or "[]")
+            except ValueError:
+                held = []
             accepted, detail = self.console.submit_task(
                 task=one("task"),
+                attachments=held,
                 token=one("csrf"),
                 origin=self.headers.get("Origin", ""),
                 host=self.headers.get("Host", ""),
@@ -3649,6 +3787,63 @@ class _Handler(BaseHTTPRequestHandler):
         """Whether the caller can read a reason as data, rather than as a page."""
         return "application/json" in (self.headers.get("Accept") or "")
 
+    def _drain(self, length: int) -> None:
+        """Read and discard a body too large to keep, so the browser can read the answer."""
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
+    def _post_start_attachment(self, length: int, content_type: str) -> None:
+        """Keep a file attached to a request that has not started, and answer with its key (#415).
+
+        The page attaches the file first and sends the words afterwards, so the answer is data:
+        the key goes into the form's hidden field. A refusal says which one it was, rather than
+        letting the page guess from a page body (#386).
+        """
+        from .attachments import MAX_BYTES
+        from .uploads import MultipartError, one_file, parse_multipart, text_field
+
+        def answer(status: int, payload: dict) -> None:
+            self._send(status, "application/json", json.dumps(payload))
+
+        if length <= 0:
+            answer(400, {"ok": False, "reason": "that upload carried nothing"})
+            return
+        if length > MAX_BYTES + 64_000:
+            self._drain(length)
+            answer(
+                413,
+                {"ok": False,
+                 "reason": f"that file is larger than the {MAX_BYTES // (1024 * 1024)} MB a "
+                           "message takes"},
+            )
+            return
+        body = self.rfile.read(length)
+        try:
+            parts = parse_multipart(body, content_type)
+        except MultipartError as exc:
+            answer(400, {"ok": False, "reason": str(exc)})
+            return
+        part = one_file(parts)
+        if part is None:
+            answer(400, {"ok": False, "reason": "that upload carried no file"})
+            return
+        accepted, detail = self.console.stash_attachment(
+            filename=part.filename,
+            content_type=part.content_type,
+            data=part.data,
+            token=text_field(parts, "csrf"),
+            origin=self.headers.get("Origin", ""),
+            host=self.headers.get("Host", ""),
+        )
+        if not accepted:
+            answer(400, {"ok": False, "reason": detail})
+            return
+        answer(200, {"ok": True, **detail})
+
     def _post_attachment(self, route: str, length: int, content_type: str) -> None:
         """Store a file a person shared, then put them back in the conversation (#372)."""
         from .attachments import MAX_BYTES
@@ -3662,12 +3857,7 @@ class _Handler(BaseHTTPRequestHandler):
             # Drain what the browser is still sending before answering: closing the socket on a
             # body this size makes the browser report a network failure, and the person never
             # reads the sentence that says why. The bytes are discarded, not kept.
-            remaining = length
-            while remaining > 0:
-                chunk = self.rfile.read(min(65536, remaining))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
+            self._drain(length)
             self._send(
                 413, "text/html",
                 f"<p>that file is larger than the {MAX_BYTES // (1024 * 1024)} MB a conversation "

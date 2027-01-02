@@ -245,6 +245,30 @@ that is a gap, not a behaviour to rely on.
 when a turn of that conversation names the key, so knowing the bucket is not enough. A unit reads
 the local copy and nothing else. The page credentials cannot touch this bucket, and the
 attachments credentials cannot touch `pages`.
+
+### A file a person attaches to the first message (#415)
+
+The `+` on the start page attaches one file to the message that starts a run, before any run
+exists to key it under.
+
+**Where it waits.** In the `attachments` bucket under `pending/<attachment id>-<clean name>`. The
+console writes it there with its own credential and answers the page with the key, which the page
+puts in a hidden field. The task in the queue then carries references only: a key, a name, a size
+and a type.
+
+**What the console accepts.** A key is kept only when it starts with `pending/`. A form that
+named `<run id>/...` would make the lead fetch a file that belongs to another run, which is what
+the per-run prefixes exist to prevent, so such a key is dropped before the task is written.
+
+**When the run starts.** The supervisor mints the run id and writes `control.json` with those
+references. The lead takes each file into `<workspace>/runs/<run>/inputs/` before its first
+prompt - the same destination, and the same rules, as a file shared during a run - and tells its
+model the path inside the run, never the bucket key. A file that cannot be taken is recorded in
+the run's log and skipped: the task can still be done without it.
+
+**What it costs.** One file per message, the same 10 MB and the same types as a file shared in a
+chat. A file attached to a request that never starts stays under `pending/`: there is no
+retention policy here either, which is the same gap as above, not a behaviour to rely on.
 | `ORCH_S3_REGION` | `us-east-1` | Region the client signs with; SeaweedFS does not care, the signature does |
 | `ORCH_S3_TIMEOUT` | `10` | Seconds one store call may take |
 | `ORCH_S3_DEBUG` | unset | Set to anything to log the store client's requests |

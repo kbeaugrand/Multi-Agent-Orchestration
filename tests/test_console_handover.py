@@ -104,7 +104,7 @@ class HandoverTest(unittest.TestCase):
 
         written: list[str] = []
 
-        def fake_supervise(config: Config, task: str) -> int:
+        def fake_supervise(config: Config, task: str, attachments: object = ()) -> int:
             """What a lead does, and the only thing stubbed: no container is started here."""
             written.append(task)
             run_dir = config.workspace / "runs" / str(config.run_id)
