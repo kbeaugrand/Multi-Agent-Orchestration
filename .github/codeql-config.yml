@@ -1,0 +1,11 @@
+# What CodeQL analyses (#404).
+#
+# The rest of the security posture is in docs/security-model.md. This file exists for one
+# reason: `data/sample_repo/` is the deliberately flawed corpus the audit demo is asked to find
+# defects in - a mutable default argument, a bare `except`, a swallowed error - and analysing it
+# as if it were this project's own code produced four alerts that can never be closed, on top of
+# the ones that matter.
+name: "Orchestra CodeQL configuration"
+
+paths-ignore:
+  - data/sample_repo
