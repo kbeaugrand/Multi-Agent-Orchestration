@@ -118,9 +118,11 @@ class TaskCarriesTheKeyTests(unittest.TestCase):
         (path,) = sorted((self.queue / "tasks").glob("*.json"))
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def test_a_pending_file_is_named_in_the_task(self) -> None:
+    def test_several_pending_files_are_named_in_the_task(self) -> None:
         held = [{"key": "pending/abc123-notes.txt", "name": "notes.txt", "size": 9,
-                 "content_type": "text/plain"}]
+                 "content_type": "text/plain"},
+                {"key": "pending/def456-brief.pdf", "name": "brief.pdf", "size": 42,
+                 "content_type": "application/pdf"}]
         accepted, _ = self.console.submit_task(
             task="read the brief", attachments=held, token=self.console.csrf_token,
             origin="http://127.0.0.1:8080", host="127.0.0.1:8080",
@@ -145,10 +147,11 @@ class TaskCarriesTheKeyTests(unittest.TestCase):
         )
         self.assertEqual(set(self._task()), {"task", "source", "created_at"})
 
-    def test_no_more_than_five_files_are_kept(self) -> None:
+    def test_several_files_are_kept_and_the_cap_holds(self) -> None:
         held = [{"key": f"pending/{index}-f.txt", "name": f"f{index}.txt", "size": 1,
-                 "content_type": "text/plain"} for index in range(9)]
-        self.assertEqual(len(_start_attachments(held)), 5)
+                 "content_type": "text/plain"} for index in range(12)]
+        self.assertEqual(len(_start_attachments(held[:3])), 3)
+        self.assertEqual(len(_start_attachments(held)), 10)
 
 
 class TakePendingTests(unittest.TestCase):

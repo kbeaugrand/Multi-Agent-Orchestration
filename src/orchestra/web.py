@@ -1822,8 +1822,8 @@ to finish first.</p>
                 picker = ""
                 if self._attachment_store() is not None:
                     picker = (
-                        '<label class="plus" title="attach a file" aria-label="attach a file">+'
-                        '<input type="file" name="file" id="start-file" hidden /></label>'
+                        '<label class="plus" title="attach files" aria-label="attach files">+'
+                        '<input type="file" name="file" id="start-file" hidden multiple /></label>'
                     )
                 start = f"""<form method="post" action="/runs/new" class="composer big" id="start-form">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
@@ -1838,7 +1838,7 @@ to finish first.</p>
   <button type="submit">Send</button>
 </form>
 <p class="hint" id="start-note">Your first message is the run's task; one run runs at a time, so a
-run already going has to finish first. A file you attach goes into the run's inputs before the
+run already going has to finish first. The files you attach go into the run's inputs before the
 first message.</p>
 <script>{START_JS}</script>"""
 
@@ -3612,8 +3612,9 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         return written
 
 
-#: How many files one request may carry (#415). A first message is not a delivery.
-MAX_START_ATTACHMENTS = 5
+#: How many files one request may carry (#415). A first message is not a delivery, but a person
+#: who has three documents should not have to start three runs to send them.
+MAX_START_ATTACHMENTS = 10
 
 
 def _start_attachments(items: Any) -> list[dict[str, Any]]:
@@ -3647,7 +3648,7 @@ def _start_attachments(items: Any) -> list[dict[str, Any]]:
     return kept
 
 
-#: The start form's one script: attach the file first, then send the words (#415). Without
+#: The start form's one script: attach the files first, then send the words (#415). Without
 #: JavaScript the form still starts a run; it just cannot carry a file.
 START_JS = """
 (function () {
@@ -3657,34 +3658,50 @@ START_JS = """
   var note = document.getElementById("start-note");
   if (!form || !picker || !held) { return; }
   function say(why) { if (note) { note.textContent = why; } }
-  picker.addEventListener("change", function () {
-    if (!picker.files.length) { held.value = ""; return; }
-    var chosen = picker.files[0];
+  function token() {
+    var field = form.querySelector("input[name=csrf]");
+    return field ? field.value : "";
+  }
+  function one(file) {
     var data = new FormData();
-    data.append("file", chosen);
-    var token = form.querySelector("input[name=csrf]");
-    if (token) { data.append("csrf", token.value); }
-    say("Attaching " + chosen.name + "...");
-    fetch("/runs/new/attach", {method: "POST", body: data, headers: {"Accept": "application/json"}})
+    data.append("file", file);
+    data.append("csrf", token());
+    return fetch("/runs/new/attach", {method: "POST", body: data,
+                  headers: {"Accept": "application/json"}})
       .then(function (response) {
         return response.json().then(function (body) { return {ok: response.ok, body: body}; });
       })
       .then(function (result) {
         if (!result.ok || !result.body || !result.body.key) {
-          held.value = "";
-          say("The file was not attached. " + ((result.body && result.body.reason)
-              ? result.body.reason : "The console did not say why."));
-          return;
+          var why = (result.body && result.body.reason) ? result.body.reason
+                                                        : "the console did not say why";
+          throw new Error(file.name + ": " + why);
         }
-        held.value = JSON.stringify([{key: result.body.key, name: result.body.name,
-                                      size: result.body.size,
-                                      content_type: result.body.content_type}]);
-        say("Attached " + result.body.name + ". It goes into the run's inputs before your first message.");
-      })
-      .catch(function () {
-        held.value = "";
-        say("The file was not attached: the console did not answer.");
+        return result.body;
       });
+  }
+  // One file at a time, in order, and nothing is kept when one of them fails: a half-attached
+  // set is worse than a clear refusal, because the person cannot see which ones made it.
+  picker.addEventListener("change", function () {
+    var files = Array.prototype.slice.call(picker.files || []);
+    if (!files.length) { held.value = ""; return; }
+    say("Attaching " + files.length + (files.length === 1 ? " file..." : " files..."));
+    var refs = [];
+    files.reduce(function (chain, file) {
+      return chain.then(function () { return one(file); }).then(function (body) {
+        refs.push({key: body.key, name: body.name, size: body.size,
+                   content_type: body.content_type});
+      });
+    }, Promise.resolve()).then(function () {
+      held.value = JSON.stringify(refs);
+      say("Attached " + refs.length + (refs.length === 1 ? " file: " : " files: ")
+          + refs.map(function (ref) { return ref.name; }).join(", ")
+          + ". They go into the run's inputs before your first message.");
+    }).catch(function (error) {
+      held.value = "";
+      picker.value = "";
+      say("Nothing was attached. " + error.message);
+    });
   });
 })();
 """
