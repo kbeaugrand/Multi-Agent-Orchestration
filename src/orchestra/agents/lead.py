@@ -291,6 +291,69 @@ class _Linker:
         return candidates
 
 
+def _human_size(size: int) -> str:
+    """A size a person reads, for the line the lead is given (#385)."""
+    value = float(max(0, int(size)))
+    for unit in ("B", "KB", "MB"):
+        if value < 1024:
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} GB"
+
+
+class Mailbox:
+    """What the person said, or shared, while this run was working (#385).
+
+    The console is the only writer. A message is not a task - the run already has one - and it is
+    not an answer either: answers go through `Responder`, which is about a question the lead is
+    blocked on. This is what a person says while the units are working, and the point of keeping
+    it is that the lead reads it *during* the run and can change what it does next, rather than
+    finding it at the end.
+
+    Order is kept, an item is never handed over twice, and a key makes a repeat a no-op, so a
+    console that re-sends the same message cannot make the lead act on it twice.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: list[str] = []
+        self._seen: set[str] = set()
+
+    def _add(self, line: str, key: str) -> bool:
+        with self._lock:
+            if key and key in self._seen:
+                return False
+            if key:
+                self._seen.add(key)
+            self._items.append(line)
+            return True
+
+    def say(self, text: str, *, key: str = "") -> bool:
+        """The person wrote something. Returns whether it was new."""
+        said = " ".join(str(text or "").split())
+        if not said:
+            return False
+        return self._add(f'The person said, while you were working: "{said}"', key)
+
+    def share(
+        self, name: str, path: str, size: int, content_type: str, *, key: str = ""
+    ) -> bool:
+        """The person shared a file. The line carries the path inside the run, not the key."""
+        where = (f"{name} ({_human_size(size)}, {content_type or 'unknown type'}) "
+                 f"is in the run at {path}")
+        return self._add(f"The person shared a file while you were working: {where}", key)
+
+    def drain(self) -> list[str]:
+        """Everything not handed over yet, oldest first. The mailbox is empty afterwards."""
+        with self._lock:
+            taken, self._items = self._items, []
+        return taken
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
 class Lead:
     def __init__(self, config: Config, task: str) -> None:
         self.config = config
@@ -310,6 +373,14 @@ class Lead:
         self.catalog = open_catalog(config.workspace)
         self.waves: list[Wave] = []
         self.reused_skill: dict[str, Any] | None = None
+        #: What the person said, or shared, while this run was working (#385). `_on_person` and
+        #: `_take_attachment` are the writers; the lead drains it before every model call and at
+        #: every wave boundary, so what a person says during the work reaches the lead's next
+        #: decision instead of only the log.
+        self.mailbox = Mailbox()
+        #: Everything the mailbox has handed over, in order. Every prompt after a drain carries
+        #: it, so the lead does not have to hold it in a conversation it does not keep.
+        self.person_said: list[str] = []
         #: What the accepted plan or reply asked to keep; written by _remember.
         self.remember: list[dict[str, Any]] = []
         #: The memory review this run asked for, and what became of it. The report says it.
@@ -441,6 +512,7 @@ class Lead:
         return "\n".join(lines) + "\n"
 
     def plan(self, remembered: list[Any] | None = None) -> list[TaskContract] | str:
+        self._drain_mailbox()
         earlier = self._session_context()
         modules = self._demo_modules(self.task)
         installed = self._installed_mcp()
@@ -456,6 +528,7 @@ class Lead:
         user = (
             (earlier + "\n\n" if earlier else "")
             + (recalled + "\n\n" if recalled else "")
+            + self._person_block()
             + self._profile_block()
             + "\n\n"
             + f"Task: {self.task}\n\n"
@@ -2317,8 +2390,50 @@ class Lead:
             None,
             {"type": message.get("type"), "id": message.get("id", ""), "text": message.get("text", "")},
         )
+        if str(message.get("type") or "") != "attachment":
+            # Kept for the lead itself (#385): an answer to a question still goes to the
+            # Responder, and a remark said while the units work lands here so the next decision
+            # can take it into account.
+            self._mailbox().say(
+                str(message.get("text") or ""), key=str(message.get("id") or "")
+            )
         if getattr(self, "responder", None) is not None:
             self.responder.deliver(message)
+
+    def _mailbox(self) -> Mailbox:
+        """The mailbox, built on first use: a lead built by hand in a test has none (#385)."""
+        box = getattr(self, "mailbox", None)
+        if box is None:
+            self.mailbox = box = Mailbox()
+        if not hasattr(self, "person_said"):
+            self.person_said = []
+        return box
+
+    def _drain_mailbox(self) -> list[str]:
+        """Take what the person said since the last drain into the lead's own context (#385)."""
+        fresh = self._mailbox().drain()
+        if not fresh:
+            return []
+        self.person_said.extend(fresh)
+        with contextlib.suppress(Exception):
+            self.registry.log("console_message_read", None, {"count": len(fresh), "lines": fresh})
+        self.log.emit("person", f"read {len(fresh)} message(s) from the person", lines=fresh)
+        self._status("the person said something; taking it into account", critical=True)
+        return fresh
+
+    def _person_block(self) -> str:
+        """What the person said while the run was working, for the next prompt (#385).
+
+        Kept in the prompt rather than in a conversation the lead does not keep: the lead's calls
+        are one-shot, so the only way "the person said X" survives to the decision is to carry it.
+        """
+        if not getattr(self, "person_said", None):
+            return ""
+        lines = "\n".join(f"- {line}" for line in self.person_said)
+        return (
+            "The person said the following while you were working. Take it into account in what "
+            f"you do next, and say so in your reply when it changes the outcome:\n{lines}\n\n"
+        )
 
     def _take_attachment(self, message: dict[str, Any]) -> None:
         """Bring a file the person shared into this run's inputs (#372).
@@ -2355,6 +2470,14 @@ class Lead:
             self.log.emit("attachment_refused", f"{key}: {exc}")
             return
         self.log.emit("attachment", f"{target.name} -> {target}")
+        # The lead's model can only act on a path inside the run, never on the bucket key (#385).
+        self._mailbox().share(
+            target.name,
+            str(target),
+            int(message.get("size") or 0),
+            str(message.get("content_type") or ""),
+            key=f"attachment:{key}",
+        )
         console = getattr(self, "console", None)
         if console is not None:
             # The person is told the file arrived, in the conversation they are reading.
@@ -2775,6 +2898,10 @@ class Lead:
                 self.log.emit("error", "wall-clock budget exhausted", detail=str(exc))
                 break
 
+            # The wave boundary is where the lead can still change what happens next (#385): a
+            # message read here reaches the next model call, and the run's record says it was
+            # read. Reading only at the end would be a mailbox nobody answers from.
+            self._drain_mailbox()
             counts = self.registry.counts()
             if not counts.get(PENDING) and not counts.get("running"):
                 status = "accepted" if counts.get(ACCEPTED) == len(plan) else "incomplete"
@@ -2999,11 +3126,12 @@ class Lead:
         sources = answer.sources_for(deliverables)
         refusal = ""
         written = ""
+        self._drain_mailbox()
         for attempt in range(2):
             tag = "answer" if attempt == 0 else "answer_after_refusal"
             user = answer.user_prompt(
                 question, material=composed, limits=limits,
-                language_code=language_code, refusal=refusal,
+                language_code=language_code, refusal=refusal, said=self._person_block(),
             )
             try:
                 with self.catalog.call(

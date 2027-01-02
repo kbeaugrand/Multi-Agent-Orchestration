@@ -1879,8 +1879,8 @@ going has to finish first.</p>"""
 <span class="mono">{esc(clock(thread.last_at))}</span> - run
 <span class="mono">{esc(thread.run_id)}</span>{runs_note}.</p>
 {waiting}
-{starting}
 <div class="messages">{bubbles}</div>
+{starting}
 {reply}
 </div>"""
         # No meta refresh: the script appends what is new, which keeps the composer and the
