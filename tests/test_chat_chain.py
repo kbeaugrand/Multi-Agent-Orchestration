@@ -128,6 +128,15 @@ class ChainTest(unittest.TestCase):
         _, page = self.console.render("/chat/r1")
         self.assertIn("and now summarise it", page)
 
+    def test_the_page_says_the_run_is_starting_and_drops_the_explanation(self) -> None:
+        """#395: a spinner while the next run is picked up, and no sentence under the box."""
+        self.say("and now summarise it")
+        _, page = self.console.render("/chat/r1")
+        self.assertIn('class="starting"', page)
+        self.assertIn('class="spinner"', page)
+        self.assertIn("Starting the run", page)
+        self.assertNotIn("This run has finished: what you send here starts the next one", page)
+
     def test_the_box_at_the_top_searches_conversations(self) -> None:
         """#393: the header used to send the person to the run list."""
         _, page = self.console.render("/")
