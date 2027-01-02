@@ -45,7 +45,9 @@ from typing import Any
 MODE = 0o600
 TOKEN_BYTES = 32
 HELLO = "hello"
-PERSON_TYPES = {"message", "answer", "approve", "deny"}
+#: What a person can send. `attachment` is a file they shared: the console stores it and
+#: tells the run, which fetches it into its inputs (#372).
+PERSON_TYPES = {"message", "answer", "approve", "deny", "attachment"}
 ORCHESTRATOR_TYPES = {"say", "ask", "progress", "validate", "done", "history", "token", "status"}
 
 
