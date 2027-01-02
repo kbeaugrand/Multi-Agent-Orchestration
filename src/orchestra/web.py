@@ -291,6 +291,15 @@ a.thread:hover { border-color: #2b303c; background: #151a23; text-decoration: no
 .msg .said a { color: #8ab4ff; text-decoration: underline; }
 .msg .said blockquote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid #3b4a63;
   background: #10141b; border-radius: 0 8px 8px 0; color: #cdd3df; }
+.attach { display: flex; gap: 10px; align-items: center; margin: 12px 0 0; }
+.attach input[type="file"] { font-size: 12px; color: #a7adba; }
+.attach input[type="file"]::file-selector-button { background: #161b24; color: #cdd3df;
+  border: 1px solid #2b303c; border-radius: 8px; padding: 6px 10px; margin-right: 10px;
+  font: inherit; font-size: 12px; cursor: pointer; }
+.said-file { font-size: 13px; color: #cdd3df; margin-top: 6px; }
+.said-file a { color: #8ab4ff; }
+.shot img { display: block; max-width: 100%; max-height: 320px; border-radius: 10px;
+            border: 1px solid #23262f; }
 .asking { margin: 0; padding: 9px 14px; border-radius: 10px; background: #251f10;
           border: 1px solid #4d3d1f; color: #ffd479; font-size: 13px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -693,6 +702,30 @@ class Console:
         # transcript line above is what keeps the conversation true when no run is listening.
         self._tell_run(run_id, {"type": "attachment", **attachment.as_dict()})
         return True, attachment.key
+
+    def attachment(self, run_id: str, tail: str) -> tuple[str, bytes] | None:
+        """The bytes of one file that appears in this conversation, or None (#372).
+
+        The console is not a file server: a key is served only when a turn of this conversation
+        names it, so knowing the bucket is not enough to read a file, and a run's attachments are
+        not reachable from another run's page.
+        """
+        thread = self._merged(run_id)
+        if thread is None:
+            return None
+        for turn in thread.turns:
+            key = str(turn.attachment.get("key") or "")
+            if not key or key.rsplit("/", 1)[-1] != tail:
+                continue
+            store = self._attachment_store()
+            if store is None:
+                return None
+            try:
+                payload = store.fetch(key)
+            except Exception:  # noqa: BLE001 - a store that cannot answer is a 404, not a 500
+                return None
+            return str(turn.attachment.get("content_type") or "application/octet-stream"), payload
+        return None
 
     def _tell_run(self, run_id: str, message: dict[str, Any]) -> None:
         """Best effort: a run that is not listening has already been told by the transcript."""
@@ -1401,6 +1434,9 @@ to finish first.</p>
         Only a task that has become a run has somewhere better to be. Empty everywhere else, so
         the handler keeps rendering pages.
         """
+        if "/attachment/" in route:
+            # The download route is scoped by the conversation, and it follows the chain itself.
+            return ""
         if route.startswith("/chat/") and len(route) > len("/chat/"):
             asked = route.split("/", 2)[2]
             head = self._chain(asked)[-1]
@@ -1429,7 +1465,6 @@ to finish first.</p>
         rather than offering a form that could not deliver: a closed console gets a form that
         starts a new run, and a sentence saying why the box is not the same box (#377).
         """
-        from .chat_markdown import render_markdown
         from .console_stats import conversations
 
         if run_id is None:
@@ -1506,7 +1541,7 @@ going has to finish first.</p>"""
             f"""<div class="msg {"me" if turn.from_person else "them"}">
   <span class="avatar" aria-hidden="true">{esc("you" if turn.from_person else "OR")}</span>
   <div class="bubble">
-    <div class="said">{render_markdown(turn.text)}</div>
+    {self._said(turn, head)}
     <div class="meta"><span class="mono">{esc(clock(turn.at))}</span>
       {''.join(f'<span class="pill">{esc(choice)}</span>' for choice in turn.choices)}</div>
   </div>
@@ -1550,6 +1585,20 @@ time, and the run has to be started with its console on.</p>"""
         else:
             reply = ('<p class="hint">This run has finished, and this console has no queue, so it '
                      'cannot start another one.</p>')
+        # A file the person shares (#372): its own small form, because a file input has to post
+        # multipart and the message box posts a form. Shown only when this console has a bucket
+        # to keep it in, rather than offering a control that would be refused.
+        attach_form = ""
+        if self._attachment_store() is not None:
+            attach_form = f"""<form method="post" action="/chat/{esc(head)}/attach"
+      enctype="multipart/form-data" class="attach">
+  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  <label class="grow"><span class="sr">attach a file</span>
+    <input type="file" name="file" required aria-label="attach a file" /></label>
+  <button type="submit">Attach</button>
+</form>
+<p class="hint">Images, PDF, text, Markdown, CSV or JSON, up to 10 MB. The file is kept in the run's
+inputs, where the units read it.</p>"""
         running = self._run_is_running(head) or self._continuation_pending(head)
         body = f"""<div class="chatpage" data-run="{esc(head)}" data-live="{1 if running else 0}">
 <p class="crumbs"><a href="/">All conversations</a> - {len(thread.turns)} turn(s), last at
@@ -1558,10 +1607,30 @@ time, and the run has to be started with its console on.</p>"""
 {waiting}
 <div class="messages">{bubbles}</div>
 {reply}
+{attach_form}
 </div>"""
         # No meta refresh: the script appends what is new, which keeps the composer and the
         # person's place in the conversation (#366). Without the script the page is what it was.
         return Page(chat_title(thread), body, "chat")
+
+    def _said(self, turn: Any, head: str) -> str:
+        """One turn's body: a message, an image, or a file with its name and size (#372)."""
+        from .attachments import human_size
+        from .chat_markdown import render_markdown
+
+        if not getattr(turn, "is_attachment", False):
+            return f'<div class="said">{render_markdown(turn.text)}</div>'
+        attachment = turn.attachment
+        key = str(attachment.get("key") or "")
+        tail = key.rsplit("/", 1)[-1]
+        url = f"/chat/{urllib.parse.quote(head)}/attachment/{urllib.parse.quote(tail)}"
+        name = esc(str(attachment.get("name") or "file"))
+        if str(attachment.get("content_type") or "").startswith("image/"):
+            return (f'<a class="shot" href="{url}"><img src="{url}" alt="{name}" /></a>'
+                    f'<div class="said-file">{name} <span class="muted">'
+                    f'({esc(human_size(int(attachment.get("size") or 0)))})</span></div>')
+        return (f'<div class="said-file"><a href="{url}">{name}</a> '
+                f'<span class="muted">({esc(human_size(int(attachment.get("size") or 0)))})</span></div>')
 
     def _run_is_running(self, run_id: str) -> bool:
         """A conversation that is still going refreshes itself; a finished one does not."""
@@ -3326,6 +3395,21 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         route = unquote(urlparse(self.path).path).rstrip("/") or "/"
+        if route.startswith("/chat/") and "/attachment/" in route:
+            run_id, _, tail = route[len("/chat/"):].partition("/attachment/")
+            found = self.console.attachment(run_id, tail)
+            if found is None:
+                self._send(404, "text/html", "<p>no such file in this conversation</p>")
+                return
+            content_type, payload = found
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Content-Disposition", f'inline; filename="{tail}"')
+            self.send_header("Cache-Control", "private, max-age=60")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         # A task that has become a run has a conversation, and that is where the person asked to
         # be: the waiting page answers with a redirect the moment the supervisor records the run
         # id (#346). Nothing else redirects here.

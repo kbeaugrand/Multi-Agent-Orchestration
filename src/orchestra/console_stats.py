@@ -1068,6 +1068,13 @@ class ChatTurn:
     #: What a `validate` is asking about. The page needs it to know what the person approved:
     #: an MCP install carries the package, the version and the integrity (#260).
     details: dict[str, Any] = field(default_factory=dict)
+    #: A file the person shared (#372): its key in the attachments bucket, its name, its size and
+    #: its type. Empty on every other turn.
+    attachment: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def is_attachment(self) -> bool:
+        return bool(self.attachment)
 
     @property
     def from_person(self) -> bool:
@@ -1113,7 +1120,7 @@ class Conversation:
             "run_id": self.run_id,
             "turns": [
                 {"at": turn.at, "speaker": turn.speaker, "kind": turn.kind, "text": turn.text,
-                 "choices": list(turn.choices), "ref": turn.ref}
+                 "choices": list(turn.choices), "ref": turn.ref, "attachment": turn.attachment}
                 for turn in self.turns
             ],
             "turns_count": len(self.turns),
@@ -1130,7 +1137,19 @@ def _chat_turn(record: dict[str, Any]) -> ChatTurn | None:
         return None
     # A validation carries what it is asking about in `what`, not in `text`: without the fallback
     # the page dropped the question entirely, so a person could not approve an MCP install (#260).
+    # A shared file carries no text: its name is what the conversation shows, and the turn keeps
+    # the key so the page can serve the bytes and the bubble can show an image as an image (#372).
+    attachment: dict[str, Any] = {}
+    if str(message.get("type") or "") == "attachment":
+        attachment = {
+            "key": str(message.get("key") or ""),
+            "name": str(message.get("name") or "file"),
+            "size": int(message.get("size") or 0),
+            "content_type": str(message.get("content_type") or ""),
+        }
     text = str(message.get("text") or message.get("what") or "").strip()
+    if not text and attachment:
+        text = attachment["name"]
     if not text:
         return None
     # The transcript records the moment as an epoch float. A line without one is still worth
@@ -1153,6 +1172,7 @@ def _chat_turn(record: dict[str, Any]) -> ChatTurn | None:
         choices=tuple(str(choice) for choice in choices) if isinstance(choices, list) else (),
         ref=str(message.get("id") or ""),
         details=dict(raw_details) if isinstance(raw_details, dict) else {},
+        attachment=attachment,
     )
 
 
