@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import answer, credential_flow, failures, recurrence
+from .. import answer, credential_flow, failures, recurrence, runfiles
 from ..artifacts import ArtifactStore
 from ..budget import Budget, BudgetExceeded
 from ..catalog import open_catalog
@@ -397,6 +397,11 @@ class Lead:
         #: Files the person attached to the first message (#415), taken into the run's inputs
         #: before the first prompt so the task can name them.
         self.start_attachments = tuple(attachments or ())
+        #: What is in the run's workspace, listed from the filesystem rather than from what the
+        #: units said (#419). Refreshed before the plan, at every wave boundary and before the
+        #: final answer, so a file a unit forgot to mention is still visible and a file that went
+        #: away is named as gone.
+        self.files = runfiles.Snapshot()
         self.sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
         self.artifacts = ArtifactStore(self.sandbox)
         self.provider = build_provider(config)
@@ -552,6 +557,7 @@ class Lead:
 
     def plan(self, remembered: list[Any] | None = None) -> list[TaskContract] | str:
         self._drain_mailbox()
+        self._refresh_files()
         earlier = self._session_context()
         modules = self._demo_modules(self.task)
         installed = self._installed_mcp()
@@ -568,6 +574,7 @@ class Lead:
             (earlier + "\n\n" if earlier else "")
             + (recalled + "\n\n" if recalled else "")
             + self._person_block()
+            + self._files_block()
             + self._profile_block()
             + "\n\n"
             + f"Task: {self.task}\n\n"
@@ -2474,6 +2481,23 @@ class Lead:
             f"you do next, and say so in your reply when it changes the outcome:\n{lines}\n\n"
         )
 
+    def _refresh_files(self) -> None:
+        """Look at the run's workspace again (#419). The disk is the truth, not the reports."""
+        workspace = getattr(self.config, "workspace", None)
+        if workspace is None:
+            # A lead built by hand in a test has no workspace to look at; the listing stays as it
+            # is rather than this becoming the reason a prompt cannot be built.
+            return
+        with contextlib.suppress(OSError):
+            self.files = runfiles.snapshot(
+                workspace / self.run_dir, previous=getattr(self, "files", None)
+            )
+
+    def _files_block(self) -> str:
+        """What the run has in its workspace, for the next prompt (#419)."""
+        listing = getattr(self, "files", None)
+        return runfiles.block(listing) if listing is not None else ""
+
     def _take_attachment(self, message: dict[str, Any]) -> None:
         """Bring a file the person shared into this run's inputs (#372).
 
@@ -2994,6 +3018,9 @@ class Lead:
             # message read here reaches the next model call, and the run's record says it was
             # read. Reading only at the end would be a mailbox nobody answers from.
             self._drain_mailbox()
+            # The workspace changed while the units worked: look again before deciding what is
+            # left, so the next call sees what they actually wrote (#419).
+            self._refresh_files()
             counts = self.registry.counts()
             if not counts.get(PENDING) and not counts.get("running"):
                 status = "accepted" if counts.get(ACCEPTED) == len(plan) else "incomplete"
@@ -3223,7 +3250,8 @@ class Lead:
             tag = "answer" if attempt == 0 else "answer_after_refusal"
             user = answer.user_prompt(
                 question, material=composed, limits=limits,
-                language_code=language_code, refusal=refusal, said=self._person_block(),
+                language_code=language_code, refusal=refusal,
+                said=self._person_block() + self._files_block(),
             )
             try:
                 with self.catalog.call(
@@ -3920,6 +3948,11 @@ class Lead:
             agent_search=self.agent_search,
             skill_search=self.skill_search,
         )
+        listing = runfiles.block(getattr(self, "files", None) or runfiles.Snapshot())
+        if listing and plan:
+            # The person reading the report sees the same list the lead worked from (#419). A run
+            # that only answered has no inventory to show: its report is the answer.
+            report = report.rstrip("\n") + "\n\n## Files in the run\n\n" + listing
         self.sandbox.write_text(f"{self.run_dir}/report.md", report)
         self.sandbox.write_text(f"{self.run_dir}/metrics.json", json.dumps(metrics, indent=2) + "\n")
         self.registry.export(self.config.workspace / self.run_dir / "registry.json")
