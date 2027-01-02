@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from orchestra.agents.lead import Lead
 from orchestra.runfiles import (
     MACHINERY,
     Snapshot,
@@ -138,6 +139,43 @@ class BlockTests(unittest.TestCase):
         text = block(snap, now=10_000_000, limit_bytes=2048)
         self.assertLessEqual(len(text.encode("utf-8")), 2048 + 200)
         self.assertIn("not listed here because the listing is long", text)
+
+
+class LeadSeesItsWorkspaceTests(unittest.TestCase):
+    """The lead's own two methods, which are all the wiring adds (#419)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.run = workspace(self.root)
+        from types import SimpleNamespace
+
+        self.lead = object.__new__(Lead)
+        self.lead.config = SimpleNamespace(workspace=self.root)
+        self.lead.run_dir = "runs/run-1"
+        self.lead.files = Snapshot()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_a_file_a_unit_wrote_is_in_the_next_prompt(self) -> None:
+        self.assertEqual(self.lead._files_block(), "")
+        (self.run / "artifacts" / "report.md").write_text("report", encoding="utf-8")
+        self.lead._refresh_files()
+        self.assertIn("artifacts/report.md", self.lead._files_block())
+
+    def test_a_file_that_went_away_is_named_after_the_refresh(self) -> None:
+        path = self.run / "artifacts" / "old.md"
+        path.write_text("old", encoding="utf-8")
+        self.lead._refresh_files()
+        path.unlink()
+        self.lead._refresh_files()
+        self.assertIn("Gone since the last look: artifacts/old.md", self.lead._files_block())
+
+    def test_a_workspace_the_lead_cannot_read_does_not_stop_the_run(self) -> None:
+        self.lead.config = type(self.lead.config)(workspace=Path("/nonexistent-workspace"))
+        self.lead._refresh_files()
+        self.assertEqual(self.lead._files_block(), "")
 
 
 if __name__ == "__main__":

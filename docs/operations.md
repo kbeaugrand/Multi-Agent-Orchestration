@@ -241,6 +241,28 @@ it. To remove a run's files, delete the run's prefix in the bucket (`<run id>/`)
 directory under `<workspace>/runs/`. There is no retention policy and no garbage collector yet;
 that is a gap, not a behaviour to rely on.
 
+### What the lead knows about its workspace (#419)
+
+Before it plans, at every wave boundary, and before its final answer, the lead lists
+`<workspace>/runs/<run>/` from the filesystem. The listing goes into its prompt, so a file a unit
+wrote is visible even when the unit's report does not mention it, and a file that was there at the
+previous look and is not any more is named as gone.
+
+**What it lists.** The person's files (`inputs/`) first, then the run's own, each with its path
+relative to the run, its size and its age. Never contents: a listing that carried contents would
+spend the run's budget on files nobody asked about.
+
+**What it never lists.** The run's own machinery - the event log, the registry and its sidecars,
+the control file, the result, the broker socket, the console transcript - because a lead that was
+told about its own plumbing on every prompt would learn nothing and pay for it.
+
+**What it costs.** At most 200 files and about 8 KB of prompt. Past that, the newest files are
+kept and the listing says how many were left out, so a long listing is short rather than wrong.
+The run's `report.md` carries the same listing, under "Files in the run", when the run had units.
+
+**What it does not do.** It does not read, summarise or classify. Deciding what a file says is the
+lead's job, with the tools it already has.
+
 **Who can read it.** The console serves the bytes on `GET /chat/<run>/attachment/<name>` only
 when a turn of that conversation names the key, so knowing the bucket is not enough. A unit reads
 the local copy and nothing else. The page credentials cannot touch this bucket, and the
