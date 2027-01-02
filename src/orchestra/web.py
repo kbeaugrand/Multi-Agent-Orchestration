@@ -60,6 +60,27 @@ OPEN_STATE_JS = """
 #: turns the page has not shown yet, and send the person's message without reloading. Written by
 #: hand and kept small on purpose: this console has no build step and no dependency, and the page
 #: still works with the form when the script does not run.
+#: The application menu collapses, and remembers that it did (#389). A person who wants the width
+#: for a conversation should not have to collapse it on every page.
+APPRAIL_JS = """
+(function () {
+  var button = document.getElementById("rail-toggle");
+  if (!button) { return; }
+  var key = "orchestra-apprail";
+  function apply(collapsed) {
+    document.body.classList.toggle("rail-collapsed", collapsed);
+    button.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    button.setAttribute("title", collapsed ? "show the menu" : "hide the menu");
+  }
+  try { apply(localStorage.getItem(key) === "off"); } catch (e) { /* private mode */ }
+  button.addEventListener("click", function () {
+    var collapsed = !document.body.classList.contains("rail-collapsed");
+    apply(collapsed);
+    try { localStorage.setItem(key, collapsed ? "off" : "on"); } catch (e) { /* private mode */ }
+  });
+})();
+"""
+
 CHAT_JS = """
 (function () {
   var page = document.querySelector(".chatpage[data-run]");
@@ -70,10 +91,20 @@ CHAT_JS = """
   var form = page.querySelector("form.composer");
   var field = form ? form.querySelector("input[name=text]") : null;
   var note = page.querySelector(".composer-note");
+  var picker = form ? form.querySelector("input[name=file]") : null;
+  var chosen = document.getElementById("composer-chosen");
   var seen = thread ? thread.querySelectorAll(".msg").length : 0;
 
+  // The thread scrolls inside its own box now that it fills the window (#389), so "at the
+  // bottom" is a question about that box, not about the page.
   function atBottom() {
-    return window.innerHeight + window.scrollY >= document.body.offsetHeight - 80;
+    if (!thread) { return true; }
+    return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+  }
+  function toBottom() {
+    // Only the thread moves: scrolling the window too would take the header off the screen
+    // now that the thread has its own scroll box (#389).
+    if (thread) { thread.scrollTop = thread.scrollHeight; }
   }
   function bubble(turn) {
     var wrap = document.createElement("div");
@@ -104,7 +135,7 @@ CHAT_JS = """
     if (!thread || !turns.length) { return; }
     var stick = atBottom();
     turns.forEach(function (turn) { thread.appendChild(bubble(turn)); });
-    if (stick) { window.scrollTo(0, document.body.scrollHeight); }
+    if (stick) { toBottom(); }
   }
   function poll() {
     fetch("/api/chat/" + encodeURIComponent(run), {headers: {"Accept": "application/json"}})
@@ -116,11 +147,43 @@ CHAT_JS = """
       })
       .catch(function () { /* a poll that fails is retried; the page keeps what it has */ });
   }
+  if (picker && chosen) {
+    picker.addEventListener("change", function () {
+      chosen.textContent = picker.files.length ? picker.files[0].name : "";
+    });
+  }
+  function say(why) {
+    if (note) { note.textContent = why; }
+  }
+  // A file goes first, then the message that carries it: one form, one gesture (#389).
+  function sendFile(done) {
+    var data = new FormData();
+    data.append("file", picker.files[0]);
+    var token = form.querySelector("input[name=csrf]");
+    if (token) { data.append("csrf", token.value); }
+    fetch(form.getAttribute("action") + "/attach", {method: "POST", body: data,
+          headers: {"Accept": "application/json"}})
+      .then(function (response) {
+        if (response.ok) { done(); return; }
+        return response.json().then(function (data) {
+          say("The file was not sent. " + ((data && data.reason) ? data.reason
+              : "The console did not say why."));
+        }).catch(function () { say("The file was not sent: the console did not say why."); });
+      })
+      .catch(function () { say("The file was not sent: the console did not answer."); });
+  }
   if (form && field) {
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       var said = field.value.trim();
-      if (!said) { return; }
+      if (!said && !(picker && picker.files.length)) { return; }
+      if (picker && picker.files.length) { sendFile(function () { sendWords(); }); return; }
+      sendWords();
+    });
+  }
+  function sendWords() {
+      var said = field.value.trim();
+      if (!said) { field.focus(); return; }
       var body = new URLSearchParams();
       body.set("text", said);
       var token = form.querySelector("input[name=csrf]");
@@ -151,11 +214,10 @@ CHAT_JS = """
           if (note) { note.textContent = "The message was not sent: the console did not answer."; }
         });
       field.focus();
-    });
   }
   if (live) { window.setInterval(poll, 1500); }
   window.addEventListener("load", function () {
-    if (atBottom()) { window.scrollTo(0, document.body.scrollHeight); }
+    if (atBottom()) { toBottom(); }
   });
 })();
 """
@@ -169,8 +231,44 @@ a { color: #8ab4ff; text-decoration: none; }
 a:hover { text-decoration: underline; }
 /* The frame: a sidebar that lists every page, and the page itself beside it (#354). Two
    columns on a desktop, one on a phone, and the sidebar stops being sticky when it stacks. */
-body { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
-aside.rail { position: sticky; top: 0; height: 100vh; overflow-y: auto; display: flex;
+/* Three columns (#389): the conversations on the left, the page in the middle, the application
+   menu on the right where it can be collapsed and remembered. */
+body { display: grid; grid-template-columns: 252px minmax(0, 1fr) 196px; min-height: 100vh; }
+body.rail-collapsed { grid-template-columns: 252px minmax(0, 1fr) 34px; }
+.apprail { grid-column: 3; grid-row: 1; position: sticky; top: 0; height: 100vh; overflow: hidden; display: flex;
+           flex-direction: column; gap: 14px; padding: 16px 10px; background: #0b0d12;
+           border-left: 1px solid #23262f; }
+.apprail nav { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; }
+.apprail .navgroup { display: flex; flex-direction: column; gap: 2px; margin: 0; }
+.apprail .navgroup a { padding: 6px 8px; border-radius: 7px; color: #a7adba; font-size: 13px; }
+.apprail .navgroup a:hover { background: #141922; color: #e6e8ee; text-decoration: none; }
+.apprail .navgroup a.active { background: #182231; color: #e6e8ee; font-weight: 600; }
+.apprail .collapse { align-self: flex-end; background: transparent; border: 1px solid #23262f;
+                     color: #8f97a6; border-radius: 8px; padding: 2px 8px; font-size: 13px; }
+.apprail .collapse:hover { color: #e6e8ee; border-color: #3d4a60; filter: none; }
+body.rail-collapsed .apprail nav, body.rail-collapsed .apprail .railfoot { display: none; }
+body.rail-collapsed .apprail .collapse { transform: rotate(180deg); }
+aside.rail nav.threads { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+aside.rail nav.threads a { display: flex; justify-content: space-between; gap: 8px; padding: 7px 8px;
+  border-radius: 7px; color: #a7adba; font-size: 13px; }
+aside.rail nav.threads a:hover { background: #141922; color: #e6e8ee; text-decoration: none; }
+aside.rail nav.threads a.here { background: #182231; color: #e6e8ee; }
+aside.rail nav.threads .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+aside.rail nav.threads .w { color: #5f6673; font-size: 11px; white-space: nowrap; }
+aside.rail .empty { color: #5f6673; font-size: 12px; padding: 4px 8px; }
+/* The composer holds the message and the + that opens the file picker (#389). */
+.composer .plus { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%;
+  border: 1px solid #2b303c; background: #161b24; color: #cdd3df; display: flex;
+  align-items: center; justify-content: center; font-size: 18px; line-height: 1; cursor: pointer; }
+.composer .plus:hover { border-color: #8ab4ff; color: #fff; }
+.composer .chosen { flex: 0 0 auto; font-size: 12px; color: #8ab4ff; max-width: 160px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer .chosen:empty { display: none; }
+/* The thread fills the window and the composer stays at its bottom (#389). */
+.chatpage.convo { height: calc(100vh - 116px); }
+.chatpage.convo .messages { flex: 1 1 auto; overflow-y: auto; }
+.chatpage.convo .composer { position: sticky; bottom: 0; }
+aside.rail { grid-column: 1; grid-row: 1; position: sticky; top: 0; height: 100vh; overflow-y: auto; display: flex;
              flex-direction: column; gap: 14px; padding: 16px 12px; background: #0b0d12;
              border-right: 1px solid #23262f; }
 aside.rail .brand { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600;
@@ -189,11 +287,14 @@ aside.rail .navgroup a { display: block; padding: 7px 8px; border-radius: 7px; c
 aside.rail .navgroup a:hover { background: #141922; color: #e6e8ee; text-decoration: none; }
 aside.rail .navgroup a.active { background: #182231; color: #e6e8ee; font-weight: 600; }
 aside.rail .railfoot { margin-top: auto; font-size: 11px; word-break: break-all; padding: 0 8px; }
-.page { display: flex; flex-direction: column; min-width: 0; }
+.page { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; }
 /* On a phone the rail becomes a strip across the top: a stacked sidebar pushes the
    conversation below the fold, which is the one thing a chat must never do (#358). */
 @media (max-width: 760px) {
-  body { grid-template-columns: minmax(0, 1fr); }
+  body, body.rail-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .apprail { display: none; }
+  aside.rail, .page { grid-column: 1; grid-row: auto; }
+  .chatpage.convo { height: auto; padding-bottom: 26px; }
   aside.rail { position: sticky; top: 0; z-index: 20; height: auto; flex-direction: row;
                align-items: center; gap: 8px; padding: 8px 10px; border-right: 0;
                border-bottom: 1px solid #23262f; overflow-x: auto; }
@@ -297,11 +398,6 @@ a.thread:hover { border-color: #2b303c; background: #151a23; text-decoration: no
 .msg .said a { color: #8ab4ff; text-decoration: underline; }
 .msg .said blockquote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid #3b4a63;
   background: #10141b; border-radius: 0 8px 8px 0; color: #cdd3df; }
-.attach { display: flex; gap: 10px; align-items: center; margin: 12px 0 0; }
-.attach input[type="file"] { font-size: 12px; color: #a7adba; }
-.attach input[type="file"]::file-selector-button { background: #161b24; color: #cdd3df;
-  border: 1px solid #2b303c; border-radius: 8px; padding: 6px 10px; margin-right: 10px;
-  font: inherit; font-size: 12px; cursor: pointer; }
 .said-file { font-size: 13px; color: #cdd3df; margin-top: 6px; }
 .said-file a { color: #8ab4ff; }
 .shot img { display: block; max-width: 100%; max-height: 320px; border-radius: 10px;
@@ -1044,6 +1140,34 @@ class Console:
         path = self.workspace / "runs" / session_id / "report.md"
         return path.read_text(encoding="utf-8") if path.is_file() else ""
 
+    def _composer(self, head: str, hint: str = "") -> str:
+        """The one way to say something in a conversation (#389).
+
+        The owner asked for the shape every chat application has: a single centred box, and a `+`
+        inside it that opens the file picker. A file and a message are one gesture, so they are
+        one form - the script sends the file first, then the words, and a page without the script
+        still sends the words.
+        """
+        picker = ""
+        if self._attachment_store() is not None:
+            picker = ('<label class="plus" title="attach a file" aria-label="attach a file">+'
+                      '<input type="file" name="file" id="composer-file" hidden /></label>')
+        # The hint sits above the box, not below it: the box is the last thing in the column, so
+        # that it stays at the bottom of the window (#389).
+        note = f'<p class="hint">{esc(hint)}</p>' if hint else ""
+        return f"""{note}<form method="post" action="/chat/{esc(head)}" class="composer sticky">
+  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
+  {picker}
+  <label class="grow">
+    <span class="sr">your message</span>
+    <input type="text" name="text" maxlength="4000" required placeholder="Say something"
+           aria-label="your message" />
+  </label>
+  <span class="chosen" id="composer-chosen"></span>
+  <button type="submit">Send</button>
+</form>
+<p class="composer-note" role="status" aria-live="polite"></p>"""
+
     # -- layout -------------------------------------------------------------
     def _shell(self, page: Page) -> str:
         groups = "".join(
@@ -1069,9 +1193,15 @@ class Console:
 <body>
 <aside class="rail">
   <div class="brand"><span class="dot"></span>Orchestra</div>
-  <a class="new" href="/">New chat</a>
-  <nav aria-label="every page">{groups}</nav>
+  <a class="new" href="/">+ New chat</a>
+  <nav class="threads" aria-label="your conversations">{self._thread_list(page)}</nav>
   <div class="railfoot mono muted">{esc(self.workspace)}</div>
+</aside>
+<aside class="apprail" id="apprail">
+  <button type="button" class="collapse" id="rail-toggle" aria-controls="apprail"
+          aria-expanded="true" title="hide the menu">›</button>
+  <nav aria-label="every page">{groups}</nav>
+  <div class="railfoot mono muted">menu</div>
 </aside>
 <div class="page">
 <header>
@@ -1083,8 +1213,42 @@ class Console:
 <main>{page.body}</main>
 {'' if page.active == "chat" else FOOTER}
 </div>
-<script>{OPEN_STATE_JS}</script>{chat_script}
+<script>{OPEN_STATE_JS}{APPRAIL_JS}</script>{chat_script}
 </body></html>"""
+
+    def _thread_list(self, page: Page) -> str:
+        """The conversations, where a person looks for them (#389).
+
+        The list used to sit in the middle of the front door and the application menu took the
+        left rail. The owner asked for the opposite, the way every chat application does it: what
+        you talked about on the left, what the application can do on the right.
+        """
+        from .console_stats import conversations as list_conversations
+
+        try:
+            found = [
+                item for item in list_conversations(self.workspace)
+                if self._chain(item.run_id)[-1] == item.run_id
+            ]
+        except Exception:  # noqa: BLE001 - a sidebar must not take the page down with it
+            found = []
+        if not found:
+            return '<p class="empty">No conversation yet.</p>'
+        rows = []
+        for item in found[:40]:
+            said = ""
+            for turn in item.turns:
+                said = " ".join(str(turn.text or "").split())
+                if said:
+                    break
+            title = (said[:48] + "...") if len(said) > 48 else (said or item.run_id)
+            here = ' class="here"' if f'data-run="{item.run_id}"' in page.body else ""
+            rows.append(
+                f'<a href="/chat/{esc(item.run_id)}"{here}>'
+                f'<span class="t">{esc(title)}</span>'
+                f'<span class="w">{esc(ago(item.last_at))}</span></a>'
+            )
+        return "".join(rows)
 
     # -- graph --------------------------------------------------------------
     @staticmethod
@@ -1584,63 +1748,30 @@ going has to finish first.</p>"""
             not self._run_has_ended(head)
         )
         if open_console:
-            reply = f"""<form method="post" action="/chat/{esc(head)}" class="composer sticky">
-  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
-  <label class="grow">
-    <span class="sr">your message</span>
-    <input type="text" name="text" maxlength="4000" required placeholder="Say something"
-           aria-label="your message" />
-  </label>
-  <button type="submit">Send</button>
-</form>
-<p class="composer-note" role="status" aria-live="polite"></p>
-<p class="hint">This is the same conversation a terminal attaches to: one of them holds it at a
-time, and the run has to be started with its console on.</p>"""
+            reply = self._composer(head, hint="This is the same conversation a terminal attaches "
+                                              "to: one of them holds it at a time, and the run has "
+                                              "to be started with its console on.")
         elif self.queue_dir:
             # The run is over, and the box stays exactly where it was: same form, same route,
             # same field. What changes is what the console does with the message - it starts the
             # next run of this conversation (#379). Kevin: "comme si rien n'avait changé".
             finished = not self._run_is_running(head)
-            reply = f"""<form method="post" action="/chat/{esc(head)}" class="composer sticky">
-  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
-  <label class="grow">
-    <span class="sr">your message</span>
-    <input type="text" name="text" maxlength="4000" required placeholder="Say something"
-           aria-label="your message" />
-  </label>
-  <button type="submit">Send</button>
-</form>
-<p class="composer-note" role="status" aria-live="polite"></p>
-<p class="hint">{"This run has finished: what you send here starts the next one in this "
-                "conversation." if finished else "This run is still going, but it was started "
-                "without a console: what you send here starts the next one in this "
-                "conversation."}</p>"""
+            hint = ("This run has finished: what you send here starts the next one in this "
+                    "conversation." if finished else
+                    "This run is still going, but it was started without a console: what you "
+                    "send here starts the next one in this conversation.")
+            reply = self._composer(head, hint=hint)
         else:
             reply = ('<p class="hint">This run has finished, and this console has no queue, so it '
                      'cannot start another one.</p>')
-        # A file the person shares (#372): its own small form, because a file input has to post
-        # multipart and the message box posts a form. Shown only when this console has a bucket
-        # to keep it in, rather than offering a control that would be refused.
-        attach_form = ""
-        if self._attachment_store() is not None:
-            attach_form = f"""<form method="post" action="/chat/{esc(head)}/attach"
-      enctype="multipart/form-data" class="attach">
-  <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
-  <label class="grow"><span class="sr">attach a file</span>
-    <input type="file" name="file" required aria-label="attach a file" /></label>
-  <button type="submit">Attach</button>
-</form>
-<p class="hint">Images, PDF, text, Markdown, CSV or JSON, up to 10 MB. The file is kept in the run's
-inputs, where the units read it.</p>"""
         running = self._run_is_running(head) or self._continuation_pending(head)
-        body = f"""<div class="chatpage" data-run="{esc(head)}" data-live="{1 if running else 0}">
+        body = f"""<div class="chatpage convo" data-run="{esc(head)}" data-live="{1 if running else 0}">
 <p class="crumbs"><a href="/">All conversations</a> - {len(thread.turns)} turn(s), last at
 <span class="mono">{esc(clock(thread.last_at))}</span> - run
 <span class="mono">{esc(thread.run_id)}</span>{runs_note}.</p>
 {waiting}
 <div class="messages">{bubbles}</div>
 {reply}
-{attach_form}
 </div>"""
         # No meta refresh: the script appends what is new, which keeps the composer and the
         # person's place in the conversation (#366). Without the script the page is what it was.
