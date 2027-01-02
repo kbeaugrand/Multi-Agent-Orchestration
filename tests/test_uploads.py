@@ -210,3 +210,63 @@ class UploadRouteTest(unittest.TestCase):
         ])
         self.assertEqual(status, 413)
         self.assertEqual(self.store.stored, [])
+
+
+class RenderingTest(unittest.TestCase):
+    """What the conversation shows, and what it will serve (#372, slice 4)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.workspace = Path(self._tmp.name) / "workspace"
+        self.run_dir = self.workspace / "runs" / "r1"
+        self.run_dir.mkdir(parents=True)
+        transcript = Transcript(self.run_dir / "console.log")
+        transcript.append("person", {"type": "message", "text": "look at these"})
+        transcript.append("person", {"type": "attachment", "key": "r1/id-shot.png",
+                                     "name": "shot.png", "size": 2048,
+                                     "content_type": "image/png"})
+        transcript.append("person", {"type": "attachment", "key": "r1/id-notes.pdf",
+                                     "name": "notes.pdf", "size": 1048576,
+                                     "content_type": "application/pdf"})
+        self.store = FakeStore()
+        self.console = Console(self.workspace, attachments=self.store)
+
+    def test_an_image_is_an_image_and_a_file_is_a_link_with_its_size(self):
+        _, page = self.console.render("/chat/r1")
+        self.assertIn('<img src="/chat/r1/attachment/id-shot.png"', page)
+        self.assertIn('alt="shot.png"', page)
+        self.assertIn('href="/chat/r1/attachment/id-notes.pdf"', page)
+        self.assertIn("notes.pdf", page)
+        self.assertIn("1.0 MB", page)   # a size a person reads, not a byte count
+        self.assertIn("2.0 KB", page)
+
+    def test_the_composer_carries_a_way_to_attach_a_file(self):
+        _, page = self.console.render("/chat/r1")
+        self.assertIn('action="/chat/r1/attach"', page)
+        self.assertIn('enctype="multipart/form-data"', page)
+        self.assertIn('type="file"', page)
+
+    def test_a_console_with_no_bucket_offers_no_attach_control(self):
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"ORCH_S3_ATTACHMENTS_ACCESS_KEY": "",
+                                          "ORCH_S3_ATTACHMENTS_SECRET_KEY": ""}):
+            console = Console(self.workspace)
+            _, page = console.render("/chat/r1")
+        # The stylesheet mentions file inputs on every page; the control is what must be absent.
+        self.assertNotIn('class="attach"', page)
+
+    def test_only_files_this_conversation_names_are_served(self):
+        class Serving(FakeStore):
+            def fetch(self, key: str) -> bytes:
+                return b"bytes-of-" + key.encode()
+
+        console = Console(self.workspace, attachments=Serving())
+        found = console.attachment("r1", "id-shot.png")
+        self.assertIsNotNone(found)
+        content_type, payload = found
+        self.assertEqual(content_type, "image/png")
+        self.assertEqual(payload, b"bytes-of-r1/id-shot.png")
+        self.assertIsNone(console.attachment("r1", "someone-elses.png"))
+        self.assertIsNone(console.attachment("r2", "id-shot.png"))
