@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import secrets
 import sys
 import time
@@ -108,7 +109,12 @@ def submit(queue_dir: Path, request: ContainerRequest) -> str:
         for name, value in secret_env.items():
             path = secrets_dir / f"{request_id}-{name}"
             try:
-                path.write_text(str(value), encoding="utf-8")
+                # Created with its final mode, never chmod-ed afterwards (#407): `write_text`
+                # creates the file with the umask, so a credential sat world-readable for the
+                # instant between the write and the `chmod`. One open() with 0600 has no window.
+                descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    handle.write(str(value))
             except PermissionError as exc:
                 raise QueueError(
                     f"the credential for {name} cannot be written to {secrets_dir}: the directory "
@@ -116,7 +122,7 @@ def submit(queue_dir: Path, request: ContainerRequest) -> str:
                     "orchestrator and the trigger, so that directory is created writable by both; "
                     "one left over from an older version has to be removed."
                 ) from exc
-            path.chmod(0o600)
+            os.chmod(path, 0o600)  # a pre-existing file may have been wider
             files[name] = str(path)
         payload["secret_env_files"] = files
     target = requests / f"{request_id}.json"

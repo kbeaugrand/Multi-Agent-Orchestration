@@ -238,6 +238,37 @@ class SecretHandoverTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), "MINTEDSECRET")
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+    def test_a_credential_is_never_briefly_world_readable(self) -> None:
+        """A credential file is created with its final mode (#407).
+
+        `write_text` then `chmod` leaves a window where the file exists with the umask - a
+        credential readable by every user of the box for an instant. The file is now created by
+        one open() with 0600, so the mode is never wider than it ends up. This test watches the
+        open() itself, because a race of that length cannot be caught by looking afterwards.
+        """
+        from unittest import mock
+
+        import orchestra.queue as queue_module
+        from orchestra.queue import submit
+
+        seen: list[int] = []
+        real_open = queue_module.os.open
+
+        def watching(path, flags, mode=0o777):
+            seen.append(mode)
+            return real_open(path, flags, mode)
+
+        with tempfile.TemporaryDirectory() as folder:
+            queue_dir = Path(folder)
+            request = ContainerRequest(
+                unit_id="u1", image="python:3.12-slim", argv=["python", "-c", "print(1)"],
+                secret_env={"ORCH_S3_SECRET_KEY": "MINTEDSECRET"},
+            )
+            with mock.patch.object(queue_module.os, "open", watching):
+                submit(queue_dir, request)
+        self.assertTrue(seen, "the credential was not written through an explicit open()")
+        self.assertEqual(set(seen), {0o600}, "a credential file was opened with a wider mode")
+
     def test_the_secrets_directory_is_shared_but_not_readable_or_listable(self) -> None:
         """Two uids write to the queue volume; the credentials directory serves both (#211).
 
@@ -283,9 +314,11 @@ class SecretHandoverTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             queue_dir = Path(folder)
             (queue_dir / "secrets").mkdir()
+            import orchestra.queue as queue_module
+
             refused = PermissionError(13, "Permission denied")
-            with mock.patch.object(Path, "chmod", side_effect=OSError(1, "not owner")), \
-                    mock.patch.object(Path, "write_text", side_effect=refused), self.assertRaises(QueueError) as caught:
+            with mock.patch.object(queue_module.os, "open", side_effect=refused), \
+                    self.assertRaises(QueueError) as caught:
                 submit(
                     queue_dir,
                     ContainerRequest(
