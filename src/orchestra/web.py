@@ -411,6 +411,14 @@ a.thread:hover { border-color: #2b303c; background: #151a23; text-decoration: no
 .said-file a { color: #8ab4ff; }
 .shot img { display: block; max-width: 100%; max-height: 320px; border-radius: 10px;
             border: 1px solid #23262f; }
+.starting { display: flex; gap: 14px; align-items: flex-start; padding: 14px 16px;
+  border-radius: 12px; border: 1px solid #1d3f52; background: #0d2230; color: #cfe8ff; }
+.starting strong { display: block; font-size: 15px; color: #e6f3ff; margin-bottom: 3px; }
+.starting p { margin: 0; font-size: 13px; color: #9dc4dd; }
+.spinner { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%;
+  border: 2px solid #2b4b60; border-top-color: #7dd3fc; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 .asking { margin: 0; padding: 9px 14px; border-radius: 10px; background: #251f10;
           border: 1px solid #4d3d1f; color: #ffd479; font-size: 13px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -1844,21 +1852,34 @@ going has to finish first.</p>"""
             # The run is over, and the box stays exactly where it was: same form, same route,
             # same field. What changes is what the console does with the message - it starts the
             # next run of this conversation (#379). Kevin: "comme si rien n'avait changé".
-            finished = not self._run_is_running(head)
-            hint = ("This run has finished: what you send here starts the next one in this "
-                    "conversation." if finished else
-                    "This run is still going, but it was started without a console: what you "
-                    "send here starts the next one in this conversation.")
+            # No sentence under the box: the owner asked for it gone (#395). A person does not
+            # need the machinery explained, they need to see that something is happening - which
+            # is the banner below, while the next run is being picked up.
+            running_now = self._run_is_running(head)
+            hint = "" if running_now else (
+                "This run was started without a console: what you send here starts the next one "
+                "in this conversation."
+            )
             reply = self._composer(head, hint=hint)
         else:
             reply = ('<p class="hint">This run has finished, and this console has no queue, so it '
                      'cannot start another one.</p>')
-        running = self._run_is_running(head) or self._continuation_pending(head)
+        pending_run = self._continuation_pending(head)
+        starting = (
+            '<div class="starting" role="status" aria-live="polite">'
+            '<span class="spinner" aria-hidden="true"></span>'
+            "<div><strong>Starting the run</strong>"
+            "<p>Your message is in. The team is picking it up now; this page follows the "
+            "conversation on its own.</p></div></div>"
+            if pending_run else ""
+        )
+        running = self._run_is_running(head) or pending_run
         body = f"""<div class="chatpage convo" data-run="{esc(head)}" data-live="{1 if running else 0}">
 <p class="crumbs"><a href="/">All conversations</a> - {len(thread.turns)} turn(s), last at
 <span class="mono">{esc(clock(thread.last_at))}</span> - run
 <span class="mono">{esc(thread.run_id)}</span>{runs_note}.</p>
 {waiting}
+{starting}
 <div class="messages">{bubbles}</div>
 {reply}
 </div>"""
