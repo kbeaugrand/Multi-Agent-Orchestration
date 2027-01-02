@@ -80,14 +80,24 @@ class SupervisorError(RuntimeError):
     """Raised when the run cannot be started at all, with the reason to show a person."""
 
 
-def write_control(config: Config, task: str) -> Path:
-    """The one thing the lead reads: what to do, and which conversation it belongs to."""
+def write_control(config: Config, task: str, attachments: Any = ()) -> Path:
+    """The one thing the lead reads: what to do, and which conversation it belongs to.
+
+    A file attached to the first message (#415) is named here rather than copied: the lead
+    fetches it into `runs/<run>/inputs/` when it starts, so the bytes reach the run the same way
+    a file shared during a run does.
+    """
     run_dir = config.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / CONTROL_FILE
     path.write_text(
         json.dumps(
-            {"task": task, "run_id": config.run_id, "chat_session": config.chat_session},
+            {
+                "task": task,
+                "run_id": config.run_id,
+                "chat_session": config.chat_session,
+                "attachments": list(attachments or ()),
+            },
             indent=2,
         ),
         encoding="utf-8",
@@ -169,7 +179,7 @@ def _store_env(config: Config) -> dict[str, str]:
     }
 
 
-def supervise(config: Config, task: str) -> int:
+def supervise(config: Config, task: str, attachments: Any = ()) -> int:
     """Create the run, start its lead, wait, record, and exit with the run's code."""
     from .queue import submit
 
@@ -204,7 +214,7 @@ def supervise(config: Config, task: str) -> int:
             file=sys.stderr,
         )
         return EXIT_REFUSED
-    write_control(config, task)
+    write_control(config, task, attachments)
     # Say the number before it matters: a person who is about to lose a run at minute 15
     # should have read it at minute 0 (#187).
     print(
@@ -555,7 +565,7 @@ def run_lead(config: Config) -> int:
         print(f"lead: {exc}", file=sys.stderr)
         return EXIT_FAILED
     task = str(control["task"])
-    lead = Lead(config, task)
+    lead = Lead(config, task, attachments=control.get("attachments") or ())
     try:
         result = lead.execute()
     except RunStopped as exc:

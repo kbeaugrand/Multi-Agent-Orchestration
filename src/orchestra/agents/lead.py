@@ -367,6 +367,18 @@ class Mailbox:
                  f"{_one_line(content_type, 100) or 'unknown type'}) is in the run at {path}")
         return self._add(f"The person shared a file while you were working: {where}", key)
 
+    def attach(
+        self, name: str, path: str, size: int, content_type: str, *, key: str = ""
+    ) -> bool:
+        """The person attached a file to the request itself (#415).
+
+        The line carries the path inside the run, never the bucket key: the lead's model can
+        read a file, not a credential to fetch one.
+        """
+        where = (f"{_one_line(name, 200)} ({_human_size(size)}, "
+                 f"{_one_line(content_type, 100) or 'unknown type'}) is in the run at {path}")
+        return self._add(f"The person attached a file to this request: {where}", key)
+
     def drain(self) -> list[str]:
         """Everything not handed over yet, oldest first. The mailbox is empty afterwards."""
         with self._lock:
@@ -379,9 +391,12 @@ class Mailbox:
 
 
 class Lead:
-    def __init__(self, config: Config, task: str) -> None:
+    def __init__(self, config: Config, task: str, attachments: Any = ()) -> None:
         self.config = config
         self.task = task
+        #: Files the person attached to the first message (#415), taken into the run's inputs
+        #: before the first prompt so the task can name them.
+        self.start_attachments = tuple(attachments or ())
         self.sandbox = open_sandbox(config.workspace, config.inputs, config.write_quota_mb * 1024 * 1024)
         self.artifacts = ArtifactStore(self.sandbox)
         self.provider = build_provider(config)
@@ -2509,6 +2524,58 @@ class Lead:
                 {"type": "say", "text": f"Kept {target.name} in the run's inputs."}
             )
 
+    def _take_start_attachments(self) -> None:
+        """Bring the files attached to the first message into this run's inputs (#415).
+
+        The same destination and the same rules as a file shared during a run: the bytes land in
+        `runs/<run>/inputs/`, the lead's model is told the path inside the run, and the bucket
+        key never reaches a prompt. A file that cannot be taken is recorded and skipped - the
+        task can still be done without it, and stopping the run over it would lose the request.
+        """
+        if not self.start_attachments:
+            return
+        from ..attachments import AttachmentRefused, AttachmentStore, take_pending
+        from ..publish import PublishError
+
+        try:
+            store = AttachmentStore.from_env(dict(os.environ))
+        except PublishError as exc:
+            self.log.emit("attachment_refused", f"no attachments bucket: {exc}")
+            return
+        if store is None:
+            self.log.emit(
+                "attachment_refused",
+                "this deployment has no attachments bucket: set ORCH_S3_ATTACHMENTS_ACCESS_KEY",
+            )
+            return
+        for entry in self.start_attachments:
+            if not isinstance(entry, dict):
+                continue
+            key = str(entry.get("key") or "")
+            try:
+                size = int(entry.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            try:
+                target = take_pending(
+                    store,
+                    key,
+                    str(entry.get("name") or "file"),
+                    size,
+                    self.config.workspace / self.run_dir / "inputs",
+                )
+            except (AttachmentRefused, PublishError, OSError) as exc:
+                self.log.emit("attachment_refused", f"{key}: {exc}")
+                continue
+            self.log.emit("attachment", f"{target.name} -> {target}")
+            self._mailbox().attach(
+                target.name,
+                str(target),
+                size,
+                str(entry.get("content_type") or ""),
+                key=f"attachment:{key}",
+            )
+
     def _status(self, step: str, *, critical: bool = False, **context: Any) -> str:
         """One short sentence about where the run is, when the moment deserves it (#259)."""
         line = getattr(self, "_status_line", None)
@@ -2822,6 +2889,7 @@ class Lead:
 
     def execute(self) -> dict[str, Any]:
         """Run the task, and make sure a stop still leaves the books closed."""
+        self._take_start_attachments()
         self._install_stop_handlers()
         try:
             result = self._execute()

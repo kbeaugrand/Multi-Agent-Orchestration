@@ -172,7 +172,7 @@ class ChatStartsRunTest(unittest.TestCase):
         )
         during: list[dict[str, object]] = []
 
-        def fake_supervise(config: Config, task: str) -> int:
+        def fake_supervise(config: Config, task: str, attachments: object = ()) -> int:
             # The page following this task reads this record while the run is going: a record
             # written only at the end would hand over a conversation that is already over.
             during.append(json.loads((self.queue / "tasks" / "done" / "t1.json").read_text()))

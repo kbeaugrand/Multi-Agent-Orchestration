@@ -216,6 +216,43 @@ def take_attachment(
             f"the attachment {key!r} is not under this run's prefix ({prefix}); a run does not "
             "read another run's files"
         )
+    return _take(store, key, name, size, target_dir)
+
+
+#: Where a file attached to a request that has not started waits for its run (#415).
+PENDING = "pending"
+
+
+def take_pending(
+    store: AttachmentStore,
+    key: str,
+    name: str,
+    size: int,
+    target_dir: Path,
+) -> Path:
+    """Bring a file attached before the run existed into its inputs (#415).
+
+    A person can attach a file to the request that starts a run, and there is no run id to key
+    it under until the supervisor mints one, so the console stashes it under ``pending/``. The
+    prefix is checked for the same reason the run prefix is: a key that is not under ``pending/``
+    belongs to a run, and a run does not read another run's files.
+    """
+    if not str(key).startswith(f"{PENDING}/"):
+        raise AttachmentRefused(
+            f"the attachment {key!r} is not under {PENDING}/; only a file attached to a request "
+            "that has not started can be taken this way"
+        )
+    return _take(store, key, name, size, target_dir)
+
+
+def _take(
+    store: AttachmentStore,
+    key: str,
+    name: str,
+    size: int,
+    target_dir: Path,
+) -> Path:
+    """Fetch one announced file into a run's inputs, refusing what does not match."""
     data = store.fetch(key)
     if size and len(data) != size:
         raise AttachmentRefused(
