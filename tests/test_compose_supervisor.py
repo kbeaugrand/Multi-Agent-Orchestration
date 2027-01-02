@@ -198,6 +198,22 @@ class TriggerNamesTest(unittest.TestCase):
         self.assertNotIn("\n  memory-curator:", self.text)
         self.assertNotIn("ORCH_CURATION_DIR", self.text)
 
+    def test_the_thing_that_turns_a_console_task_into_a_run_is_in_the_default_stack(self) -> None:
+        """#395: the console is in the default profile, so its consumer must be too.
+
+        It was demo-only, and `docker compose up` then gave a page whose composer queued a task
+        nobody consumed: a person typed, their message appeared, and no run ever started.
+        """
+        service = block(self.text, "run-supervisor")
+        self.assertNotIn("profiles:", service, "run-supervisor is not in the default stack")
+        self.assertIn("orchestra.entrypoints.console_runs", service)
+        self.assertIn("ORCH_CONSOLE_TASKS: /tasks", service)
+        # The environment comes from the anchor the run services share, not by repetition.
+        self.assertIn("<<: *demo-environment", service)
+        demo = self.text.split("environment: &demo-environment", 1)[1]
+        self.assertIn("ORCH_VAULT_URL:", demo.split("ORCH_LEAD_NETWORKS", 1)[0])
+        self.assertIn("ORCH_NEO4J_URL:", demo.split("ORCH_LEAD_NETWORKS", 1)[0])
+
     def test_the_lead_is_told_which_networks_it_may_join(self) -> None:
         demo = block(self.text, "orchestra")
         llm = block(self.text, "orchestra-llm")

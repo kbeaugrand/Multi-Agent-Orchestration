@@ -454,7 +454,10 @@ class StartRunServiceTest(unittest.TestCase):
         # (#260). This assertion used to hold the broken form.
         self.assertIn('entrypoint: ["python", "-m", "orchestra.entrypoints.console_runs"]', service)
         self.assertIn("<<: *orchestra", service)  # the same image, mounts and credentials
-        self.assertIn('profiles: ["demo"]', service)
+        # It used to be demo-only, and the console - which is in the default stack - then wrote
+        # tasks nobody consumed: the person typed, and no run started (#395).
+        self.assertNotIn("profiles:", service)
+        self.assertIn("<<: *demo-environment", service)
 
     def test_the_console_writes_the_inbox_and_nothing_else_in_the_queue(self) -> None:
         console = block(self.text, "console")

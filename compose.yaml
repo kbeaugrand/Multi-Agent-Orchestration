@@ -1241,7 +1241,10 @@ services:
   # would be a different, larger thing, and the page says "one at a time" rather than pretending.
   run-supervisor:
     <<: *orchestra
-    profiles: ["demo"]
+    # No profile: the console is in the default stack, and this is the only thing that turns the
+    # task it writes into a run (#395). It used to be demo-only, so `docker compose up` gave a
+    # page whose composer queued a task nobody consumed: a person typed, their message appeared,
+    # and no run ever started. A front door with no one behind it is worse than no front door.
     # `entrypoint`, not `command`, for the same reason as `mcp-publisher`: the image already runs
     # `python -m orchestra`, and a command would be appended to it.
     entrypoint: ["python", "-m", "orchestra.entrypoints.console_runs"]
@@ -1266,8 +1269,19 @@ services:
       - type: volume
         source: runtasks
         target: /tasks
+    # The environment a run needs, because this is the process that starts one (#395). Without
+    # it the lead would come up with no vault, no graph and no store, and fail on its first
+    # unit - which looks exactly like "the run never started".
     environment:
+      <<: *demo-environment
       ORCH_CONSOLE_TASKS: /tasks
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
+      neo4j: {condition: service_started}
+      openbao: {condition: service_started}
+      seaweedfs: {condition: service_started}
+      trigger: {condition: service_started}
+      webproxy: {condition: service_started}
 volumes:
   # The workspace itself: runs, chat history, skills, memory, MCP manifests, the profile
   # files and the catalog. A named volume rather than a directory on the machine, so the
