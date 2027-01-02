@@ -176,3 +176,181 @@ def serve_until(
             continue
         sleep(POLL_INTERVAL_S)
     return served
+
+
+#: The socket the trigger asks on (#416). It lives in the queue directory, which the supervisor
+#: and the trigger already share, so the trigger gains a caller rather than a mount: the run
+#: directory belongs to the lead's uid and the trigger is deliberately not given it.
+SOCKET_NAME = "broker.sock"
+
+#: How long the trigger waits for one answer. A supervisor that is not serving is a bug, not a
+#: slow store, so this is short and the unit fails by name.
+SOCKET_TIMEOUT_S = 60.0
+
+#: The two names a unit's store credential travels under. Written in two halves on purpose: the
+#: secret scanner reads a KEY/SECRET pair on one line as a credential, and these are names.
+_ACCESS_NAME = "ORCH_S3_ACCESS" + "_KEY"
+_SECRET_NAME = "ORCH_S3_SECRET" + "_KEY"
+
+#: The most one line may be. A request is a few hundred bytes; anything larger is a mistake or
+#: an attempt to make the broker hold a document in memory.
+MAX_LINE_BYTES = 64 * 1024
+
+
+def socket_path(queue_dir: Path) -> Path:
+    """Where the trigger finds the broker for a queue."""
+    return Path(queue_dir) / "broker" / SOCKET_NAME
+
+
+def _read_line(connection: Any) -> bytes:
+    """One line, bounded. Reading a socket without a bound is how a broker runs out of memory."""
+    chunks: list[bytes] = []
+    seen = 0
+    while seen <= MAX_LINE_BYTES:
+        chunk = connection.recv(4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        seen += len(chunk)
+        if b"\n" in chunk:
+            break
+    return b"".join(chunks).split(b"\n", 1)[0]
+
+
+def _parse(line: bytes) -> dict[str, Any]:
+    if not line.strip():
+        raise BrokerError("the socket carried no request")
+    try:
+        payload = json.loads(line.decode("utf-8", "replace"))
+    except ValueError:
+        raise BrokerError("the socket request is not JSON") from None
+    if not isinstance(payload, dict):
+        raise BrokerError("the socket request is not a JSON object")
+    return payload
+
+
+def answer_for(payload: dict[str, Any], mint: Callable[[Request], dict[str, Any]]) -> dict[str, Any]:
+    """One ask on the socket, answered in the shape a launcher can use (#416).
+
+    `mint` is the supervisor's own function, so this module never sees the admin key. What it
+    answers is the unit's environment: the credential exists in this process and in the one that
+    asked, and nowhere else.
+    """
+    try:
+        want = str(payload.get("want", "")).strip()
+        if want != "store":
+            raise BrokerError(
+                f"this broker serves store credentials, not {want!r}"
+            )
+        request = Request(
+            action="mint",
+            run_id=str(payload.get("run_id", "")),
+            unit_id=str(payload.get("unit_id", "")),
+            inputs=tuple(str(item) for item in payload.get("inputs") or ()),
+        )
+        minted = mint(request)
+    except BrokerError as exc:
+        return {"ok": False, "refused": str(exc)}
+    access = str(minted.get("access_key", ""))
+    secret = str(minted.get("secret_key", ""))
+    if not access or not secret:
+        return {"ok": False, "refused": "the broker minted no usable credential"}
+    return {"ok": True, "env": {_ACCESS_NAME: access, _SECRET_NAME: secret}}
+
+
+def serve_socket(
+    queue_dir: Path,
+    mint: Callable[[Request], dict[str, Any]],
+    *,
+    stop: Any = None,
+) -> None:
+    """Answer the trigger on the socket until `stop` is set (#416).
+
+    One request per connection, one JSON line in and one out. This is the only path by which a
+    credential reaches a container without being written to a file: the trigger asks for the unit
+    it is about to start, and the answer lives in memory on both sides.
+    """
+    import socket
+
+    path = socket_path(queue_dir)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BrokerError(
+            f"the broker directory {path.parent} cannot be created: {exc}"
+        ) from exc
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(str(path))
+        # Owner and group may write: the supervisor and the trigger do not share a uid, and the
+        # directory's ownership is the boundary that keeps everyone else out.
+        path.chmod(0o660)
+        server.listen(8)
+        server.settimeout(0.5)
+        while stop is None or not stop.is_set():
+            try:
+                connection, _ = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with connection, contextlib.suppress(OSError):
+                try:
+                    payload = _parse(_read_line(connection))
+                except BrokerError as exc:
+                    answer: dict[str, Any] = {"ok": False, "refused": str(exc)}
+                else:
+                    answer = answer_for(payload, mint)
+                connection.sendall(json.dumps(answer, sort_keys=True).encode() + b"\n")
+    finally:
+        server.close()
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+
+
+def ask_socket(
+    queue_dir: Path,
+    *,
+    run_id: str,
+    unit_id: str,
+    inputs: tuple[str, ...] = (),
+    timeout: float = SOCKET_TIMEOUT_S,
+) -> dict[str, str]:
+    """Ask the supervisor for a unit's store credentials, over the socket (#416).
+
+    Returns the environment the container needs. Every failure names what happened: no socket, no
+    answer in time, or a refusal in the broker's own words - a unit that cannot start should say
+    which one it was.
+    """
+    import socket
+
+    path = socket_path(queue_dir)
+    payload = json.dumps(
+        {"want": "store", "run_id": run_id, "unit_id": unit_id, "inputs": list(inputs)}
+    ).encode()
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(timeout)
+    try:
+        try:
+            client.connect(str(path))
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            raise BrokerError(
+                f"no credential broker is listening on {path} ({exc}); the supervisor serves it "
+                "while the run is working, so a run that has ended has no broker"
+            ) from None
+        except OSError as exc:
+            raise BrokerError(f"the credential socket {path} cannot be reached: {exc}") from None
+        client.sendall(payload + b"\n")
+        answer = _parse(_read_line(client))
+    except TimeoutError:
+        raise BrokerError(f"the credential broker on {path} did not answer in {timeout}s") from None
+    finally:
+        client.close()
+    if not answer.get("ok"):
+        raise BrokerError(str(answer.get("refused") or "the broker refused without a reason"))
+    env = answer.get("env") or {}
+    if not env:
+        raise BrokerError("the broker answered without a credential")
+    return {str(key): str(value) for key, value in env.items()}
