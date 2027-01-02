@@ -681,6 +681,21 @@ FOOTER = ('<footer>Read-only view of the append-only catalog. Nothing on this pa
 START_WAIT_S = 120
 
 
+def _header_safe(value: str, limit: int = 120) -> str:
+    """A value that goes into a response header, made unable to end the header (#402).
+
+    A filename or a run id arrives in the URL, and a URL can carry `%0d%0a`: unquoted, that is a
+    carriage return and a line feed inside `Content-Disposition` or `Location`, which is a second
+    header written by whoever sent the link. Everything outside a small allowlist is replaced
+    rather than escaped, because a header value has no escaping mechanism worth relying on.
+    """
+    kept = "".join(
+        character if character.isalnum() or character in " ._-()" else "_"
+        for character in str(value or "")
+    )
+    return kept.strip()[:limit] or "file"
+
+
 def _conversation_matches(conversation: Any, wanted: str) -> bool:
     """Whether a conversation is about what the person typed in the box at the top (#393).
 
@@ -3588,7 +3603,7 @@ class _Handler(BaseHTTPRequestHandler):
             )
             if accepted:
                 self.send_response(303)
-                self.send_header("Location", f"/chat/{urllib.parse.quote(run_id)}")
+                self.send_header("Location", f"/chat/{_header_safe(urllib.parse.quote(run_id))}")
                 self.send_header("Content-Length", "0")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
@@ -3714,7 +3729,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Content-Disposition", f'inline; filename="{tail}"')
+            self.send_header(
+                "Content-Disposition", f'inline; filename="{_header_safe(tail)}"'
+            )
             self.send_header("Cache-Control", "private, max-age=60")
             self.end_headers()
             self.wfile.write(payload)

@@ -324,3 +324,25 @@ class DownloadRouteTest(unittest.TestCase):
     def test_a_file_the_conversation_never_names_is_not_served(self):
         status, _, _ = self.get("/chat/r1/attachment/id-other.png")
         self.assertEqual(status, 404)
+
+    def test_a_name_in_the_url_cannot_write_another_header(self):
+        """A URL can carry %0d%0a, and unquoted that is a second header (#402).
+
+        `Content-Disposition: inline; filename="<the name>"` used to take the name from the path
+        as it arrived. CodeQL calls it `py/http-response-splitting`, and it is right: whoever
+        sends the link chooses the headers. The name is now reduced to characters that cannot end
+        a header, so the answer carries the one header this route writes.
+        """
+        injected = "/chat/r1/attachment/id-shot.png%0d%0aSet-Cookie:%20taken=1"
+        request = urllib.request.Request(f"{self.base}{injected}")  # noqa: S310
+        try:
+            with urllib.request.urlopen(request) as answer:  # noqa: S310
+                headers = answer.headers
+        except urllib.error.HTTPError as exc:
+            headers = exc.headers
+        # Whatever the answer, the injected header is not there, and the one header this route
+        # writes carries a name that cannot end it.
+        self.assertIsNone(headers.get("Set-Cookie"))
+        disposition = headers.get("Content-Disposition", "")
+        self.assertNotIn("\r", disposition)
+        self.assertNotIn("\n", disposition)
