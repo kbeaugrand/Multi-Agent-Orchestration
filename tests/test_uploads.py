@@ -241,11 +241,19 @@ class RenderingTest(unittest.TestCase):
         self.assertIn("1.0 MB", page)   # a size a person reads, not a byte count
         self.assertIn("2.0 KB", page)
 
-    def test_the_composer_carries_a_way_to_attach_a_file(self):
-        _, page = self.console.render("/chat/r1")
-        self.assertIn('action="/chat/r1/attach"', page)
-        self.assertIn('enctype="multipart/form-data"', page)
-        self.assertIn('type="file"', page)
+    def test_the_composer_carries_the_only_way_to_attach_a_file(self):
+        """One box, and a + inside it (#389). Kevin: no separate Choose File / Attach form."""
+        queue = Path(self.workspace) / "queue"
+        queue.mkdir(exist_ok=True)
+        console = Console(self.workspace, queue_dir=queue, attachments=self.store)
+        _, page = console.render("/chat/r1")
+        composer = page.split('class="composer sticky"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('class="plus"', composer)
+        self.assertIn('type="file"', composer)
+        self.assertIn('name="file"', composer)
+        # The script sends the file to the attach route, which the form no longer names.
+        self.assertIn('getAttribute("action") + "/attach"', page)
+        self.assertNotIn('class="attach"', page)
 
     def test_a_console_with_no_bucket_offers_no_attach_control(self):
         from unittest import mock
@@ -256,6 +264,7 @@ class RenderingTest(unittest.TestCase):
             _, page = console.render("/chat/r1")
         # The stylesheet mentions file inputs on every page; the control is what must be absent.
         self.assertNotIn('class="attach"', page)
+        self.assertNotIn('class="plus"', page)
 
     def test_only_files_this_conversation_names_are_served(self):
         class Serving(FakeStore):
