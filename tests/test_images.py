@@ -146,7 +146,12 @@ class StageTest(unittest.TestCase):
                 for url in re.findall(r"https?://[^\s\"']+", stage)
             }
 
-        carrying = [name for name, stage in self.stages.items() if "download.docker.com" in hosts(stage)]
+        # Equality, not containment: a hostname is compared as a whole, which is the only
+        # comparison that cannot be satisfied by a lookalike.
+        carrying = [
+            name for name, stage in self.stages.items()
+            if any(host == "download.docker.com" for host in hosts(stage))
+        ]
         self.assertEqual(carrying, ["trigger"])
 
     def test_the_console_stage_carries_no_agent_runtime(self) -> None:
