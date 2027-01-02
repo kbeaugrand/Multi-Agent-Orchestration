@@ -126,18 +126,24 @@ CHAT_JS = """
       var token = form.querySelector("input[name=csrf]");
       if (token) { body.set("csrf", token.value); }
       fetch(form.getAttribute("action"), {method: "POST", body: body,
-             headers: {"Content-Type": "application/x-www-form-urlencoded"}})
+             headers: {"Content-Type": "application/x-www-form-urlencoded",
+                       "Accept": "application/json"}})
         .then(function (response) {
           if (response.ok || response.redirected) {
             field.value = "";
             if (note) { note.textContent = ""; }
             poll();
           } else {
-            return response.text().then(function (html) {
+            // The console answers a refusal as data (#386). Guessing from the page told the
+            // person "this run has no console" for every refusal, because every page contains
+            // that phrase in its own script.
+            return response.json().then(function (data) {
               if (note) {
                 note.textContent = "The message was not sent. "
-                  + (html.indexOf("no console") >= 0 ? "This run has no console." : "Try again.");
+                  + ((data && data.reason) ? data.reason : "The console did not say why.");
               }
+            }).catch(function () {
+              if (note) { note.textContent = "The message was not sent: the console did not say why."; }
             });
           }
         })
@@ -737,6 +743,9 @@ class Console:
         client = ConsoleClient(path)
         try:
             client.connect()
+        except ConsoleLinkError:
+            return  # the file is a leftover: nothing to tell
+        try:
             client.send(message)
         except (ConsoleLinkError, OSError):
             return
@@ -934,6 +943,12 @@ class Console:
         client = ConsoleClient(path)
         try:
             client.connect()
+        except ConsoleLinkError:
+            # The socket file is there and nothing answers: a run that ended left it behind. That
+            # is the same situation as no socket at all, so the conversation continues rather than
+            # the person's message being refused (#386).
+            return self._continue_conversation(run_id=run_id, text=said)
+        try:
             client.send(message)
             # The console has one seat. A terminal already holding it answers with a refusal,
             # and a page that closed the socket without reading would report a delivery that
@@ -1340,25 +1355,35 @@ start from - that is <a href="/">the conversation</a>.</p>
         said = self._task_text(task_id)
         record = self._task_record(task_id)
         if record is not None and str(record.get("error") or ""):
-            body = f"""<h2>That run could not start</h2>
+            # The frame is the chat's, not the flight deck's: a person who just sent their first
+            # message is in a conversation, not in a deployment view (#387). The catalog footer
+            # and the Diagnostics tab were the visible signs that this page had the wrong frame.
+            body = f"""<div class="chatpage">
+<p class="crumbs"><a href="/">All conversations</a></p>
+<h2>That run could not start</h2>
 <p class="pill warn">The supervisor refused this task.</p>
 <p class="muted">{esc(str(record.get("error")))}</p>
 <p class="muted">Your message was: <span class="mono">{esc(said)}</span></p>
-<p><a href="/">Back to the flight deck</a></p>"""
-            return Page("Run not started", body, "home")
+</div>"""
+            return Page("Run not started", body, "chat")
         if record is not None and str(record.get("run_id") or ""):
             run_id = str(record["run_id"])
-            body = f"""<h2>Your run is going</h2>
+            body = f"""<div class="chatpage">
+<p class="crumbs"><a href="/">All conversations</a></p>
+<h2>Your run is going</h2>
 <p class="muted">Your message became run <span class="mono">{esc(run_id)}</span>.</p>
-<p><a href="/chat/{esc(run_id)}">Open the conversation</a></p>"""
-            return Page("Run started", body, "home")
-        body = f"""<h2>Your run is on its way</h2>
+<p><a href="/chat/{esc(run_id)}">Open the conversation</a></p>
+</div>"""
+            return Page("Run started", body, "chat")
+        body = f"""<div class="chatpage">
+<p class="crumbs"><a href="/">All conversations</a></p>
+<h2>Your run is on its way</h2>
 <p class="muted">Your message: <span class="mono">{esc(said)}</span></p>
 <p class="muted">The supervisor has not started it yet. This page refreshes itself and opens
 the conversation as soon as the run exists; one run runs at a time, so a run already going has
 to finish first.</p>
 <p class="muted">Task <span class="mono">{esc(task_id)}</span> is in
-<span class="mono">{esc(str(self.tasks_dir))}</span>.</p>"""
+<span class="mono">{esc(str(self.tasks_dir))}</span>.</p></div>"""
         waited = self._task_age_s(task_id)
         if waited is not None and waited >= START_WAIT_S:
             # Past the bound the page stops following and says what it knows (#350). It does not
@@ -1373,14 +1398,16 @@ to finish first.</p>
                 "one run runs at a time - or the supervisor that starts runs is not running."
             )
             minutes = max(1, int(waited // 60))
-            body = f"""<h2>Your run has not started</h2>
+            body = f"""<div class="chatpage">
+<p class="crumbs"><a href="/">All conversations</a></p>
+<h2>Your run has not started</h2>
 <p class="muted">Your message: <span class="mono">{esc(said)}</span></p>
 <p class="muted">{what} It has been {minutes} minute(s). This page has stopped refreshing:
 <a href="/start/{esc(task_id)}">reload it</a> to look again.</p>
 <p class="muted">Task <span class="mono">{esc(task_id)}</span> is in
 <span class="mono">{esc(str(self.tasks_dir))}</span>.</p>"""
-            return Page("Run not started yet", body, "home")
-        page = Page("Starting your run", body, "home")
+            return Page("Run not started yet", body, "chat")
+        page = Page("Starting your run", body, "chat")
         page.refresh_s = 2
         return page
 
@@ -1549,7 +1576,13 @@ going has to finish first.</p>"""
             for turn in thread.turns
         ) or '<p class="muted">this run has a console log with nothing in it yet</p>'
         reply = ""
-        open_console = (self.workspace / "runs" / head / "console.sock").exists()
+        # A run that ended leaves its socket file behind, so the file alone proves nothing: when the
+        # catalogue says this run is over, the page offers the box that continues the conversation
+        # rather than one that cannot reach anything (#386). A run the catalogue knows nothing
+        # about keeps the old behaviour: the file is all there is to go on.
+        open_console = (self.workspace / "runs" / head / "console.sock").exists() and (
+            not self._run_has_ended(head)
+        )
         if open_console:
             reply = f"""<form method="post" action="/chat/{esc(head)}" class="composer sticky">
   <input type="hidden" name="csrf" value="{esc(self.csrf_token)}" />
@@ -1631,6 +1664,31 @@ inputs, where the units read it.</p>"""
                     f'({esc(human_size(int(attachment.get("size") or 0)))})</span></div>')
         return (f'<div class="said-file"><a href="{url}">{name}</a> '
                 f'<span class="muted">({esc(human_size(int(attachment.get("size") or 0)))})</span></div>')
+
+    def _run_has_ended(self, run_id: str) -> bool:
+        """Whether the catalogue records an end for this run (#386).
+
+        The distinction matters because a finished run leaves its socket behind: a page that
+        trusted the file offered a box whose message could not be delivered.
+        """
+        from .console_stats import _connect
+
+        connection = None
+        try:
+            connection = _connect(self.workspace)
+        except Exception:  # noqa: BLE001 - a page must render whatever the catalogue does
+            return False
+        if connection is None:
+            return False
+        try:
+            row = connection.execute(
+                "SELECT ended_at FROM sessions WHERE id = ?", (run_id,)
+            ).fetchone()
+        except Exception:  # noqa: BLE001
+            return False
+        finally:
+            connection.close()
+        return bool(row) and bool(str(row["ended_at"] or ""))
 
     def _run_is_running(self, run_id: str) -> bool:
         """A conversation that is still going refreshes itself; a finished one does not."""
@@ -3294,6 +3352,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return
+            if self._wants_json():
+                # The page asks for the reason as data. It used to search the HTML for a phrase,
+                # and found that phrase in its own script, so every refusal read the same (#386).
+                self._send(400, "application/json",
+                           json.dumps({"accepted": False, "reason": detail}))
+                return
             page = self.console.page_chat(run_id)
             rendered = self.console._shell(page) if page is not None else "<p>unknown run</p>"
             reason = (
@@ -3324,6 +3388,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, "text/html", page[1].replace("<main>", f"<main>{reason}", 1))
             return
         self._send(404, "text/html", "<p>no such action</p>")
+
+    def _wants_json(self) -> bool:
+        """Whether the caller can read a reason as data, rather than as a page."""
+        return "application/json" in (self.headers.get("Accept") or "")
 
     def _post_attachment(self, route: str, length: int, content_type: str) -> None:
         """Store a file a person shared, then put them back in the conversation (#372)."""
