@@ -220,6 +220,31 @@ moves it, not how a run is tuned.
 | `ORCH_S3_ATTACHMENTS_BUCKET` | `attachments` | Bucket a file shared in a chat is stored in. Pointing it at `pages` is refused at start-up |
 | `ORCH_S3_ATTACHMENTS_ACCESS_KEY` / `ORCH_S3_ATTACHMENTS_SECRET_KEY` | none | The orchestrator's identity on the attachments bucket: read-only, so a run cannot change a file on its way in |
 | `ORCH_S3_ATTACHMENTS_CONSOLE_ACCESS_KEY` / `ORCH_S3_ATTACHMENTS_CONSOLE_SECRET_KEY` | none | The console's identity on that bucket: write and read, and no action on `pages` |
+
+### A file a person shares in a chat (#372)
+
+**Where it lives.** In the `attachments` bucket, under `<run id>/<attachment id>-<clean name>`.
+The console writes it with its own credential; the orchestrator reads it with a credential that
+cannot write. The run id first means everything a run was given can be listed and deleted
+together.
+
+**What it costs.** At most 10 MB per file, and only these types: PNG, JPEG, GIF, WebP, PDF,
+plain text, Markdown, CSV, JSON. The file is stored **twice** once a run takes it: once in the
+bucket (the record, and what the conversation serves) and once in
+`<workspace>/runs/<run>/inputs/`, where the units read it through the mount they already have.
+That copy is the price of the isolation story: a unit never talks to the store, so the bytes have
+to be local to it.
+
+**When the run ends.** Nothing is deleted automatically. The object stays in the bucket and the
+copy stays in the run directory, so an old conversation still shows its image and still serves
+it. To remove a run's files, delete the run's prefix in the bucket (`<run id>/`) and its
+directory under `<workspace>/runs/`. There is no retention policy and no garbage collector yet;
+that is a gap, not a behaviour to rely on.
+
+**Who can read it.** The console serves the bytes on `GET /chat/<run>/attachment/<name>` only
+when a turn of that conversation names the key, so knowing the bucket is not enough. A unit reads
+the local copy and nothing else. The page credentials cannot touch this bucket, and the
+attachments credentials cannot touch `pages`.
 | `ORCH_S3_REGION` | `us-east-1` | Region the client signs with; SeaweedFS does not care, the signature does |
 | `ORCH_S3_TIMEOUT` | `10` | Seconds one store call may take |
 | `ORCH_S3_DEBUG` | unset | Set to anything to log the store client's requests |
