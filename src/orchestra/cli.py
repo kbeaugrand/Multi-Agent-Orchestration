@@ -405,7 +405,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
         # through the publisher, not into a directory of its own (#260).
         print(f"installing {manifest.name} {manifest.version} (operator approval)")
         print(f"  package: {manifest.package or '(ships in the image)'}")
-        print(f"  command: {manifest.command} {' '.join(manifest.args)}")
+        print(f"  command: {manifest.command} {' '.join(_redact_argv(list(manifest.args or [])))}")
         print(f"  secrets: {', '.join(manifest.secrets) or 'none'}")
         requests = _system_mailbox(config.workspace, mcp.REQUESTS_ENV, "requests")
         outcomes = _system_mailbox(config.workspace, mcp.OUTCOMES_ENV, "outcomes")
@@ -1290,6 +1290,44 @@ TALK_DETACHED = "detached"
 TALK_CLOSED = "closed"
 #: The console displayed a final answer. Do not print it a second time.
 TALK_REPLIED = "replied"
+
+
+#: An argument whose *value* is a credential when it follows one of these flags, or when the
+#: flag and the value are joined with `=` (#409).
+SECRET_FLAGS = (
+    "--token", "--api-key", "--apikey", "--key", "--password", "--passwd", "--secret",
+    "--client-secret", "--access-key", "--secret-key",
+)
+SECRET_PREFIXES = ("token=", "api_key=", "apikey=", "password=", "secret=", "key=")
+
+
+def _redact_argv(args: list[str]) -> list[str]:
+    """An MCP server's arguments, with anything that looks like a credential masked (#409).
+
+    `mcp install` prints the command a server will run so the operator can see what they are
+    approving. That command can carry a credential - `--token abc`, `API_KEY=abc` - and the print
+    goes to a terminal, a log, a CI transcript. The shape is masked, the shape is kept: a person
+    still sees which flag was passed.
+    """
+    out: list[str] = []
+    masked_next = False
+    for argument in args:
+        text = str(argument)
+        if masked_next:
+            out.append("***")
+            masked_next = False
+            continue
+        lowered = text.lower()
+        if lowered in SECRET_FLAGS:
+            out.append(text)
+            masked_next = True
+            continue
+        if "=" in text and lowered.split("=", 1)[0] + "=" in SECRET_PREFIXES:
+            name, _, _value = text.partition("=")
+            out.append(f"{name}=***")
+            continue
+        out.append(text)
+    return out
 
 
 def _system_mailbox(workspace: Path, env_name: str, name: str) -> Path:
