@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 import secrets
 from dataclasses import dataclass
+from pathlib import Path
 
 from .publish import PublishError, S3Client, S3Config
 
@@ -170,6 +171,10 @@ class AttachmentStore:
         )
         return cls(S3Client(config))
 
+    def fetch(self, key: str) -> bytes:
+        """The bytes of one shared file. Read-only: this credential cannot change one."""
+        return self.client.get(key)
+
     def store(self, run_id: str, name: str, content_type: str, data: bytes) -> Attachment:
         """Check one file and put it in the bucket. Refuses before it writes anything."""
         kind = (content_type or "").split(";", 1)[0].strip().lower()
@@ -183,3 +188,50 @@ class AttachmentStore:
         )
         self.client.put(attachment.key, data, content_type=kind)
         return attachment
+
+
+def take_attachment(
+    store: AttachmentStore,
+    run_id: str,
+    key: str,
+    name: str,
+    size: int,
+    target_dir: Path,
+) -> Path:
+    """Bring one shared file into a run, and refuse what does not belong to it (#372).
+
+    The lead calls this when the console says a person attached something. Three rules, and the
+    first is the one that matters: the key has to belong to *this* run. The console is the only
+    sender and it builds the key itself, but a run that trusted a key from a message could be
+    handed another run's prefix, and reading another run's files is exactly what the per-run
+    prefixes exist to prevent.
+
+    The size is checked against what was announced, because a file that changed between the
+    message and the fetch is not the file the person shared. The name is cleaned again here: the
+    console cleaned it, and a path built from a message is a path built from data.
+    """
+    prefix = f"{_UNSAFE.sub('-', str(run_id or '')).strip('-.' ) or 'run'}/"
+    if not str(key).startswith(prefix):
+        raise AttachmentRefused(
+            f"the attachment {key!r} is not under this run's prefix ({prefix}); a run does not "
+            "read another run's files"
+        )
+    data = store.fetch(key)
+    if size and len(data) != size:
+        raise AttachmentRefused(
+            f"the attachment arrived as {human_size(len(data))} but was announced as "
+            f"{human_size(size)}"
+        )
+    target_dir = Path(target_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / safe_name(str(key).rsplit("/", 1)[-1] or name)
+    if target.exists():
+        # Never overwrite: two files shared under one name are two files.
+        stem, dot, suffix = target.name.rpartition(".")
+        for index in range(2, 100):
+            candidate = target_dir / (f"{stem}-{index}.{suffix}" if dot else f"{target.name}-{index}")
+            if not candidate.exists():
+                target = candidate
+                break
+    target.write_bytes(data)
+    return target

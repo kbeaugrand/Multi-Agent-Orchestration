@@ -2307,6 +2307,11 @@ class Lead:
 
     def _on_person(self, message: dict[str, Any], session: Any) -> None:
         """A person said something: record it, and hand answers to whoever waits."""
+        if str(message.get("type") or "") == "attachment":
+            # A file the person shared in the conversation (#372). It is fetched into the run's
+            # inputs before the message is recorded, so the run never refers to a file that is
+            # not there yet.
+            self._take_attachment(message)
         self.registry.log(
             "console_message",
             None,
@@ -2314,6 +2319,48 @@ class Lead:
         )
         if getattr(self, "responder", None) is not None:
             self.responder.deliver(message)
+
+    def _take_attachment(self, message: dict[str, Any]) -> None:
+        """Bring a file the person shared into this run's inputs (#372).
+
+        The store copy is the only place the bytes exist until now; the run's units read
+        `<workspace>/runs/<run>/inputs/` through the mount they already have, so the file is
+        fetched once, here, and every unit reads it locally with no credential and no network.
+        """
+        from ..attachments import AttachmentRefused, AttachmentStore, take_attachment
+        from ..publish import PublishError
+
+        key = str(message.get("key") or "")
+        try:
+            store = AttachmentStore.from_env(dict(os.environ))
+        except PublishError as exc:
+            self.log.emit("attachment_refused", f"no attachments bucket: {exc}")
+            return
+        if store is None:
+            self.log.emit(
+                "attachment_refused",
+                "this deployment has no attachments bucket: set ORCH_S3_ATTACHMENTS_ACCESS_KEY",
+            )
+            return
+        try:
+            target = take_attachment(
+                store,
+                str(self.config.run_id),
+                key,
+                str(message.get("name") or "file"),
+                int(message.get("size") or 0),
+                self.config.workspace / self.run_dir / "inputs",
+            )
+        except (AttachmentRefused, PublishError, OSError) as exc:
+            self.log.emit("attachment_refused", f"{key}: {exc}")
+            return
+        self.log.emit("attachment", f"{target.name} -> {target}")
+        console = getattr(self, "console", None)
+        if console is not None:
+            # The person is told the file arrived, in the conversation they are reading.
+            console.notify(
+                {"type": "say", "text": f"Kept {target.name} in the run's inputs."}
+            )
 
     def _status(self, step: str, *, critical: bool = False, **context: Any) -> str:
         """One short sentence about where the run is, when the moment deserves it (#259)."""

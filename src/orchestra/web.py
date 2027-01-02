@@ -689,7 +689,26 @@ class Console:
         Transcript(self.workspace / "runs" / run_id / "console.log").append(
             "person", {"type": "attachment", **attachment.as_dict()}
         )
+        # Tell the run itself, so its lead fetches the file into the run's inputs (#372). The
+        # transcript line above is what keeps the conversation true when no run is listening.
+        self._tell_run(run_id, {"type": "attachment", **attachment.as_dict()})
         return True, attachment.key
+
+    def _tell_run(self, run_id: str, message: dict[str, Any]) -> None:
+        """Best effort: a run that is not listening has already been told by the transcript."""
+        from .console_link import ConsoleClient, ConsoleLinkError
+
+        path = self.workspace / "runs" / run_id / "console.sock"
+        if not path.exists():
+            return
+        client = ConsoleClient(path)
+        try:
+            client.connect()
+            client.send(message)
+        except (ConsoleLinkError, OSError):
+            return
+        finally:
+            client.close()
 
     def _continue_conversation(self, *, run_id: str, text: str) -> tuple[bool, str]:
         """Start the next run of a conversation whose console is closed (#379).
