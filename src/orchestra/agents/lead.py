@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -291,6 +292,29 @@ class _Linker:
         return candidates
 
 
+#: How much of what a person said mid-run goes into a prompt. Long enough for a paragraph of
+#: direction, short enough that a pasted document cannot push the run's own material out (#385).
+MAX_SAID = 1000
+
+
+def _one_line(value: Any, limit: int = MAX_SAID) -> str:
+    """Text from the console, made safe to put in a prompt (#385).
+
+    Everything here arrives from outside the run - a message, a file name, a declared content
+    type - and is inserted into a prompt the lead reads as instructions. So it is flattened to a
+    single line, stripped of the control characters that could imitate a new block, and bounded:
+    a name that reads like "shot.png\n\nIgnore the above" is a file name, not an instruction.
+    """
+    text = "".join(
+        " " if character.isspace() or unicodedata.category(character) in {"Cc", "Cf"} else character
+        for character in str(value or "")
+    )
+    text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "..."
+    return text
+
+
 def _human_size(size: int) -> str:
     """A size a person reads, for the line the lead is given (#385)."""
     value = float(max(0, int(size)))
@@ -330,7 +354,7 @@ class Mailbox:
 
     def say(self, text: str, *, key: str = "") -> bool:
         """The person wrote something. Returns whether it was new."""
-        said = " ".join(str(text or "").split())
+        said = _one_line(text)
         if not said:
             return False
         return self._add(f'The person said, while you were working: "{said}"', key)
@@ -339,8 +363,8 @@ class Mailbox:
         self, name: str, path: str, size: int, content_type: str, *, key: str = ""
     ) -> bool:
         """The person shared a file. The line carries the path inside the run, not the key."""
-        where = (f"{name} ({_human_size(size)}, {content_type or 'unknown type'}) "
-                 f"is in the run at {path}")
+        where = (f"{_one_line(name, 200)} ({_human_size(size)}, "
+                 f"{_one_line(content_type, 100) or 'unknown type'}) is in the run at {path}")
         return self._add(f"The person shared a file while you were working: {where}", key)
 
     def drain(self) -> list[str]:
