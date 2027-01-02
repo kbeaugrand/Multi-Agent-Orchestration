@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .catalog import Catalog, CatalogUnavailable, catalog_path, open_catalog
 from .console_stats import conversation
@@ -225,6 +225,15 @@ CHAT_JS = """
 CSS = """
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
+/* Scrollbars, discreet (#393). The rails and the thread scroll all the time, and three bright
+   bars beside a conversation read as clutter. Thin, dark, and they only brighten under the
+   pointer; the track is the page's own background so nothing draws a box around it. */
+* { scrollbar-width: thin; scrollbar-color: #262b36 transparent; }
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+*::-webkit-scrollbar-thumb { background: #23262f; border-radius: 9px;
+                             border: 2px solid transparent; background-clip: content-box; }
+*::-webkit-scrollbar-thumb:hover { background: #3a4150; background-clip: content-box; }
 body { margin: 0; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
        background: #0f1116; color: #e6e8ee; }
 a { color: #8ab4ff; text-decoration: none; }
@@ -662,6 +671,21 @@ FOOTER = ('<footer>Read-only view of the append-only catalog. Nothing on this pa
 #: not simply in flight: either a run is going and this one is next, or nothing is going to pick
 #: it up. A page that refreshes forever says "wait" and means nothing.
 START_WAIT_S = 120
+
+
+def _conversation_matches(conversation: Any, wanted: str) -> bool:
+    """Whether a conversation is about what the person typed in the box at the top (#393).
+
+    A conversation is searched as a whole - every turn - because what a person remembers is
+    usually something said in the middle of it, not its first line. Its run id is searched too,
+    so a pasted id still finds its conversation.
+    """
+    if wanted in str(getattr(conversation, "run_id", "")).lower():
+        return True
+    return any(
+        wanted in str(getattr(turn, "text", "")).lower()
+        for turn in getattr(conversation, "turns", ())
+    )
 
 
 class Console:
@@ -1260,8 +1284,9 @@ class Console:
 <div class="page">
 <header>
   <h1>{esc(page.title)}</h1>
-  <form class="search" method="get" action="/runs">
-    <input type="search" name="q" placeholder="search runs" aria-label="search runs" />
+  <form class="search" method="get" action="/">
+    <input type="search" name="q" placeholder="search conversations"
+           aria-label="search conversations" />
   </form>
 </header>
 <main>{page.body}</main>
@@ -1697,7 +1722,7 @@ to finish first.</p>
         run_id = str((record or {}).get("run_id") or "")
         return f"/chat/{urllib.parse.quote(run_id)}" if run_id else ""
 
-    def page_chat(self, run_id: str | None = None) -> Page | None:
+    def page_chat(self, run_id: str | None = None, query: str = "") -> Page | None:
         """The conversation a run had with its person (#232), and the front door to one (#354).
 
         Two views of one thing. The front door is an invitation and the list of conversations
@@ -1719,6 +1744,16 @@ to finish first.</p>
                 item for item in conversations(self.workspace)
                 if self._chain(item.run_id)[-1] == item.run_id
             )
+            # The box at the top searches conversations, which is what this page lists (#393).
+            # A run id still matches, so a person who has one can paste it.
+            wanted = parse_qs(query).get("q", [""])[0].strip().lower()
+            if wanted:
+                # Searched across the whole chain, including the messages that continued a run:
+                # those live in the console's link record, not in any transcript (#391, #393).
+                found = tuple(
+                    item for item in found
+                    if _conversation_matches(self._merged(item.run_id) or item, wanted)
+                )
             start = ""
             if self.queue_dir:
                 start = f"""<form method="post" action="/runs/new" class="composer big">
@@ -3229,7 +3264,7 @@ the predicate is on the arrow; the sentence, the source and the state are in the
         if route == "/":
             # The chat is the front door (#354): a person arriving here wants to talk to the
             # team, not to read a dashboard. The flight deck is one click away, at /deck.
-            page = self.page_chat()
+            page = self.page_chat(query=urlparse(path).query)
             assert page is not None  # the list page always renders
             return 200, self._shell(page)
         if route == "/deck":

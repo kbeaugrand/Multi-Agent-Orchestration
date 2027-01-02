@@ -128,6 +128,21 @@ class ChainTest(unittest.TestCase):
         _, page = self.console.render("/chat/r1")
         self.assertIn("and now summarise it", page)
 
+    def test_the_box_at_the_top_searches_conversations(self) -> None:
+        """#393: the header used to send the person to the run list."""
+        _, page = self.console.render("/")
+        self.assertIn('placeholder="search conversations"', page)
+        self.assertIn('action="/"', page)
+        # A word said in the middle of a conversation finds it; a word nobody said does not.
+        self.say("and now summarise it")
+        _, found = self.console.render("/?q=summarise")
+        self.assertIn('class="thread"', found)
+        _, missing = self.console.render("/?q=nothing-like-this")
+        self.assertNotIn('class="thread"', missing)
+        # A pasted run id still finds its conversation.
+        _, by_id = self.console.render("/?q=r1")
+        self.assertIn('class="thread"', by_id)
+
     def test_a_leftover_socket_from_a_finished_run_still_continues(self):
         # A run that ended leaves its socket file behind (#386). The file alone made the console
         # try to talk to nobody, refuse the message, and lose it; the conversation must carry on.
