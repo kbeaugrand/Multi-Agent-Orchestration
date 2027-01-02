@@ -251,6 +251,9 @@ class RenderingTest(unittest.TestCase):
         self.assertIn('class="plus"', composer)
         self.assertIn('type="file"', composer)
         self.assertIn('name="file"', composer)
+        # Several files in one gesture: the composer takes a multiple selection (#372).
+        self.assertIn("multiple", composer)
+        self.assertIn("sendFiles", page)
         # The script sends the file to the attach route, which the form no longer names.
         self.assertIn('getAttribute("action") + "/attach"', page)
         self.assertNotIn('class="attach"', page)

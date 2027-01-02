@@ -228,8 +228,11 @@ The console writes it with its own credential; the orchestrator reads it with a 
 cannot write. The run id first means everything a run was given can be listed and deleted
 together.
 
-**What it costs.** At most 10 MB per file, and only these types: PNG, JPEG, GIF, WebP, PDF,
-plain text, Markdown, CSV, JSON. The file is stored **twice** once a run takes it: once in the
+**What it costs.** At most 10 MB per file, several files per message (the composer takes a
+multiple selection and sends them one after another, each as its own turn), and only these types:
+PNG, JPEG, GIF, WebP, PDF, plain text, Markdown, CSV, JSON. A refusal stops the rest and names the
+file, and the words stay in the box: sending them would attach a set the person did not mean to
+send. The file is stored **twice** once a run takes it: once in the
 bucket (the record, and what the conversation serves) and once in
 `<workspace>/runs/<run>/inputs/`, where the units read it through the mount they already have.
 That copy is the price of the isolation story: a unit never talks to the store, so the bytes have
