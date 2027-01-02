@@ -99,3 +99,37 @@ class ChainTest(unittest.TestCase):
         done.mkdir(parents=True, exist_ok=True)
         (done / "t.json").write_text(json.dumps({"run_id": "r1"}), encoding="utf-8")
         self.assertEqual(self.console._chain("r1"), ["r1"])
+
+    def test_a_leftover_socket_from_a_finished_run_still_continues(self):
+        # A run that ended leaves its socket file behind (#386). The file alone made the console
+        # try to talk to nobody, refuse the message, and lose it; the conversation must carry on.
+        (self.run_dir / "console.sock").write_text("", encoding="utf-8")
+        accepted, detail = self.say("and now summarise it")
+        self.assertTrue(accepted, detail)
+        queued = list(Path(self.console.tasks_dir).glob("*.json"))
+        self.assertEqual(len(queued), 1)
+        self.assertEqual(json.loads(queued[0].read_text(encoding="utf-8"))["continues"], "r1")
+
+    def test_a_leftover_socket_does_not_make_the_page_offer_a_live_composer(self):
+        # The owner's case (#386): a run from 31/12, ended, whose socket file is still on disk.
+        # The catalogue says it is over, so the page offers the box that continues the
+        # conversation instead of one that cannot reach anything.
+        import sqlite3
+
+        from orchestra.catalog import catalog_path, open_catalog
+
+        open_catalog(self.workspace).close()
+        connection = sqlite3.connect(catalog_path(self.workspace))
+        connection.execute(
+            "INSERT OR REPLACE INTO sessions (id, task, status, provider, model_lead, model_worker,"
+            " started_at, ended_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("r1", "audit the sample repo", "accepted", "", "", "",
+             "2026-12-31T10:46:12+00:00", "2026-12-31T10:50:00+00:00"),
+        )
+        connection.commit()
+        connection.close()
+        (self.run_dir / "console.sock").write_text("", encoding="utf-8")
+        _, page = self.console.render("/chat/r1")
+        self.assertIn('action="/chat/r1"', page)
+        self.assertIn("starts the next one in this conversation", page)
+        self.assertNotIn("one of them holds it at a", page)

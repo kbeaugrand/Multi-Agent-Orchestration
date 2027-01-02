@@ -74,6 +74,26 @@ class ChatStartsRunTest(unittest.TestCase):
         self.assertNotIn("Your run is going", page.body)
         self.assertEqual(page.refresh_s, 2, "a waiting page follows itself")
 
+    def test_the_waiting_page_is_a_conversation_not_the_diagnostics_view(self) -> None:
+        # Kevin, after sending his first message: the page came up unstyled with the catalog
+        # footer and Diagnostics highlighted (#387). A person who just wrote something is in a
+        # conversation, so the frame is the chat's.
+        task_id = self._say("audit the sample repo")
+        page = self.console.page_start(task_id)
+        assert page is not None
+        self.assertEqual(page.active, "chat")
+        _, rendered = self.console.render(f"/start/{task_id}")
+        self.assertIn('<div class="chatpage">', rendered)
+        self.assertNotIn("Read-only view of the append-only catalog", rendered)
+        self.assertIn('href="/" class="active">Conversations</a>', rendered)
+
+    def test_a_refused_task_is_shown_in_the_same_frame(self) -> None:
+        task_id = self._say("audit the sample repo")
+        self._record(task_id, {"task": "audit the sample repo", "error": "no image configured"})
+        page = self.console.page_start(task_id)
+        assert page is not None
+        self.assertEqual(page.active, "chat")
+
     def test_the_page_hands_over_the_conversation_once_the_run_exists(self) -> None:
         task_id = self._say("audit the sample repo")
         self._record(task_id, {"task": "audit the sample repo", "run_id": "run-abc123"})
