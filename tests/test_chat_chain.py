@@ -54,13 +54,13 @@ class ChainTest(unittest.TestCase):
         task = json.loads(queued[0].read_text(encoding="utf-8"))
         self.assertEqual(task["task"], "and now summarise it")
         self.assertEqual(task["continues"], "r1", "the task does not say which run it continues")
-        link = json.loads((self.run_dir / "next.json").read_text(encoding="utf-8"))
+        link = json.loads(self.console._continues("r1").read_text(encoding="utf-8"))
         self.assertEqual(link["task_id"], queued[0].stem)
 
     def test_the_person_s_message_is_in_the_conversation_at_once(self) -> None:
-        # No writer is left in the finished run, so the console writes the person's own line.
-        # Without it the message would be invisible until the next run answered, which is not
-        # what a live conversation does.
+        # No writer is left in the finished run, and the console cannot append to that run's log
+        # at all (the deployment mounts it read-only, #391). The message is shown from the link
+        # the console recorded instead, so it is visible until the next run answers.
         self.say("and now summarise it")
         _, page = self.console.render("/chat/r1")
         self.assertIn("and now summarise it", page)
@@ -94,11 +94,39 @@ class ChainTest(unittest.TestCase):
 
     def test_a_chain_that_points_at_itself_ends(self) -> None:
         # A half-written link must not hang a page: the walk stops on a repeat.
-        (self.run_dir / "next.json").write_text(json.dumps({"task_id": "t"}), encoding="utf-8")
+        link = self.console._continues("r1")
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.write_text(json.dumps({"task_id": "t"}), encoding="utf-8")
         done = Path(self.console.tasks_dir) / "done"
         done.mkdir(parents=True, exist_ok=True)
         (done / "t.json").write_text(json.dumps({"run_id": "r1"}), encoding="utf-8")
         self.assertEqual(self.console._chain("r1"), ["r1"])
+
+    def test_continuing_writes_nothing_into_the_run_tree(self) -> None:
+        """The deployment mounts `runs/` read-only in the console (#391).
+
+        The first version of the continuation wrote `runs/<run>/next.json` and appended to the
+        run's transcript, which passed locally and failed in the stack with "Read-only file
+        system" - a person typed a message and lost it. This test states the rule that the
+        mount states: the console may read the run tree and must not write it, so the check is
+        on what changed, not on whether a permission error happened to be raised.
+        """
+        before = sorted(p.relative_to(self.workspace) for p in (self.workspace / "runs").rglob("*"))
+        sizes = {p: p.stat().st_size for p in (self.workspace / "runs").rglob("*") if p.is_file()}
+        accepted, detail = self.say("and now summarise it")
+        self.assertTrue(accepted, detail)
+        after = sorted(p.relative_to(self.workspace) for p in (self.workspace / "runs").rglob("*"))
+        self.assertEqual(before, after, "the console wrote into the run tree")
+        self.assertEqual(
+            sizes,
+            {p: p.stat().st_size for p in (self.workspace / "runs").rglob("*") if p.is_file()},
+            "the console changed a file in the run tree",
+        )
+        # And the link it needs is in the inbox it may write, which is what the page reads.
+        self.assertTrue(self.console._continues("r1").is_file())
+        self.assertTrue(self.console._continuation_pending("r1"))
+        _, page = self.console.render("/chat/r1")
+        self.assertIn("and now summarise it", page)
 
     def test_a_leftover_socket_from_a_finished_run_still_continues(self):
         # A run that ended leaves its socket file behind (#386). The file alone made the console

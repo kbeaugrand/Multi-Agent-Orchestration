@@ -863,6 +863,13 @@ class Console:
         """
         if not self.queue_dir:
             return False, "this console has no queue, so it cannot start a run"
+        from .console_stats import conversation as read_conversation
+
+        # A run id nobody has heard of is not a conversation: continuing it would start a run
+        # for a page the person reached by editing the address, and the transcript they would
+        # then be shown does not exist. Refuse, and say why.
+        if read_conversation(self.workspace, run_id) is None:
+            return False, "there is no conversation with that id, so there is nothing to continue"
         folder = Path(self.tasks_dir)
         task_id = f"{int(time.time() * 1000)}-{secrets.token_hex(4)}"
         target = folder / f"{task_id}.json"
@@ -878,27 +885,70 @@ class Console:
                 encoding="utf-8",
             )
             tmp.replace(target)  # atomic: the supervisor never reads half a task
-            (self.workspace / "runs" / run_id / "next.json").write_text(
+            # The link lives beside the task, in the one place this console may write (#391).
+            # It used to be `runs/<run>/next.json`, and in the deployment the console mounts
+            # the run tree read-only: the page answered "Read-only file system" to the person
+            # instead of starting the next run. Nothing the console does may depend on writing
+            # into the workspace, because it never can.
+            link = self._continues(run_id)
+            if link is None:
+                return False, "this console has no task inbox, so it cannot record the link"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            holder = link.with_suffix(".json.tmp")
+            holder.write_text(
                 json.dumps({"task_id": task_id, "task": text,
                             "at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
                            sort_keys=True),
                 encoding="utf-8",
             )
+            holder.replace(link)
         except OSError as exc:
             return False, f"the queue cannot be written ({exc}); the supervisor will not see it"
-        from .console_link import Transcript
-
-        Transcript(self.workspace / "runs" / run_id / "console.log").append(
-            "person", {"type": "message", "text": text}
-        )
+        # The person's own message is shown from this record until the next run's transcript
+        # carries it: the closed run's log belongs to that run, and this console cannot append
+        # to it (read-only mount), which is also why the message is not written there.
         return True, text
+
+    def _link_turns(self, run_id: str) -> list[Any]:
+        """What the person said to continue this run, read from the link the console recorded.
+
+        Without this the message would vanish between the closed run's log (which this console
+        cannot append to) and the next run's (which never contains it): a person who just typed
+        would see nothing happen (#391).
+        """
+        from .console_stats import ChatTurn
+
+        link = self._continues(run_id)
+        if link is None:
+            return []
+        try:
+            payload = json.loads(link.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        said = str((payload or {}).get("task") or "") if isinstance(payload, dict) else ""
+        at = str((payload or {}).get("at") or "") if isinstance(payload, dict) else ""
+        if not said:
+            return []
+        return [ChatTurn(at=at, speaker="person", kind="message", text=said)]
+
+    def _continues(self, run_id: str) -> Path | None:
+        """Where this console records "a message here started a run that continues <run_id>".
+
+        In the task inbox, not in the run tree: the console mounts the runs read-only (#391),
+        so a link written there failed in the deployment while passing locally.
+        """
+        inbox = Path(self.tasks_dir) if str(self.tasks_dir) not in ("", ".") else None
+        if inbox is None:
+            return None
+        return inbox / "continues" / f"{run_id}.json"
 
     def _next_run(self, run_id: str) -> str:
         """The run that continues this one, once the supervisor has started it."""
+        link = self._continues(run_id)
+        if link is None:
+            return ""
         try:
-            payload = json.loads(
-                (self.workspace / "runs" / run_id / "next.json").read_text(encoding="utf-8")
-            )
+            payload = json.loads(link.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return ""
         task_id = str((payload or {}).get("task_id") or "") if isinstance(payload, dict) else ""
@@ -912,14 +962,15 @@ class Console:
         The page has to keep asking while that is true, or the person would see their message
         and never the answer.
         """
-        return bool((self.workspace / "runs" / run_id / "next.json").is_file()) and not self._next_run(run_id)
+        link = self._continues(run_id)
+        return bool(link is not None and link.is_file()) and not self._next_run(run_id)
 
     def _parent_run(self, run_id: str) -> str:
         """The run this one continues, found by looking for the link that points here."""
-        runs = self.workspace / "runs"
-        if not runs.is_dir():
+        inbox = Path(self.tasks_dir) / "continues" if str(self.tasks_dir) not in ("", ".") else None
+        if inbox is None or not inbox.is_dir():
             return ""
-        for candidate in sorted(path.name for path in runs.iterdir() if path.is_dir()):
+        for candidate in sorted(path.stem for path in inbox.glob("*.json")):
             if candidate != run_id and self._next_run(candidate) == run_id:
                 return candidate
         return ""
@@ -960,13 +1011,16 @@ class Console:
         if found is None:
             return None
         chain = self._chain(run_id)
-        if len(chain) == 1:
-            return found
         turns: list[Any] = []
         for one in chain:
             part = conversation(self.workspace, one)
             if part is not None:
                 turns.extend(part.turns)
+            # The message that continued this run is not in either log: the console is the only
+            # writer of a person turn, and it cannot append to a closed run (#391). It is read
+            # from the link the console recorded instead, so the conversation shows it whether
+            # the next run has started or not.
+            turns.extend(self._link_turns(one))
         return Conversation(run_id=chain[-1], turns=tuple(turns), path=found.path)
 
     def _record_mcp_approval(self, pending: Any, said: str, *, run: str = "") -> str:
