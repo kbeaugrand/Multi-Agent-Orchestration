@@ -149,35 +149,67 @@ CHAT_JS = """
   }
   if (picker && chosen) {
     picker.addEventListener("change", function () {
-      chosen.textContent = picker.files.length ? picker.files[0].name : "";
+      var count = picker.files ? picker.files.length : 0;
+      chosen.textContent = count === 0 ? "" : (count === 1 ? picker.files[0].name
+                                                          : count + " files");
     });
   }
   function say(why) {
     if (note) { note.textContent = why; }
   }
-  // A file goes first, then the message that carries it: one form, one gesture (#389).
-  function sendFile(done) {
-    var data = new FormData();
-    data.append("file", picker.files[0]);
-    var token = form.querySelector("input[name=csrf]");
-    if (token) { data.append("csrf", token.value); }
-    fetch(form.getAttribute("action") + "/attach", {method: "POST", body: data,
-          headers: {"Accept": "application/json"}})
-      .then(function (response) {
-        if (response.ok) { done(); return; }
-        return response.json().then(function (data) {
-          say("The file was not sent. " + ((data && data.reason) ? data.reason
-              : "The console did not say why."));
-        }).catch(function () { say("The file was not sent: the console did not say why."); });
-      })
-      .catch(function () { say("The file was not sent: the console did not answer."); });
+  // The files go first, then the message that carries them: one form, one gesture (#389). Each
+  // file is its own turn in the conversation, so a person sees which ones arrived (#372). A
+  // refusal stops the rest and names the file, and the words stay in the box: sending them would
+  // attach a set the person did not mean to send.
+  function refused(name, reason, sent, total) {
+    picker.value = "";
+    if (chosen) { chosen.textContent = ""; }
+    say(sent === 0
+        ? "Nothing was sent: " + name + " was refused (" + reason + ")."
+        : sent + " of " + total + " files were sent; " + name + " was refused (" + reason + ").");
+  }
+  function sendFiles(done) {
+    var files = Array.prototype.slice.call(picker.files || []);
+    if (!files.length) { done(); return; }
+    var sent = 0;
+    (function next(index) {
+      if (index >= files.length) {
+        picker.value = "";
+        if (chosen) { chosen.textContent = ""; }
+        done();
+        return;
+      }
+      var data = new FormData();
+      data.append("file", files[index]);
+      var token = form.querySelector("input[name=csrf]");
+      if (token) { data.append("csrf", token.value); }
+      fetch(form.getAttribute("action") + "/attach", {method: "POST", body: data,
+            headers: {"Accept": "application/json"}})
+        .then(function (response) {
+          if (response.ok) {
+            sent += 1;
+            poll();
+            next(index + 1);
+            return;
+          }
+          return response.json().then(function (body) {
+            refused(files[index].name, (body && body.reason) || "the console did not say why",
+                    sent, files.length);
+          }).catch(function () {
+            refused(files[index].name, "the console did not say why", sent, files.length);
+          });
+        })
+        .catch(function () {
+          refused(files[index].name, "the console did not answer", sent, files.length);
+        });
+    })(0);
   }
   if (form && field) {
     form.addEventListener("submit", function (event) {
       event.preventDefault();
       var said = field.value.trim();
       if (!said && !(picker && picker.files.length)) { return; }
-      if (picker && picker.files.length) { sendFile(function () { sendWords(); }); return; }
+      if (picker && picker.files.length) { sendFiles(function () { sendWords(); }); return; }
       sendWords();
     });
   }
@@ -1291,8 +1323,8 @@ class Console:
         """
         picker = ""
         if self._attachment_store() is not None:
-            picker = ('<label class="plus" title="attach a file" aria-label="attach a file">+'
-                      '<input type="file" name="file" id="composer-file" hidden /></label>')
+            picker = ('<label class="plus" title="attach files" aria-label="attach files">+'
+                      '<input type="file" name="file" id="composer-file" hidden multiple /></label>')
         # The hint sits above the box, not below it: the box is the last thing in the column, so
         # that it stays at the bottom of the window (#389).
         note = f'<p class="hint">{esc(hint)}</p>' if hint else ""
