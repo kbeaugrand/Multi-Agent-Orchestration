@@ -65,8 +65,8 @@ class SocketTests(unittest.TestCase):
         minter = FakeMinter()
         self.serve(minter)
         env = ask_socket(self.queue, run_id="run-1", unit_id="u1", timeout=5)
-        self.assertEqual(env, {broker._ACCESS_NAME: "AKIA-fake-access",
-                               broker._SECRET_NAME: "fake-secret"})
+        self.assertEqual(env, {broker._ENV_NAMES["access"]: "AKIA-fake-access",
+                               broker._ENV_NAMES["secret"]: "fake-secret"})
         self.assertEqual([request.unit_id for request in minter.seen], ["u1"])
         self.assertEqual(minter.seen[0].action, "mint")
 
@@ -144,7 +144,7 @@ class ProtocolLineTests(unittest.TestCase):
             {"want": "store", "run_id": "run-1", "unit_id": "u1"},
             FakeMinter(),
         )
-        self.assertEqual(sorted(answer["env"]), sorted([broker._ACCESS_NAME, broker._SECRET_NAME]))
+        self.assertEqual(sorted(answer["env"]), sorted(broker._ENV_NAMES.values()))
         self.assertEqual(json.loads(json.dumps(answer))["ok"], True)
 
     def test_the_inputs_a_unit_asked_for_reach_the_grant(self) -> None:

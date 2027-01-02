@@ -65,7 +65,8 @@ RUN python -c "import urllib.request; urllib.request.urlretrieve( \
  && docker --version
 
 COPY --chown=root:root src/orchestra/__init__.py src/orchestra/catalog.py \
-     src/orchestra/config.py src/orchestra/launcher.py src/orchestra/queue.py \
+     src/orchestra/broker.py src/orchestra/config.py src/orchestra/launcher.py \
+     src/orchestra/queue.py \
      src/orchestra/roles.py src/orchestra/
 COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/trigger.py \
      src/orchestra/entrypoints/
@@ -80,7 +81,8 @@ CMD ["--queue", "/queue"]
 FROM base AS scheduler
 
 COPY --chown=root:root src/orchestra/__init__.py src/orchestra/catalog.py \
-     src/orchestra/config.py src/orchestra/launcher.py src/orchestra/queue.py \
+     src/orchestra/broker.py src/orchestra/config.py src/orchestra/launcher.py \
+     src/orchestra/queue.py \
      src/orchestra/roles.py src/orchestra/scheduler.py src/orchestra/
 COPY --chown=root:root src/orchestra/entrypoints/__init__.py src/orchestra/entrypoints/scheduler.py \
      src/orchestra/entrypoints/
@@ -96,7 +98,7 @@ COPY --chown=root:root src/orchestra/__init__.py src/orchestra/attachments.py \
      src/orchestra/uploads.py \
      src/orchestra/config.py src/orchestra/console_link.py src/orchestra/console_stats.py \
      src/orchestra/credential_request.py \
-     src/orchestra/knowledge.py src/orchestra/launcher.py \
+     src/orchestra/broker.py src/orchestra/knowledge.py src/orchestra/launcher.py \
      src/orchestra/mcp.py src/orchestra/memory.py src/orchestra/neo4j_store.py \
      src/orchestra/publish.py src/orchestra/queue.py src/orchestra/roles.py \
      src/orchestra/scheduler.py src/orchestra/semantic.py src/orchestra/vault.py \

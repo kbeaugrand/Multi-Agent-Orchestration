@@ -140,6 +140,11 @@ class ContainerRequest:
     #: launcher reads it, and the file is removed once the container is gone. A queued request
     #: is a file on disk, and a credential in it would be one more copy with no owner.
     secret_env_files: dict[str, str] = field(default_factory=dict)
+    #: The queue directory whose broker holds this run's credentials (#416). When it is set, the
+    #: launcher asks the supervisor over the broker socket, in memory, instead of being handed a
+    #: value by file: the credential then never exists on disk, which is what the clear-text
+    #: storage rule is about. A path, not a secret, so a queued request may carry it.
+    broker_queue: str = ""
     #: Requests written to the container's stdin, one JSON-RPC message per line.
     #: Empty means no stdin stream at all, which is what a plain command wants.
     stdin: str = ""
@@ -253,6 +258,7 @@ def docker_args(
     network: str = "none",
     workspace_volume: str = "",
     verb: str = "run",
+    extra_env_names: tuple[str, ...] = (),
 ) -> list[str]:
     """Build the ``docker`` argv for a validated request.
 
@@ -306,8 +312,9 @@ def docker_args(
             args += ["-v", f"{workspace / mount.source}:{mount.target}:{mount.mode}"]
     for key, value in sorted(request.env.items()):
         args += ["--env", f"{key}={value}"]
-    # Name only: the value travels in the docker client's environment, never in argv.
-    for key in sorted({*request.secret_env, *request.secret_env_files}):
+    # Name only: the value travels in the docker client's environment, never in argv. A
+    # credential the broker hands over at launch is named here too, by its name.
+    for key in sorted({*request.secret_env, *request.secret_env_files, *extra_env_names}):
         args += ["--env", key]
     args.append(request.image)
     args += request.argv[1:]
@@ -468,9 +475,27 @@ def execute(
             f"{roles.INPUTS_HOST_ENV} is not set: this trigger runs in a container, and the "
             "daemon would resolve the inputs on the host, giving the container an empty /data"
         )
+    broker_env: dict[str, str] = {}
+    if request.broker_queue:
+        from .broker import BrokerError, ask_socket
+
+        try:
+            broker_env = ask_socket(
+                Path(request.broker_queue),
+                run_id=request.run_id,
+                unit_id=request.unit_id,
+                inputs=(request.inputs,) if request.inputs else (),
+            )
+        except BrokerError as exc:
+            # No credential, no container: starting it without one would fail inside the unit,
+            # where the reason reads as a store problem instead of a broker problem.
+            raise LaunchRefused(
+                f"no credential for {request.unit_id or 'this container'}: {exc}"
+            ) from None
     secret_env = dict(request.secret_env)
     for key, path in request.secret_env_files.items():
         secret_env[key] = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
+    secret_env.update(broker_env)
     # The values of `--env NAME` come from here. The launcher's own environment is
     # passed through so docker keeps finding its configuration.
     docker_env = {**os.environ, **secret_env}
@@ -481,6 +506,7 @@ def execute(
             args = docker_args(
                 request, workspace=workspace, name=name, mounts=prepared,
                 network=networks[0], workspace_volume=volume,
+                extra_env_names=tuple(sorted(broker_env)),
             )
             if request.stdin and (request.stdin_linger_s > 0 or request.stdin_expect_lines > 0):
                 completed = _run_lingering(
@@ -511,6 +537,7 @@ def execute(
                 docker_args(
                     request, workspace=workspace, name=name, mounts=prepared,
                     network=networks[0], workspace_volume=volume, verb="create",
+                    extra_env_names=tuple(sorted(broker_env)),
                 ),
                 capture_output=True,
                 timeout=CONNECT_TIMEOUT_S,

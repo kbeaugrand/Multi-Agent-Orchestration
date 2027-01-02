@@ -189,6 +189,8 @@ def handle_one(queue_dir: Path, *, workspace: Path, store: Path, runner: Any = N
             secret_env_files={
                 str(k): str(v) for k, v in dict(payload.get("secret_env_files", {})).items()
             },
+            # A path, not a credential: the launcher asks the broker on it (#416).
+            broker_queue=str(payload.get("broker_queue", "")),
             stdin=str(payload.get("stdin", "")),
         )
         kwargs: dict[str, Any] = {"workspace": workspace, "store": store}

@@ -33,6 +33,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -329,6 +330,28 @@ def _await_lead(queue_dir: Path, request_id: str, *, timeout: float, config: Con
     only one that knows when a unit starts and ends. Waiting for one while serving the other is
     what keeps the key out of the container that runs model-driven agents.
     """
+    from . import broker as broker_mod
+
+    # The socket the trigger asks on (#416): a credential reaches a container in memory instead
+    # of through a file the supervisor wrote. It is served while this run waits, and it is gone
+    # when the run is.
+    stop = threading.Event()
+    socket_thread = threading.Thread(
+        target=broker_mod.serve_socket,
+        args=(queue_dir, lambda request: _mint_for_unit(config, request)),
+        kwargs={"stop": stop},
+        daemon=True,
+    )
+    socket_thread.start()
+    try:
+        return _await_lead_loop(queue_dir, request_id, timeout=timeout, config=config)
+    finally:
+        stop.set()
+        socket_thread.join(timeout=5)
+
+
+def _await_lead_loop(queue_dir: Path, request_id: str, *, timeout: float, config: Config) -> dict[str, Any]:
+    """Wait for the lead's result, answering the directory broker in between."""
     from . import broker as broker_mod
     from .queue import QueueError
 
