@@ -188,9 +188,12 @@ def user_prompt(
     limits: str = "",
     language_code: str = "",
     refusal: str = "",
+    said: str = "",
 ) -> str:
     """The material the lead writes from: the question, the units' work, and the limits."""
     parts = [f"The person asked: {question.strip() or '(no question recorded)'}"]
+    if said.strip():
+        parts += ["", said.strip()]
     if material.strip():
         parts += ["", "What the units produced:", material.strip()]
     if limits.strip():
