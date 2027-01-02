@@ -1,0 +1,212 @@
+"""A file shared in a conversation: the request that carries it, and where it goes (#372)."""
+
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from orchestra.attachments import MAX_BYTES, Attachment, AttachmentRefused
+from orchestra.console_link import Transcript
+from orchestra.uploads import MultipartError, one_file, parse_multipart, text_field
+from orchestra.web import Console, _Handler
+
+
+def body(boundary: str, fields: list[tuple[str, str, str, bytes]]) -> tuple[bytes, str]:
+    """A browser's body: (name, filename, content type, bytes) per part."""
+    chunks: list[bytes] = []
+    for name, filename, content_type, data in fields:
+        disposition = f'form-data; name="{name}"'
+        if filename:
+            disposition += f'; filename="{filename}"'
+        head = f"--{boundary}\r\nContent-Disposition: {disposition}\r\n"
+        if content_type:
+            head += f"Content-Type: {content_type}\r\n"
+        chunks.append(head.encode("latin-1") + b"\r\n" + data + b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("latin-1"))
+    return b"".join(chunks), f'multipart/form-data; boundary="{boundary}"'
+
+
+class ParserTests(unittest.TestCase):
+    def test_a_file_and_a_field_are_both_read(self):
+        raw, content_type = body("BOUND", [
+            ("csrf", "", "", b"token-value"),
+            ("file", "shot.png", "image/png", b"\x89PNG\r\n\x1a\n\x00\xff"),
+        ])
+        parts = parse_multipart(raw, content_type)
+        self.assertEqual([part.name for part in parts], ["csrf", "file"])
+        self.assertEqual(text_field(parts, "csrf"), "token-value")
+        found = one_file(parts)
+        self.assertIsNotNone(found)
+        # Bytes stay bytes: a PNG does not decode, and decoding it would corrupt it.
+        self.assertEqual(found.data, b"\x89PNG\r\n\x1a\n\x00\xff")
+        self.assertEqual(found.filename, "shot.png")
+        self.assertEqual(found.content_type, "image/png")
+
+    def test_a_body_without_a_boundary_is_malformed(self):
+        with self.assertRaises(MultipartError):
+            parse_multipart(b"whatever", "multipart/form-data")
+
+    def test_a_boundary_the_body_never_uses_is_malformed(self):
+        with self.assertRaises(MultipartError):
+            parse_multipart(b"no marker here", 'multipart/form-data; boundary="XYZ"')
+
+    def test_a_request_with_no_file_has_no_file(self):
+        raw, content_type = body("B", [("csrf", "", "", b"t")])
+        self.assertIsNone(one_file(parse_multipart(raw, content_type)))
+
+
+class FakeStore:
+    """An attachments bucket that keeps what it was given, and refuses when told to."""
+
+    def __init__(self, refuse: str = "") -> None:
+        self.refuse = refuse
+        self.stored: list[tuple[str, str, str, bytes]] = []
+
+    def store(self, run_id: str, name: str, content_type: str, data: bytes) -> Attachment:
+        if self.refuse:
+            raise AttachmentRefused(self.refuse)
+        self.stored.append((run_id, name, content_type, data))
+        return Attachment(key=f"{run_id}/id-{name}", name=name, size=len(data),
+                          content_type=content_type)
+
+
+class AttachTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.workspace = root / "workspace"
+        self.run_dir = self.workspace / "runs" / "r1"
+        self.run_dir.mkdir(parents=True)
+        Transcript(self.run_dir / "console.log").append(
+            "person", {"type": "message", "text": "here is a screenshot"}
+        )
+        self.store = FakeStore()
+        self.console = Console(self.workspace, attachments=self.store)
+
+    def attach(self, **kwargs) -> tuple[bool, str]:
+        options: dict[str, object] = {
+            "run_id": "r1",
+            "filename": "shot.png",
+            "content_type": "image/png",
+            "data": b"\x89PNG",
+            "token": self.console.csrf_token,
+            "origin": "",
+            "host": "127.0.0.1:8080",
+        }
+        options.update(kwargs)
+        return self.console.attach(**options)
+
+    def test_a_file_is_stored_and_recorded_in_the_conversation(self):
+        accepted, detail = self.attach()
+        self.assertTrue(accepted, detail)
+        self.assertEqual(len(self.store.stored), 1)
+        self.assertEqual(self.store.stored[0][0], "r1")
+        turns = [
+            json.loads(line)["message"]
+            for line in (self.run_dir / "console.log").read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(turns[-1]["type"], "attachment")
+        self.assertEqual(turns[-1]["name"], "shot.png")
+        self.assertEqual(turns[-1]["size"], 4)
+
+    def test_a_refusal_from_the_store_is_shown_as_it_is(self):
+        self.store.refuse = "that file is 12.0 MB; a shared file is at most 10.0 MB"
+        accepted, detail = self.attach()
+        self.assertFalse(accepted)
+        self.assertIn("10.0 MB", detail)
+        self.assertEqual(self.store.stored, [])
+
+    def test_a_form_the_console_did_not_issue_is_refused(self):
+        accepted, detail = self.attach(token="not-the-token")  # noqa: S106 - a wrong token
+        self.assertFalse(accepted)
+        self.assertIn("not issued by this console", detail)
+        self.assertEqual(self.store.stored, [])
+
+    def test_a_foreign_origin_is_refused(self):
+        accepted, detail = self.attach(origin="http://attacker.example")
+        self.assertFalse(accepted)
+        self.assertIn("not this console", detail)
+
+    def test_a_console_without_a_bucket_says_which_variable_is_missing(self):
+        # The environment is emptied on purpose: CI sets the attachments pair for its store jobs,
+        # and a test that inherited it would exercise a real bucket instead of the unconfigured
+        # case it is about.
+        from unittest import mock
+
+        empty = {"ORCH_S3_ATTACHMENTS_ACCESS_KEY": "", "ORCH_S3_ATTACHMENTS_SECRET_KEY": ""}
+        with mock.patch.dict(os.environ, empty):
+            console = Console(self.workspace, attachments=None)
+            accepted, detail = console.attach(
+                run_id="r1",
+                filename="a.png",
+                content_type="image/png",
+                data=b"x",
+                token=console.csrf_token,
+                origin="",
+                host="127.0.0.1:8080",
+            )
+        self.assertFalse(accepted)
+        self.assertIn("ORCH_S3_ATTACHMENTS_ACCESS_KEY", detail)
+
+
+class UploadRouteTest(unittest.TestCase):
+    """The route a browser posts to, exercised over HTTP with a real handler."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.workspace = root / "workspace"
+        self.run_dir = self.workspace / "runs" / "r1"
+        self.run_dir.mkdir(parents=True)
+        Transcript(self.run_dir / "console.log").append(
+            "person", {"type": "message", "text": "here is a screenshot"}
+        )
+        self.store = FakeStore()
+        self.console = Console(self.workspace, attachments=self.store)
+        handler = type("TestHandler", (_Handler,), {"console": self.console})
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def post(self, fields: list[tuple[str, str, str, bytes]]) -> int:
+        raw, content_type = body("BOUNDARY-123", fields)
+        request = urllib.request.Request(  # noqa: S310 - a loopback URL this test started
+            f"{self.base}/chat/r1/attach", data=raw, method="POST",
+            headers={"Content-Type": content_type},
+        )
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        try:
+            return urllib.request.build_opener(NoRedirect).open(request).status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    def test_a_file_posted_by_a_browser_is_kept(self):
+        status = self.post([
+            ("csrf", "", "", self.console.csrf_token.encode()),
+            ("file", "shot.png", "image/png", b"\x89PNG\r\n"),
+        ])
+        self.assertEqual(status, 303)
+        self.assertEqual(len(self.store.stored), 1)
+        self.assertEqual(self.store.stored[0][1], "shot.png")
+
+    def test_a_file_larger_than_the_limit_is_refused_before_it_is_read(self):
+        # The handler refuses on the declared length: it never buffers what it will not keep.
+        status = self.post([
+            ("csrf", "", "", self.console.csrf_token.encode()),
+            ("file", "huge.png", "image/png", b"x" * (MAX_BYTES + 100_000)),
+        ])
+        self.assertEqual(status, 413)
+        self.assertEqual(self.store.stored, [])

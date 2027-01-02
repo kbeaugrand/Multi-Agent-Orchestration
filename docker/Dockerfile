@@ -91,8 +91,9 @@ CMD ["--dir", "/schedule", "--fired", "/fired", "--queue", "/queue"]
 # agent runtime, so a console that could plan a task is not a matter of configuration.
 FROM base AS console
 
-COPY --chown=root:root src/orchestra/__init__.py src/orchestra/catalog.py \
-     src/orchestra/chat_markdown.py \
+COPY --chown=root:root src/orchestra/__init__.py src/orchestra/attachments.py \
+     src/orchestra/catalog.py src/orchestra/chat_markdown.py \
+     src/orchestra/uploads.py \
      src/orchestra/config.py src/orchestra/console_link.py src/orchestra/console_stats.py \
      src/orchestra/credential_request.py \
      src/orchestra/knowledge.py src/orchestra/launcher.py \
