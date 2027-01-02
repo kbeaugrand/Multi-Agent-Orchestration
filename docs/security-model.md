@@ -422,6 +422,40 @@ and writes `fired/` and the queue. "Only the orchestrator can create or change a
 schedule" is therefore a mount fact: the scheduler's write fails with `EROFS`. The
 details are in [scheduler.md](scheduler.md).
 
+## The run supervisor, in the default stack
+
+`run-supervisor` is what turns a task the console wrote into a run: it polls the task
+inbox and calls `supervise()`, one task at a time. It used to carry
+`profiles: ["demo"]`, so a plain `docker compose up` gave a console whose composer
+wrote tasks nobody consumed - the page looked alive and nothing happened (#395). It is
+now in the default stack, and that changes what a default deployment contains, so it is
+stated here rather than only in `compose.yaml`.
+
+What it holds, and what it therefore cannot do:
+
+- **No Docker socket.** It never creates a container itself: a run reaches the trigger
+  through the queue, and the trigger is still the only process holding the socket.
+- **The workspace and the queue, and nothing else.** It mounts `runs/`, `state/` and
+  `console/` (the same directories the supervisor always needed) plus the task inbox.
+- **One task at a time, from the inbox only.** Its input is the JSON the console writes
+  after a token and an `Origin` check, so "start a run" stays the console's one write,
+  and a second person cannot start a run the page did not ask for.
+- **The environment a run needs** (vault, graph, store, proxy), because it is the
+  process that starts one. Without it a run would start and fail on its first unit,
+  which reads exactly like "the run never started".
+
+`tests/test_compose_supervisor.py` asserts both facts: no profile, and the shared
+environment.
+
+## What a person says during a run
+
+The console can hand the lead what a person says while the units are working (#385). That
+text arrives from outside the run and is inserted into a prompt the lead reads as
+instructions, so it is treated as data: flattened to one line, stripped of control
+characters, bounded in length, and never presented as a block the lead could mistake for
+its own instructions. A shared file contributes its name, its size, its type and its path
+inside the run - never its contents, and never the bucket key.
+
 ## Switching to a real provider
 
 `ORCH_PROVIDER=openai` or `lmstudio` removes the offline guarantee: the container
