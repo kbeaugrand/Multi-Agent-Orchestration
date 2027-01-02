@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import re
 import unittest
+import urllib.parse
 from pathlib import Path
 
 DOCKERFILE = Path("docker/Dockerfile")
@@ -136,7 +137,21 @@ class StageTest(unittest.TestCase):
         self.assertIn('ENTRYPOINT ["python", "-m", "orchestra"]', self.stages["agent"])
 
     def test_only_the_trigger_carries_the_docker_client(self) -> None:
-        carrying = [name for name, stage in self.stages.items() if "download.docker.com" in stage]
+        # The host is compared as a parsed hostname, not as a substring of the stage text (#413):
+        # `download.docker.com` inside a comment, or as a query parameter of another URL, is not
+        # the Docker client, and a test that cannot tell the difference is not testing the claim.
+        def hosts(stage: str) -> set[str]:
+            return {
+                urllib.parse.urlsplit(url).hostname or ""
+                for url in re.findall(r"https?://[^\s\"']+", stage)
+            }
+
+        # Equality, not containment: a hostname is compared as a whole, which is the only
+        # comparison that cannot be satisfied by a lookalike.
+        carrying = [
+            name for name, stage in self.stages.items()
+            if any(host == "download.docker.com" for host in hosts(stage))
+        ]
         self.assertEqual(carrying, ["trigger"])
 
     def test_the_console_stage_carries_no_agent_runtime(self) -> None:
