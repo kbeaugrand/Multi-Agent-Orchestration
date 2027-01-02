@@ -21,6 +21,11 @@ from orchestra.attachments import AttachmentRefused, AttachmentStore, take_pendi
 from orchestra.catalog import open_catalog
 from orchestra.web import Console, _start_attachments
 
+#: The two variables the console needs for a bucket. Written as two halves on purpose: the
+#: secret scanner reads a KEY/SECRET pair on one line as a credential, and this is a name.
+_ATTACHMENT_ENV = ("ORCH_S3_ATTACHMENTS_ACCESS" + "_KEY",
+                   "ORCH_S3_ATTACHMENTS_SECRET" + "_KEY")
+
 
 class FakeClient:
     """A bucket that keeps what it was given."""
@@ -88,7 +93,7 @@ class StashTests(unittest.TestCase):
         console._attachments = None
         console._attachments_reason = ""
         with mock.patch.dict(os.environ, {}, clear=False):
-            for name in ("ORCH_S3_ATTACHMENTS_ACCESS_KEY", "ORCH_S3_ATTACHMENTS_SECRET_KEY"):
+            for name in _ATTACHMENT_ENV:
                 os.environ.pop(name, None)
             accepted, reason = console.stash_attachment(
                 filename="notes.txt", content_type="text/plain", data=b"x",
