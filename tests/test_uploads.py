@@ -270,3 +270,48 @@ class RenderingTest(unittest.TestCase):
         self.assertEqual(payload, b"bytes-of-r1/id-shot.png")
         self.assertIsNone(console.attachment("r1", "someone-elses.png"))
         self.assertIsNone(console.attachment("r2", "id-shot.png"))
+
+
+class DownloadRouteTest(unittest.TestCase):
+    """The route that serves a shared file's bytes, over real HTTP (#372)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.workspace = root / "workspace"
+        self.run_dir = self.workspace / "runs" / "r1"
+        self.run_dir.mkdir(parents=True)
+        Transcript(self.run_dir / "console.log").append(
+            "person", {"type": "attachment", "key": "r1/id-shot.png", "name": "shot.png",
+                       "size": 18, "content_type": "image/png"}
+        )
+
+        class Serving(FakeStore):
+            def fetch(self, key: str) -> bytes:
+                return b"bytes-of-" + key.encode()
+
+        self.console = Console(self.workspace, attachments=Serving())
+        handler = type("TestHandler", (_Handler,), {"console": self.console})
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def get(self, path: str) -> tuple[int, bytes, str]:
+        try:
+            with urllib.request.urlopen(f"{self.base}{path}") as answer:  # noqa: S310
+                return answer.status, answer.read(), answer.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(), exc.headers.get("Content-Type", "")
+
+    def test_a_file_the_conversation_names_is_served_with_its_type(self):
+        status, payload, content_type = self.get("/chat/r1/attachment/id-shot.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, b"bytes-of-r1/id-shot.png")
+        self.assertEqual(content_type, "image/png")
+
+    def test_a_file_the_conversation_never_names_is_not_served(self):
+        status, _, _ = self.get("/chat/r1/attachment/id-other.png")
+        self.assertEqual(status, 404)
