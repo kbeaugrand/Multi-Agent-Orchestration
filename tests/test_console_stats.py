@@ -695,10 +695,14 @@ class NavigationTest(unittest.TestCase):
         self.assertNotIn('href="/agents"', page)
         self.assertIn('href="/catalog"', page)
 
-    def test_the_header_searches_the_runs_table(self) -> None:
+    def test_the_header_searches_conversations(self) -> None:
+        # The chat is the front door, so the box at the top searches what that page lists (#393).
+        # The runs table keeps its own search, in its own filters.
         _, page = self.console.render("/")
-        self.assertIn('<form class="search" method="get" action="/runs">', page)
-        self.assertIn('name="q"', page)
+        self.assertIn('<form class="search" method="get" action="/">', page)
+        self.assertIn('placeholder="search conversations"', page)
+        _, runs = self.console.render("/runs")
+        self.assertIn('<form method="get" action="/runs" class="filters">', runs)
 
     def test_sessions_redirects_and_keeps_the_query(self) -> None:
         from orchestra.web import REDIRECTS
