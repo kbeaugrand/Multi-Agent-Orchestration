@@ -195,7 +195,7 @@ class ConsoleRunsLoopTest(unittest.TestCase):
         self._task("t1", {"task": "audit the repo"})
         seen: list[tuple[str, str]] = []
 
-        def fake_supervise(config: Config, task: str) -> int:
+        def fake_supervise(config: Config, task: str, attachments: object = ()) -> int:
             seen.append((config.run_id, task))
             return 0
 
@@ -211,6 +211,21 @@ class ConsoleRunsLoopTest(unittest.TestCase):
         # The task is gone from the inbox and nothing is left half-claimed.
         self.assertEqual(list((self.queue / "tasks").glob("*.json")), [])
         self.assertEqual(list((self.queue / "tasks").glob("*.running")), [])
+
+    def test_a_file_attached_to_the_task_reaches_the_run(self) -> None:
+        """The task's references are handed to the run, not read here (#415)."""
+        held = [{"key": "pending/abc-notes.txt", "name": "notes.txt", "size": 9,
+                 "content_type": "text/plain"}]
+        self._task("t1", {"task": "read the brief", "attachments": held})
+        seen: list[list] = []
+
+        def fake_supervise(config: Config, task: str, attachments: object = ()) -> int:
+            seen.append(list(attachments))  # type: ignore[arg-type]
+            return 0
+
+        with mock.patch.object(console_runs, "supervise", side_effect=fake_supervise):
+            console_runs.run_one(self.config, self.queue)
+        self.assertEqual(seen, [held])
 
     def test_an_empty_inbox_runs_nothing(self) -> None:
         self.assertIsNone(console_runs.run_one(self.config, self.queue))
