@@ -89,7 +89,10 @@ class Profile:
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_suffix(".tmp")
         temp.write_text(cleaned + "\n", encoding="utf-8")
-        os.chmod(temp, 0o644)
+        # Owner only (#411). These files are what the agent knows about the person - their name,
+        # what they are working on, the people around them - and nothing else on the box has a
+        # reason to read them: the console, the supervisor and the lead all run as the same uid.
+        os.chmod(temp, 0o600)
         temp.replace(path)
         return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
 
